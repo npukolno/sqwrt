@@ -1,0 +1,112 @@
+mod providers;
+mod run;
+
+use clap::{Parser, Subcommand};
+use myxo_providers::{Protocol, Store, Strategy};
+
+/// myxo — a coding agent that spreads like slime mold.
+#[derive(Parser)]
+#[command(name = "myxo", version, about, args_conflicts_with_subcommands = true)]
+struct Cli {
+    #[command(subcommand)]
+    command: Option<Command>,
+
+    /// Run this prompt and exit. Without it, start an interactive session.
+    prompt: Option<String>,
+
+    /// Model as `provider/model`. Defaults to the one set with `myxo use`.
+    #[arg(short, long, global = true)]
+    model: Option<String>,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Manage providers and their account pools.
+    #[command(subcommand)]
+    Provider(ProviderCmd),
+    /// List models, optionally for one provider.
+    Models { provider: Option<String> },
+    /// Set the default model (`provider/model`).
+    Use { model: String },
+}
+
+#[derive(Subcommand)]
+enum ProviderCmd {
+    /// Add a provider: give it a URL and a key, myxo figures out the rest.
+    Add {
+        /// Base URL, e.g. https://openrouter.ai/api or http://localhost:11434
+        #[arg(long)]
+        url: Option<String>,
+        /// API key. Prompted for (hidden) when omitted; empty for local servers.
+        #[arg(long)]
+        key: Option<String>,
+        /// Provider id used in `provider/model`. Derived from the URL when omitted.
+        #[arg(long)]
+        name: Option<String>,
+        /// Skip auto-detection.
+        #[arg(long)]
+        protocol: Option<Protocol>,
+    },
+    /// List providers, their accounts and model counts.
+    List,
+    /// Remove a provider and its credentials.
+    Remove { id: String },
+    /// Re-fetch model lists (all providers when no id is given).
+    Refresh { id: Option<String> },
+    /// Set how the account pool picks accounts.
+    Strategy {
+        id: String,
+        #[arg(value_parser = parse_strategy)]
+        strategy: Strategy,
+    },
+    /// Manage accounts in a provider's pool.
+    #[command(subcommand)]
+    Account(AccountCmd),
+}
+
+#[derive(Subcommand)]
+enum AccountCmd {
+    /// Add another account (API key) to a provider's pool.
+    Add {
+        provider: String,
+        #[arg(long)]
+        label: Option<String>,
+        #[arg(long)]
+        key: Option<String>,
+    },
+    /// Remove an account from a provider's pool.
+    Remove { provider: String, label: String },
+}
+
+fn parse_strategy(s: &str) -> Result<Strategy, String> {
+    match s {
+        "fill-first" | "fill_first" => Ok(Strategy::FillFirst),
+        "round-robin" | "round_robin" => Ok(Strategy::RoundRobin),
+        _ => Err("expected fill-first or round-robin".into()),
+    }
+}
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    let cli = Cli::parse();
+    let store = Store::open()?;
+
+    match cli.command {
+        None => run::run(&store, cli.model, cli.prompt).await,
+        Some(Command::Models { provider }) => providers::models(&store, provider.as_deref()),
+        Some(Command::Use { model }) => providers::use_model(&store, &model),
+        Some(Command::Provider(cmd)) => match cmd {
+            ProviderCmd::Add { url, key, name, protocol } => providers::add(&store, url, key, name, protocol).await,
+            ProviderCmd::List => providers::list(&store),
+            ProviderCmd::Remove { id } => providers::remove(&store, &id),
+            ProviderCmd::Refresh { id } => providers::refresh(&store, id.as_deref()).await,
+            ProviderCmd::Strategy { id, strategy } => providers::set_strategy(&store, &id, strategy),
+            ProviderCmd::Account(AccountCmd::Add { provider, label, key }) => {
+                providers::account_add(&store, &provider, label, key).await
+            }
+            ProviderCmd::Account(AccountCmd::Remove { provider, label }) => {
+                providers::account_remove(&store, &provider, &label)
+            }
+        },
+    }
+}

@@ -1,0 +1,15 @@
+[package]
+name = "myxo-core"
+description = "Agent loop, sessions and approval policy for myxo"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+myxo-protocol.workspace = true
+myxo-llm.workspace = true
+myxo-tools.workspace = true
+futures.workspace = true
+serde_json.workspace = true
+tokio.workspace = true

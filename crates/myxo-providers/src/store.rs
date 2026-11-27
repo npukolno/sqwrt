@@ -1,0 +1,223 @@
+//! On-disk state: `config.toml` (providers, models, defaults) and
+//! `credentials.toml` (secrets, mode 0600). Users manage both through
+//! `myxo provider …`; editing by hand is possible but never required.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
+
+use crate::Protocol;
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Config {
+    /// `provider/model`
+    pub default_model: Option<String>,
+    #[serde(default, rename = "provider")]
+    pub providers: Vec<ProviderConfig>,
+}
+
+impl Config {
+    pub fn provider(&self, id: &str) -> Option<&ProviderConfig> {
+        self.providers.iter().find(|p| p.id == id)
+    }
+
+    pub fn provider_mut(&mut self, id: &str) -> Option<&mut ProviderConfig> {
+        self.providers.iter_mut().find(|p| p.id == id)
+    }
+
+    /// Split `provider/model`. Model ids may themselves contain `/`
+    /// (OpenRouter's `anthropic/claude-…`), provider ids may not.
+    pub fn resolve<'a>(&'a self, model_ref: &'a str) -> Result<(&'a ProviderConfig, &'a str)> {
+        let Some((provider, model)) = model_ref.split_once('/') else {
+            bail!("model must be `provider/model`, got `{model_ref}`");
+        };
+        let Some(p) = self.provider(provider) else {
+            bail!("unknown provider `{provider}` — add it with `myxo provider add`");
+        };
+        Ok((p, model))
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProviderConfig {
+    pub id: String,
+    pub protocol: Protocol,
+    pub base_url: String,
+    #[serde(default)]
+    pub strategy: Strategy,
+    /// Account labels, in pool order. Secrets live in credentials.toml.
+    #[serde(default)]
+    pub accounts: Vec<String>,
+    #[serde(default)]
+    pub models: Vec<ModelInfo>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Strategy {
+    /// Use the first healthy account; move on only when it is rate-limited or broken.
+    #[default]
+    FillFirst,
+    /// Spread requests evenly across healthy accounts.
+    RoundRobin,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelInfo {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Secret {
+    ApiKey { key: String },
+}
+
+impl std::fmt::Debug for Secret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Secret::ApiKey { .. } => f.write_str("ApiKey(***)"),
+        }
+    }
+}
+
+/// provider id → account label → secret
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Credentials(pub BTreeMap<String, BTreeMap<String, Secret>>);
+
+impl Credentials {
+    pub fn get(&self, provider: &str, account: &str) -> Option<&Secret> {
+        self.0.get(provider)?.get(account)
+    }
+
+    pub fn set(&mut self, provider: &str, account: &str, secret: Secret) {
+        self.0.entry(provider.to_owned()).or_default().insert(account.to_owned(), secret);
+    }
+
+    pub fn remove_account(&mut self, provider: &str, account: &str) {
+        if let Some(accounts) = self.0.get_mut(provider) {
+            accounts.remove(account);
+        }
+    }
+
+    pub fn remove_provider(&mut self, provider: &str) {
+        self.0.remove(provider);
+    }
+}
+
+pub struct Store {
+    dir: PathBuf,
+}
+
+impl Store {
+    /// `$MYXO_HOME`, else `$XDG_CONFIG_HOME/myxo`.
+    pub fn open() -> Result<Self> {
+        let dir = match std::env::var_os("MYXO_HOME") {
+            Some(dir) => PathBuf::from(dir),
+            None => dirs::config_dir().context("no config directory on this system")?.join("myxo"),
+        };
+        Ok(Self::at(dir))
+    }
+
+    pub fn at(dir: PathBuf) -> Self {
+        Self { dir }
+    }
+
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    pub fn load_config(&self) -> Result<Config> {
+        load(&self.dir.join("config.toml"))
+    }
+
+    pub fn save_config(&self, config: &Config) -> Result<()> {
+        save(&self.dir.join("config.toml"), config, false)
+    }
+
+    pub fn load_credentials(&self) -> Result<Credentials> {
+        load(&self.dir.join("credentials.toml"))
+    }
+
+    pub fn save_credentials(&self, creds: &Credentials) -> Result<()> {
+        save(&self.dir.join("credentials.toml"), creds, true)
+    }
+}
+
+fn load<T: for<'de> Deserialize<'de> + Default>(path: &Path) -> Result<T> {
+    match fs::read_to_string(path) {
+        Ok(text) => toml::from_str(&text).with_context(|| format!("parsing {}", path.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(T::default()),
+        Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
+    }
+}
+
+/// Write via a temp file and rename, so a crash never leaves half a config.
+fn save<T: Serialize>(path: &Path, value: &T, secret: bool) -> Result<()> {
+    let dir = path.parent().expect("store paths have a parent");
+    fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+    let text = toml::to_string_pretty(value)?;
+    let tmp = path.with_extension("toml.tmp");
+
+    let mut opts = fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    if secret {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    #[cfg(not(unix))]
+    let _ = secret;
+
+    let mut file = opts.open(&tmp).with_context(|| format!("writing {}", tmp.display()))?;
+    file.write_all(text.as_bytes())?;
+    file.sync_all()?;
+    fs::rename(&tmp, path).with_context(|| format!("replacing {}", path.display()))?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn round_trip_and_credentials_are_private() {
+        let dir = std::env::temp_dir().join(format!("myxo-store-test-{}", std::process::id()));
+        let store = Store::at(dir.clone());
+
+        let mut config = Config { default_model: Some("or/anthropic/claude".into()), ..Default::default() };
+        config.providers.push(ProviderConfig {
+            id: "or".into(),
+            protocol: Protocol::OpenAi,
+            base_url: "https://openrouter.ai/api/v1".into(),
+            strategy: Strategy::RoundRobin,
+            accounts: vec!["main".into()],
+            models: vec![ModelInfo { id: "anthropic/claude".into(), name: None }],
+        });
+        store.save_config(&config).unwrap();
+
+        let mut creds = Credentials::default();
+        creds.set("or", "main", Secret::ApiKey { key: "sk-test".into() });
+        store.save_credentials(&creds).unwrap();
+
+        let loaded = store.load_config().unwrap();
+        let (p, model) = loaded.resolve("or/anthropic/claude").unwrap();
+        assert_eq!((p.id.as_str(), model), ("or", "anthropic/claude"));
+        assert_eq!(store.load_credentials().unwrap().get("or", "main"), creds.get("or", "main"));
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(dir.join("credentials.toml")).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
