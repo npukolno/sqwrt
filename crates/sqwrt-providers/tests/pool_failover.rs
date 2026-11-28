@@ -127,6 +127,8 @@ async fn discovers_base_url_and_fails_over_past_rate_limited_key() {
     assert_eq!(
         events,
         vec![
+            // The rate-limited key was passed over; the pool says which answered.
+            StreamEvent::Account("b".into()),
             StreamEvent::TextDelta("hi ".into()),
             StreamEvent::ToolUse { id: "c1".into(), name: "bash".into(), input: json!({"command": "ls"}) },
             StreamEvent::Done { stop: StopReason::ToolUse },

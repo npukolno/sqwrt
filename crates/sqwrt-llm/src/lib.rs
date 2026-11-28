@@ -136,6 +136,8 @@ pub enum StreamEvent {
     /// Tokens the request took in (prompt, cached or not) and gave out.
     /// Providers report it once per response, when the API tells them.
     Usage { input: u64, output: u64 },
+    /// The account of a pool that took the request, by its label.
+    Account(String),
     Done { stop: StopReason },
 }
 

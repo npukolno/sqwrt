@@ -44,6 +44,7 @@ follow the mouse and the wheel scrolls.
 | `/mcp`               | MCP servers, their tools, reconnect |
 | `/hooks`             | hooks and whether they are on |
 | ctrl+o · click       | expand tool output           |
+| drag                 | select transcript text and copy it |
 | y · a · n            | approve / always / deny a tool |
 | shift+tab            | cycle the permission mode    |
 
@@ -224,8 +225,9 @@ moves to the next account before any output is streamed. Strategies:
 in with ChatGPT for open-source tools: `/providers` → `ChatGPT plan`
 (Continue with ChatGPT), or `sqwrt provider login chatgpt`. The browser opens,
 you allow sqwrt to use your plan, and the `chatgpt` provider appears with the
-models your account may use; the status line says `ChatGPT plan` while it
-pays. On a remote machine, open the link anywhere and paste back the address
+models your account may use; while it pays, the status line names the plan
+and the account that answered, e.g. `ChatGPT Plus (me@home.dev)` or
+`Google AI Pro (me@gmail.com)`. On a remote machine, open the link anywhere and paste back the address
 the browser ends up on. Sign in again to add more accounts or workspaces;
 the first one is used, enter (or `sqwrt provider account use chatgpt EMAIL`)
 switches. Tokens renew by themselves, also across several sqwrt processes.

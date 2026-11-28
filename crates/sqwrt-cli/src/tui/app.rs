@@ -170,6 +170,10 @@ pub struct App {
     pub model: Option<String>,
     /// The effort the session's requests go out with; None is the model's default.
     pub effort: Option<Effort>,
+    /// The pool account that answered last.
+    account: Option<String>,
+    /// What the status line says pays: plan and account, for sign-ins.
+    plan: Option<String>,
     session: Option<SessionHandle>,
     events_tx: UnboundedSender<Event>,
     bg_tx: UnboundedSender<Bg>,
@@ -226,6 +230,14 @@ pub struct App {
     pub hits: Vec<(Rect, Hit)>,
     /// Where the open popup was drawn.
     pub popup: Option<Rect>,
+    /// Where the transcript was drawn and the text of its rows, for selecting.
+    pub transcript: (Rect, Vec<String>),
+    /// Text being selected with the mouse in the transcript.
+    pub selection: Option<Selection>,
+    /// A click in the transcript waits for the release: a drag selects instead.
+    pending_click: Option<Hit>,
+    /// What the last selection copied.
+    pub copied: Option<String>,
 }
 
 impl App {
@@ -249,6 +261,8 @@ impl App {
             cwd,
             model: None,
             effort: None,
+            account: None,
+            plan: None,
             session: None,
             events_tx,
             bg_tx,
@@ -279,6 +293,10 @@ impl App {
             command_choice: 0,
             hits: Vec::new(),
             popup: None,
+            transcript: (Rect::default(), Vec::new()),
+            selection: None,
+            pending_click: None,
+            copied: None,
             context: None,
             children: Default::default(),
             sign_in: None,
@@ -543,6 +561,8 @@ impl App {
                 self.effort = agent.effort;
                 self.session = Some(agent.spawn(self.events_tx.clone(), None));
                 self.model = Some(model_ref.to_owned());
+                self.account = None;
+                self.refresh_plan();
                 true
             }
             Err(e) => {
@@ -615,6 +635,8 @@ impl App {
                 self.tool_event(None, k)
             }
             EventKind::TurnComplete => {
+                // A Google account's plan is looked up on its first request.
+                self.refresh_plan();
                 self.turn_finished();
                 self.flash(Mood::Happy);
             }
@@ -630,6 +652,10 @@ impl App {
             }
             EventKind::ModeChanged { mode } => self.mode = mode,
             EventKind::EffortChanged { effort } => self.effort = effort,
+            EventKind::AccountUsed { account } => {
+                self.account = Some(account);
+                self.refresh_plan();
+            }
             EventKind::Usage { used, window } => self.context = Some((used, window)),
             EventKind::Compacting => self.push(EntryKind::Tool {
                 call_id: "compact".into(),
@@ -655,6 +681,8 @@ impl App {
             EventKind::ModelChanged { model } => {
                 self.toast(format!("model → {model}"), Level::Info);
                 self.model = Some(model);
+                self.account = None;
+                self.refresh_plan();
             }
             EventKind::HookNote { event, text, is_error } => {
                 let level = if is_error { Level::Error } else { Level::Info };
@@ -945,6 +973,8 @@ impl App {
         match crate::providers::account_use(&self.store, &provider, &label) {
             Ok(()) => {
                 self.resolver.forget(&provider);
+                self.account = None;
+                self.refresh_plan();
                 self.toast(format!("{provider} now uses {label}"), Level::Info);
                 self.reload_providers();
                 if let Some(d) = self.providers() {
@@ -956,12 +986,29 @@ impl App {
     }
 
     /// The subscription that pays for the current model, if one does.
-    pub fn plan(&self) -> Option<&'static str> {
-        match self.model.as_deref()?.split('/').next()? {
-            crate::signin::CHATGPT => Some("ChatGPT plan"),
-            crate::signin::ANTIGRAVITY => Some("Google plan"),
-            _ => None,
-        }
+    pub fn plan(&self) -> Option<&str> {
+        self.plan.as_deref()
+    }
+
+    /// Work out the plan and account shown in the status line: the account
+    /// that answered last, else the one the pool tries first.
+    fn refresh_plan(&mut self) {
+        self.plan = (|| {
+            let provider = self.model.as_deref()?.split('/').next()?;
+            if !crate::signin::signs_in(provider) {
+                return None;
+            }
+            let config = self.store.load_config().ok()?;
+            let first = config.provider(provider)?.accounts.first()?.clone();
+            let label = self.account.clone().filter(|a| config.provider(provider).is_some_and(|p| p.accounts.contains(a)));
+            let label = label.unwrap_or(first);
+            let plan = match self.store.load_credentials().ok()?.get(provider, &label)? {
+                sqwrt_providers::Secret::Google(t) => t.plan().to_owned(),
+                sqwrt_providers::Secret::ChatGpt(t) => t.plan(),
+                sqwrt_providers::Secret::ApiKey { .. } => return None,
+            };
+            Some(format!("{plan} ({label})"))
+        })();
     }
 
     // ── terminal input ──────────────────────────────────────────────────
@@ -996,6 +1043,7 @@ impl App {
 
     fn on_key(&mut self, key: KeyEvent) {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        self.selection = None;
 
         // shift+tab cycles the permission mode from anywhere outside a popup,
         // even while a tool waits for approval.
@@ -1981,6 +2029,8 @@ impl App {
             _ => 0,
         };
         if scroll != 0 {
+            // What was selected scrolls away from under the highlight.
+            self.selection = None;
             match &mut self.overlay {
                 Some(Overlay::Models(p)) => {
                     let n = p.filtered().len();
@@ -2045,14 +2095,53 @@ impl App {
                 }
             }
             MouseEventKind::Down(MouseButton::Left) => {
+                self.selection = None;
                 if popup_open && !in_popup {
                     self.overlay = None;
+                    return;
+                }
+                let at = Position { x: m.column, y: m.row };
+                if !popup_open && self.transcript.0.contains(at) {
+                    // Pressing in the transcript may start a selection; the
+                    // click it would be happens on release if nothing moved.
+                    self.selection = Some(Selection { anchor: (m.column, m.row), head: (m.column, m.row), dragged: false });
+                    self.pending_click = hit;
                     return;
                 }
                 if let Some(hit) = hit {
                     self.click(hit);
                 }
             }
+            MouseEventKind::Drag(MouseButton::Left) => {
+                let area = self.transcript.0;
+                if let Some(s) = &mut self.selection {
+                    let x = m.column.clamp(area.x, area.right().saturating_sub(1));
+                    let y = m.row.clamp(area.y, area.bottom().saturating_sub(1));
+                    s.head = (x, y);
+                    s.dragged |= s.head != s.anchor;
+                }
+            }
+            MouseEventKind::Up(MouseButton::Left) => match self.selection {
+                Some(s) if s.dragged => {
+                    self.pending_click = None;
+                    let text = s.text(&self.transcript);
+                    if !text.trim().is_empty() {
+                        if !cfg!(test) {
+                            copy(&text);
+                        }
+                        let n = text.chars().count();
+                        self.toast(format!("copied {n} character{}", if n == 1 { "" } else { "s" }), Level::Info);
+                        self.copied = Some(text);
+                    }
+                }
+                Some(_) => {
+                    self.selection = None;
+                    if let Some(hit) = self.pending_click.take() {
+                        self.click(hit);
+                    }
+                }
+                None => {}
+            },
             _ => {}
         }
     }
@@ -2139,6 +2228,65 @@ impl App {
             }
         }
     }
+}
+
+/// A stretch of the transcript between where the mouse was pressed and
+/// where it is now, in screen cells, in reading order once normalised.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Selection {
+    pub anchor: (u16, u16),
+    pub head: (u16, u16),
+    /// Whether the mouse moved; a press and release in place is a click.
+    pub dragged: bool,
+}
+
+impl Selection {
+    /// Start and end, start first (row, then column).
+    pub fn ordered(&self) -> ((u16, u16), (u16, u16)) {
+        let key = |p: (u16, u16)| (p.1, p.0);
+        if key(self.anchor) <= key(self.head) { (self.anchor, self.head) } else { (self.head, self.anchor) }
+    }
+
+    /// Whether the cell at `(x, y)` is selected.
+    pub fn covers(&self, x: u16, y: u16) -> bool {
+        let ((sx, sy), (ex, ey)) = self.ordered();
+        (sy..=ey).contains(&y) && (y != sy || x >= sx) && (y != ey || x <= ex)
+    }
+
+    /// The selected text of the transcript's rows, without the indent the
+    /// transcript adds and without trailing blanks.
+    pub fn text(&self, (area, rows): &(Rect, Vec<String>)) -> String {
+        let ((sx, sy), (ex, ey)) = self.ordered();
+        let mut lines = Vec::new();
+        for y in sy..=ey {
+            let row = rows.get(y.saturating_sub(area.y) as usize).map_or("", String::as_str);
+            let from = if y == sy { (sx - area.x) as usize } else { 0 };
+            let to = if y == ey { (ex - area.x) as usize + 1 } else { usize::MAX };
+            // The first row counts from its own column, so the indent below
+            // is measured against where the text really starts.
+            let lead = " ".repeat(from.min(columns(row, 0, from).len()));
+            lines.push(format!("{lead}{}", columns(row, from, to)).trim_end().to_owned());
+        }
+        let indent = lines.iter().filter(|l| !l.is_empty()).map(|l| l.len() - l.trim_start().len()).min().unwrap_or(0);
+        lines.iter().map(|l| l.get(indent..).unwrap_or("")).collect::<Vec<_>>().join("\n")
+    }
+}
+
+/// The part of `s` between display columns `from` and `to`.
+fn columns(s: &str, from: usize, to: usize) -> String {
+    use unicode_width::UnicodeWidthChar;
+    let mut out = String::new();
+    let mut col = 0;
+    for ch in s.chars() {
+        if col >= to {
+            break;
+        }
+        if col >= from {
+            out.push(ch);
+        }
+        col += ch.width().unwrap_or(0);
+    }
+    out
 }
 
 /// Transcript entries for a saved conversation: prompts, replies, and tool

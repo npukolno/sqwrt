@@ -562,7 +562,7 @@ const KEYS: [(&str, &str); 12] = [
     ("↑ ↓", "history"),
     ("pgup pgdn", "scroll"),
     ("click", "open one tool"),
-    ("shift+drag", "select text"),
+    ("drag", "select and copy"),
 ];
 
 fn help(sel: usize) -> Body {

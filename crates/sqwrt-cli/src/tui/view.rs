@@ -126,7 +126,21 @@ fn draw_transcript(f: &mut Frame, app: &mut App, area: Rect, hits: &mut Hits) {
         }
     }
     let lines: Vec<Line> = visible.into_iter().map(|(_, _, l)| l.clone()).collect();
+    let rows = lines.iter().map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect()).collect();
     f.render_widget(Paragraph::new(lines), area);
+    app.transcript = (area, rows);
+    // The selection is drawn reversed over whatever is there.
+    if let Some(s) = app.selection.filter(|s| s.dragged) {
+        let buf = f.buffer_mut();
+        for y in area.top()..area.bottom() {
+            for x in area.left()..area.right() {
+                if s.covers(x, y) {
+                    let cell = &mut buf[(x, y)];
+                    cell.set_style(cell.style().add_modifier(Modifier::REVERSED));
+                }
+            }
+        }
+    }
 
     if app.scroll > 0 {
         let label = format!(" ↓ {} ", app.scroll);

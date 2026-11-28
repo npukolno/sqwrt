@@ -140,6 +140,7 @@ async fn plan_accounts_renew_save_and_stop_at_the_limit() {
     assert_eq!(
         events,
         [
+            StreamEvent::Account("me".into()),
             StreamEvent::TextDelta("on it".into()),
             StreamEvent::Usage { input: 12, output: 3 },
             StreamEvent::ToolUse { id: "call_1".into(), name: "bash".into(), input: json!({ "command": "ls" }) },

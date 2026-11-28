@@ -76,6 +76,26 @@ impl std::fmt::Debug for PlanToken {
 }
 
 impl PlanToken {
+    /// The subscription that pays, in words worth showing: the plan type
+    /// the ID token carries (verified at sign-in), else just that it is one.
+    pub fn plan(&self) -> String {
+        let claims = self
+            .id_token
+            .split('.')
+            .nth(1)
+            .and_then(|p| URL_SAFE_NO_PAD.decode(p.trim_end_matches('=')).ok())
+            .and_then(|b| serde_json::from_slice::<Value>(&b).ok());
+        let kind = claims.as_ref().and_then(|c| c["https://api.openai.com/auth"]["chatgpt_plan_type"].as_str());
+        match kind {
+            Some(k) if !k.is_empty() => {
+                let mut name = k.to_owned();
+                name[..1].make_ascii_uppercase();
+                format!("ChatGPT {name}")
+            }
+            _ => "ChatGPT plan".into(),
+        }
+    }
+
     /// Whether the user allowed sqwrt to use their plan.
     pub fn plan_enabled(&self) -> bool {
         self.scopes.iter().any(|s| s == PLAN_SCOPE)

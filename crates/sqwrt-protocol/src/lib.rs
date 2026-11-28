@@ -133,6 +133,10 @@ pub enum EventKind {
     ModeChanged {
         mode: Mode,
     },
+    /// A different account of the provider answered than the last time.
+    AccountUsed {
+        account: String,
+    },
     /// The effort requests now go out with; None is the model's default.
     EffortChanged {
         effort: Option<Effort>,

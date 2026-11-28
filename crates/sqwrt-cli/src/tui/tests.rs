@@ -65,9 +65,13 @@ fn typed(app: &mut App, text: &str) {
     text.chars().for_each(|c| key(app, KeyCode::Char(c)));
 }
 
+fn mouse(app: &mut App, kind: MouseEventKind, x: u16, y: u16) {
+    app.on_terminal(Event::Mouse(MouseEvent { kind, column: x, row: y, modifiers: KeyModifiers::NONE }));
+}
+
 fn click(app: &mut App, x: u16, y: u16) {
-    let m = MouseEvent { kind: MouseEventKind::Down(MouseButton::Left), column: x, row: y, modifiers: KeyModifiers::NONE };
-    app.on_terminal(Event::Mouse(m));
+    mouse(app, MouseEventKind::Down(MouseButton::Left), x, y);
+    mouse(app, MouseEventKind::Up(MouseButton::Left), x, y);
 }
 
 fn screen(app: &mut App) -> String {
@@ -596,7 +600,7 @@ async fn chatgpt_accounts_show_as_signed_in_with_an_active_one() {
 
     let mut app = app(store.clone());
     let s = screen(&mut app);
-    assert!(s.contains("ChatGPT plan · chatgpt/gpt-6.1"), "the status line says the plan pays:\n{s}");
+    assert!(s.contains("ChatGPT plan (me@home.dev) · chatgpt/gpt-6.1"), "the status line says the plan pays:\n{s}");
 
     typed(&mut app, "/providers");
     key(&mut app, KeyCode::Enter);
@@ -745,8 +749,6 @@ async fn running_tools_say_esc_cancels_and_ended_turns_say_why() {
     let session = app.session_id().expect("a session");
     let ev = |app: &mut App, kind| app.on_event(Event { session, kind });
 
-    let s = screen(&mut app);
-    assert!(s.contains("Google plan · antigravity/gemini-4") && !s.contains("ChatGPT"), "{s}");
 
     typed(&mut app, "look around");
     key(&mut app, KeyCode::Enter);
@@ -772,4 +774,74 @@ async fn running_tools_say_esc_cancels_and_ended_turns_say_why() {
         key(&mut app, KeyCode::Up);
     }
     assert_eq!(app.input.text(), "look around");
+}
+
+#[tokio::test]
+async fn dragging_over_the_transcript_selects_and_copies() {
+    use sqwrt_protocol::{Event as CoreEvent, EventKind};
+
+    let store = store(&[("or", &["default"], &["claude"])]);
+    let mut config = store.load_config().unwrap();
+    config.default_model = Some("or/claude".into());
+    store.save_config(&config).unwrap();
+    let mut app = app(store);
+    let session = app.session_id().unwrap();
+    typed(&mut app, "hi");
+    key(&mut app, KeyCode::Enter);
+    app.on_event(CoreEvent { session, kind: EventKind::TextDelta { text: "first line\nsecond line".into() } });
+    app.on_event(CoreEvent { session, kind: EventKind::TurnComplete });
+    let s = screen(&mut app);
+    let rows: Vec<&str> = s.lines().collect();
+    let y = rows.iter().position(|r| r.contains("first line")).unwrap() as u16;
+    let x = rows[y as usize].find("first").unwrap() as u16;
+
+    mouse(&mut app, MouseEventKind::Down(MouseButton::Left), x, y);
+    mouse(&mut app, MouseEventKind::Drag(MouseButton::Left), x + 5, y + 1);
+    screen(&mut app);
+    assert!(app.selection.unwrap().covers(x + 3, y), "the drag is highlighted");
+    mouse(&mut app, MouseEventKind::Up(MouseButton::Left), x + 5, y + 1);
+    assert_eq!(app.copied.as_deref(), Some("first line\nsecond"));
+    assert!(screen(&mut app).contains("copied 17 characters"));
+
+    // A press and release in place is still a click, and clears the selection.
+    click(&mut app, x, y);
+    assert!(app.selection.is_none());
+}
+
+#[tokio::test]
+async fn the_status_line_names_the_plan_and_the_account_that_pays() {
+    use sqwrt_protocol::{Event as CoreEvent, EventKind};
+    use sqwrt_providers::google::GoogleToken;
+
+    let store = store(&[]);
+    let token = |email: &str, tier: &str| GoogleToken {
+        email: email.into(),
+        access_token: "a".into(),
+        refresh_token: "r".into(),
+        expires_at: u64::MAX / 2,
+        project: "p".into(),
+        tier: tier.into(),
+    };
+    let mut config = store.load_config().unwrap();
+    config.providers.push(ProviderConfig {
+        id: "antigravity".into(),
+        protocol: Protocol::Google,
+        base_url: "https://cloudcode.example".into(),
+        strategy: Strategy::FillFirst,
+        accounts: vec!["me@gmail.com".into(), "spare@gmail.com".into()],
+        models: vec![ModelInfo { id: "gemini-4".into(), ..Default::default() }],
+    });
+    config.default_model = Some("antigravity/gemini-4".into());
+    store.save_config(&config).unwrap();
+    let mut creds = Credentials::default();
+    creds.set("antigravity", "me@gmail.com", Secret::Google(token("me@gmail.com", "Google AI Pro")));
+    creds.set("antigravity", "spare@gmail.com", Secret::Google(token("spare@gmail.com", "free plan")));
+    store.save_credentials(&creds).unwrap();
+
+    let mut app = app(store);
+    assert!(screen(&mut app).contains("Google AI Pro (me@gmail.com) · antigravity/gemini-4"));
+    // The pool rotated past a limit: the account that answered is the one shown.
+    let session = app.session_id().unwrap();
+    app.on_event(CoreEvent { session, kind: EventKind::AccountUsed { account: "spare@gmail.com".into() } });
+    assert!(screen(&mut app).contains("free plan (spare@gmail.com)"));
 }

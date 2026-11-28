@@ -270,7 +270,7 @@ impl Inner {
     }
 
     /// Send through the first usable account, rotating past what can be rotated past.
-    async fn send(&self, req: &Request) -> Result<reqwest::Response, LlmError> {
+    async fn send(&self, req: &Request) -> Result<(reqwest::Response, String), LlmError> {
         let mut last_err = None;
         let mut soonest: Option<Instant> = None;
         let mut disabled = Vec::new();
@@ -293,7 +293,7 @@ impl Inner {
                 }
             }
             match self.attempt(account, req).await {
-                Ok(resp) => return Ok(resp),
+                Ok(resp) => return Ok((resp, account.label.clone())),
                 Err(Next::Stop(e)) => return Err(e),
                 Err(Next::Rotate(e)) => last_err = Some(e),
             }
@@ -385,7 +385,8 @@ impl Provider for Pool {
     fn stream(&self, request: Request) -> BoxStream<'static, Result<StreamEvent, LlmError>> {
         let inner = self.inner.clone();
         Box::pin(try_stream! {
-            let resp = inner.send(&request).await?;
+            let (resp, account) = inner.send(&request).await?;
+            yield StreamEvent::Account(account);
             let mut events = match inner.protocol {
                 Protocol::OpenAi => openai::parse(resp),
                 Protocol::Anthropic => anthropic::parse(resp),

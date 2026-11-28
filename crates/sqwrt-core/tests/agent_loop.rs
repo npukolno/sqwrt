@@ -221,7 +221,7 @@ async fn approve_for_session_skips_later_prompts() {
     let (s, mut rx, _) = start(vec![
         vec![tool_use("c1", "bash", json!({ "command": "echo one" })), done(StopReason::ToolUse)],
         vec![tool_use("c2", "bash", json!({ "command": "echo two" })), done(StopReason::ToolUse)],
-        vec![done(StopReason::EndTurn)],
+        vec![text("done"), done(StopReason::EndTurn)],
     ]);
     next(&mut rx).await;
     s.ops.send(Op::UserInput { text: "go".into() }).unwrap();
@@ -318,7 +318,7 @@ async fn switching_to_bypass_mid_turn_skips_later_prompts() {
     let (s, mut rx, _) = start(vec![
         vec![tool_use("c1", "bash", json!({ "command": "echo one" })), done(StopReason::ToolUse)],
         vec![tool_use("c2", "bash", json!({ "command": "echo two" })), done(StopReason::ToolUse)],
-        vec![done(StopReason::EndTurn)],
+        vec![text("done"), done(StopReason::EndTurn)],
     ]);
     next(&mut rx).await;
     s.ops.send(Op::UserInput { text: "go".into() }).unwrap();
@@ -690,4 +690,31 @@ async fn a_reply_cut_short_says_why_instead_of_finishing() {
     s.ops.send(Op::UserInput { text: "b".into() }).unwrap();
     let events = until_turn_end(&mut rx).await;
     assert_eq!(events.last(), Some(&EventKind::TurnAborted { reason: "the model stopped: SAFETY".into() }));
+}
+
+#[tokio::test]
+async fn an_empty_reply_after_tools_is_nudged_then_reported() {
+    let (s, mut rx, requests) = start(vec![
+        vec![
+            StreamEvent::ToolUse { id: "t1".into(), name: "glob".into(), input: json!({ "pattern": "*.toml" }) },
+            done(StopReason::ToolUse),
+        ],
+        vec![done(StopReason::EndTurn)],
+        vec![text("found it"), done(StopReason::EndTurn)],
+        vec![done(StopReason::EndTurn)],
+        vec![done(StopReason::EndTurn)],
+    ]);
+    next(&mut rx).await;
+    s.ops.send(Op::UserInput { text: "look".into() }).unwrap();
+    let events = until_turn_end(&mut rx).await;
+    assert_eq!(events.last(), Some(&EventKind::TurnComplete), "{events:?}");
+    {
+        let sent = requests.lock().unwrap();
+        let last = sent[2].messages.last().unwrap();
+        assert!(texts(last).contains("Your last reply was empty"), "the model was asked to go on");
+    }
+
+    s.ops.send(Op::UserInput { text: "again".into() }).unwrap();
+    let events = until_turn_end(&mut rx).await;
+    assert_eq!(events.last(), Some(&EventKind::TurnAborted { reason: "the model replied with nothing, twice".into() }));
 }

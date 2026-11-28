@@ -64,6 +64,9 @@ pub struct Agent {
     pub approved: HashSet<String>,
 }
 
+/// Sent when the model answered with nothing at all.
+const EMPTY_NUDGE: &str = "Your last reply was empty. Carry on from where you were: answer, or call the next tool.";
+
 /// How many times Stop hooks may send the model back to work in one turn.
 const MAX_STOP_CONTINUES: usize = 8;
 
@@ -119,6 +122,7 @@ impl Agent {
             parent,
             pending_context: Vec::new(),
             halted: None,
+            account: None,
         };
         let task = tokio::spawn(session.run(ops_rx));
         SessionHandle { id, ops: ops_tx, task }
@@ -173,6 +177,8 @@ struct Session {
     pending_context: Vec<String>,
     /// A PostToolUse hook asked to stop once the tool results are in.
     halted: Option<String>,
+    /// The pool account that answered last, to tell the client when it changes.
+    account: Option<String>,
 }
 
 impl Session {
@@ -393,6 +399,13 @@ impl Session {
         self.emit(EventKind::ModeChanged { mode });
     }
 
+    fn account_used(&mut self, account: String) {
+        if self.account.as_ref() != Some(&account) {
+            self.account = Some(account.clone());
+            self.emit(EventKind::AccountUsed { account });
+        }
+    }
+
     fn set_effort(&mut self, effort: Option<Effort>) {
         self.agent.effort = effort;
         self.emit(EventKind::EffortChanged { effort });
@@ -462,6 +475,8 @@ impl Session {
         // overflow right after it would only loop.
         let mut overflowed = false;
         let mut stop_continues = 0;
+        // An empty reply gets one nudge before it counts as a failure.
+        let mut nudged = false;
         loop {
             if self.context_used() as f64 > self.window() as f64 * compact::THRESHOLD && self.history.len() > 1 {
                 self.compact(None, true, ops).await?;
@@ -501,6 +516,7 @@ impl Session {
                             calls.push(ToolCall { id, name, input });
                         }
                         Some(Ok(StreamEvent::Usage { input, output })) => usage = Some(input + output),
+                        Some(Ok(StreamEvent::Account(account))) => self.account_used(account),
                         Some(Err(e)) if compact::is_overflow(&e) && !overflowed && text.is_empty() && calls.is_empty() && self.history.len() > 1 => {
                             (overflowed, retry) = (true, true);
                             break;
@@ -538,7 +554,8 @@ impl Session {
                 input: c.input.clone(),
             }));
             // APIs reject empty messages; a silent reply leaves no trace.
-            if !content.is_empty() {
+            let silent = content.is_empty();
+            if !silent {
                 self.push(Message { role: Role::Assistant, content });
             }
             if let Some(tokens) = usage.filter(|t| *t > 0) {
@@ -546,9 +563,18 @@ impl Session {
             }
             self.report_usage();
 
-            // A reply cut off or refused would otherwise end the turn as if
-            // it were done.
+            // A reply cut off, refused or empty would otherwise end the turn
+            // as if it were done. Gemini in particular answers tool results
+            // with nothing now and then; asked to go on, it does.
             if calls.is_empty() {
+                if silent && matches!(stop, StopReason::EndTurn | StopReason::ToolUse) {
+                    if nudged {
+                        return Err(TurnError::Stopped("the model replied with nothing, twice".into()));
+                    }
+                    nudged = true;
+                    self.push(Message::user_text(EMPTY_NUDGE));
+                    continue;
+                }
                 match stop {
                     StopReason::MaxTokens => {
                         return Err(TurnError::Stopped(format!(

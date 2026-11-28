@@ -140,6 +140,7 @@ async fn drive(
             | EventKind::ModelChanged { .. }
             | EventKind::ModeChanged { .. }
             | EventKind::EffortChanged { .. }
+            | EventKind::AccountUsed { .. }
             | EventKind::Usage { .. } => {}
         }
     }

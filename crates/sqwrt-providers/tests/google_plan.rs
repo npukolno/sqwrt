@@ -187,6 +187,7 @@ async fn google_accounts_renew_find_a_project_and_rotate_past_a_quota() {
     assert_eq!(
         events,
         [
+            StreamEvent::Account("me".into()),
             StreamEvent::TextDelta("on it".into()),
             StreamEvent::Usage { input: 12, output: 3 },
             StreamEvent::ToolUse { id: "call_0".into(), name: "bash".into(), input: json!({ "command": "ls" }) },
