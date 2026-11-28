@@ -86,6 +86,7 @@ fn agent(
         journal,
         mode: Mode::Default,
         context_window: None,
+        hooks: None,
     };
     (agent, requests)
 }
@@ -402,4 +403,78 @@ async fn compact_op_and_overflow_errors_compact_too() {
     assert!(texts(&reqs[4].messages[0]).contains("S2"));
     drop(reqs);
     assert_eq!(memory.0.lock().unwrap().len(), 4, "messages are journaled; compactions go through `compacted`");
+}
+
+/// Hooks scripted in Rust: what a set of shell hooks could answer.
+struct FakeHooks(Mutex<Vec<String>>);
+
+impl sqwrt_core::Hooks for FakeHooks {
+    fn run<'a>(&'a self, _: SessionId, event: sqwrt_core::HookEvent<'a>) -> futures::future::BoxFuture<'a, sqwrt_core::HookOutcome> {
+        use sqwrt_core::{HookEvent, HookOutcome, Permission};
+        self.0.lock().unwrap().push(event.name().to_owned());
+        let out = match event {
+            HookEvent::SessionStart { .. } => HookOutcome { context: vec!["branch: main".into()], ..Default::default() },
+            HookEvent::UserPromptSubmit { prompt: "forbidden" } => {
+                HookOutcome { block: Some("not that".into()), ..Default::default() }
+            }
+            HookEvent::UserPromptSubmit { .. } => HookOutcome { context: vec!["it is tuesday".into()], ..Default::default() },
+            HookEvent::PreToolUse { tool: "bash", .. } => HookOutcome {
+                permission: Some(Permission::Deny("no shell today".into())),
+                notes: vec![("guarded".into(), false)],
+                ..Default::default()
+            },
+            HookEvent::PreToolUse { .. } => HookOutcome { permission: Some(Permission::Allow), ..Default::default() },
+            HookEvent::PostToolUse { .. } => HookOutcome { context: vec!["lint: clean".into()], ..Default::default() },
+            HookEvent::Stop { active: false } => HookOutcome { block: Some("run the tests".into()), ..Default::default() },
+            _ => HookOutcome::default(),
+        };
+        Box::pin(async move { out })
+    }
+}
+
+#[tokio::test]
+async fn hooks_shape_prompts_tools_and_stopping() {
+    let (mut a, requests) = agent(
+        vec![
+            vec![
+                tool_use("c1", "bash", json!({ "command": "ls" })),
+                tool_use("c2", "read_file", json!({ "path": "Cargo.toml" })),
+                done(StopReason::ToolUse),
+            ],
+            vec![text("done"), done(StopReason::EndTurn)],
+            // The Stop hook sends it back once.
+            vec![text("tests pass"), done(StopReason::EndTurn)],
+        ],
+        None,
+    );
+    let hooks = Arc::new(FakeHooks(Mutex::default()));
+    a.hooks = Some(hooks.clone());
+    let (tx, mut rx) = unbounded_channel();
+    let s = a.spawn(tx, None);
+    next(&mut rx).await;
+
+    s.ops.send(Op::UserInput { text: "forbidden".into() }).unwrap();
+    let events = until_turn_end(&mut rx).await;
+    assert_eq!(events, [EventKind::TurnAborted { reason: "prompt blocked by a hook: not that".into() }]);
+
+    s.ops.send(Op::UserInput { text: "look around".into() }).unwrap();
+    let events = until_turn_end(&mut rx).await;
+    assert_eq!(events.last(), Some(&EventKind::TurnComplete));
+    assert!(events.contains(&EventKind::HookNote { event: "PreToolUse".into(), text: "guarded".into(), is_error: false }));
+    assert!(!events.iter().any(|e| matches!(e, EventKind::ApprovalRequest { .. })), "the hook's yes skips the question");
+
+    let reqs = requests.lock().unwrap();
+    assert_eq!(reqs[0].messages.len(), 1, "the blocked prompt never reached the model");
+    let first = &reqs[0].messages[0];
+    let ContentBlock::Text { text: prompt } = &first.content[0] else { panic!() };
+    assert_eq!(prompt, "look around\n\nbranch: main\n\nit is tuesday");
+    let results = &reqs[1].messages[2].content;
+    assert!(matches!(&results[0], ContentBlock::ToolResult { content, is_error: true, .. } if content.contains("no shell today")));
+    assert!(matches!(&results[1], ContentBlock::ToolResult { content, is_error: false, .. } if content.ends_with("lint: clean")));
+    let last = reqs[2].messages.last().unwrap();
+    assert_eq!(last, &Message::user_text("A Stop hook asks you to keep going: run the tests"));
+    drop(reqs);
+    let seen = hooks.0.lock().unwrap().clone();
+    assert_eq!(seen.iter().filter(|e| *e == "Stop").count(), 2);
+    assert_eq!(seen[0], "SessionStart");
 }

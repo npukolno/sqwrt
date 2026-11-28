@@ -39,6 +39,7 @@ follow the mouse and the wheel scrolls.
 | `/memory` · `# fact` | instructions and remembered facts |
 | `/skills` · `/name`  | list skills, run one             |
 | `/mcp`               | MCP servers, their tools, reconnect |
+| `/hooks`             | hooks and whether they are on |
 | ctrl+o · click       | expand tool output           |
 | y · a · n            | approve / always / deny a tool |
 | shift+tab            | cycle the permission mode    |
@@ -94,6 +95,31 @@ read-only runs like `read_file`; every other one asks unless you approved it
 or bypass is on. `/mcp` shows each server's state, tools or error, and
 reconnects one with enter. A one-shot `sqwrt "prompt"` waits up to 30 s for
 servers before it starts.
+
+### Hooks
+
+Hooks are shell commands run at points of the agent loop, configured as in
+Claude Code, so its hook scripts work here: `SessionStart`,
+`UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `Stop`, `SubagentStop` and
+`PreCompact`. They live in `$SQWRT_HOME/settings.json` and the project's
+`.sqwrt/settings.json` / `.sqwrt/settings.local.json`.
+
+```json
+{ "hooks": { "PreToolUse": [
+    { "matcher": "Bash|Edit", "hooks": [{ "type": "command", "command": "./scripts/guard.sh", "timeout": 30 }] }
+] } }
+```
+
+A hook gets the event as JSON on stdin (`tool_name`, `tool_input`,
+`prompt`, …; tools go by Claude's names, `Bash`, `Edit`, `Write`, and
+matchers accept either). Exit 2 blocks with stderr as the reason, exit 0
+may print JSON: `permissionDecision` allow / ask / deny, `updatedInput`,
+`additionalContext`, `decision: "block"`, `continue: false`,
+`systemMessage`. Plain stdout of `UserPromptSubmit` and `SessionStart`
+joins the prompt. Matching hooks run in parallel, 60 s each by default.
+
+Project hooks are code from the repository, so they stay off until you
+press `t` in `/hooks`; changing them asks again.
 
 ### Permission modes
 
@@ -189,7 +215,7 @@ to the same bus as their parent.
 - [x] roots: MCP client (stdio, streamable HTTP, `.mcp.json`)
 - [ ] hyphae: subagents
 - [x] spores: skills (`SKILL.md`, Claude-compatible)
-- [ ] hooks
+- [x] hooks (Claude-compatible, project hooks need trust)
 - [ ] headless mode / JSON-RPC server
 
 ## Development

@@ -5,9 +5,11 @@
 //! out. Subagents are just more sessions with a parent and a narrower policy.
 
 mod compact;
+mod hooks;
 mod policy;
 mod risk;
 mod session;
 
+pub use hooks::{HookEvent, HookOutcome, Hooks, Permission};
 pub use policy::{Decision, Policy, Verdict};
 pub use session::{Agent, Journal, ModelResolver, SessionHandle};

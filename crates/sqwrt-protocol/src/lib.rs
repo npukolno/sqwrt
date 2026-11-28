@@ -137,6 +137,12 @@ pub enum EventKind {
     Compacted {
         summary: String,
     },
+    /// A hook said something for the user, or failed.
+    HookNote {
+        event: String,
+        text: String,
+        is_error: bool,
+    },
     /// Something went wrong outside a turn (e.g. an unknown model).
     Error {
         message: String,

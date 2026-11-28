@@ -52,6 +52,7 @@ fn app(store: Store) -> App {
     // Keep tests independent of the skills and MCP servers on this machine.
     app.skills.clear();
     app.mcp = sqwrt_mcp::Mcp::with_servers(vec![], vec![], &app.cwd);
+    app.hooks = std::sync::Arc::new(crate::hooks::HookRunner::load(&app.store.dir().join("no-hooks"), &app.store.dir().join("no-project")));
     app
 }
 
@@ -455,7 +456,7 @@ async fn compaction_shows_as_a_card_and_context_fills_the_status() {
     store.save_config(&config).unwrap();
     let mut app = app(store);
     let session = app.session_id().expect("a session");
-    let mut ev = |app: &mut App, kind| app.on_event(Event { session, kind });
+    let ev = |app: &mut App, kind| app.on_event(Event { session, kind });
 
     ev(&mut app, EventKind::Usage { used: 90_000, window: 128_000 });
     assert!(screen(&mut app).contains("70% context · openrouter/claude"));
@@ -472,4 +473,34 @@ async fn compaction_shows_as_a_card_and_context_fills_the_status() {
     let s = screen(&mut app);
     println!("{s}");
     assert!(s.contains("✓ context compacted") && s.contains("2 lines") && s.contains("1% context"));
+}
+
+#[tokio::test]
+async fn hooks_popup_lists_hooks_and_trusts_the_project() {
+    let dir = std::env::temp_dir().join(format!("sqwrt-tui-hooks-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let (home, repo) = (dir.join("home"), dir.join("repo"));
+    std::fs::create_dir_all(repo.join(".git")).unwrap();
+    std::fs::create_dir_all(repo.join(".sqwrt")).unwrap();
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::write(home.join("settings.json"), r#"{ "hooks": { "Stop": [{ "hooks": [{ "command": "notify-send done" }] }] } }"#).unwrap();
+    std::fs::write(
+        repo.join(".sqwrt/settings.json"),
+        r#"{ "hooks": { "PreToolUse": [{ "matcher": "Bash", "hooks": [{ "command": "./scripts/guard.sh", "timeout": 5 }] }] } }"#,
+    )
+    .unwrap();
+
+    let mut app = app(store(&[]));
+    app.hooks = std::sync::Arc::new(crate::hooks::HookRunner::load(&home, &repo));
+    app.overlay = Some(super::app::Overlay::Hooks(0));
+    let s = screen(&mut app);
+    println!("{s}");
+    assert!(s.contains(" hooks ") && s.contains("notify-send done") && s.contains("user"));
+    assert!(s.contains("PreToolUse") && s.contains("Bash") && s.contains("project · off"));
+    assert!(s.contains("they are off · t trust"));
+
+    key(&mut app, KeyCode::Char('t'));
+    let s = screen(&mut app);
+    assert!(!app.hooks.untrusted() && s.contains("project  ") && !s.contains("· off"), "{s}");
+    let _ = std::fs::remove_dir_all(&dir);
 }

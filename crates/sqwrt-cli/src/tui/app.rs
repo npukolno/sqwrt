@@ -22,6 +22,7 @@ use super::input::Input;
 use super::mascot::{Clock, Mood, POKE_TICKS};
 use crate::agent::{self, StoreResolver};
 use crate::context::{Context, Scope};
+use crate::hooks::HookRunner;
 use crate::skills::Skill;
 use crate::providers::{
     client, fetch_models, id_from_url, remove_provider, save_account, save_new_provider, set_strategy,
@@ -31,7 +32,7 @@ use crate::providers::{
 pub const APPROVAL_CHOICES: [ApprovalDecision; 3] =
     [ApprovalDecision::Approve, ApprovalDecision::ApproveForSession, ApprovalDecision::Deny];
 
-pub const COMMANDS: [(&str, &str); 11] = [
+pub const COMMANDS: [(&str, &str); 12] = [
     ("/model", "switch model"),
     ("/providers", "add and manage providers"),
     ("/resume", "pick up a past session from this folder"),
@@ -42,6 +43,7 @@ pub const COMMANDS: [(&str, &str); 11] = [
     ("/memory", "instructions and remembered facts"),
     ("/skills", "skills this folder can use"),
     ("/mcp", "MCP servers and their tools"),
+    ("/hooks", "commands run at points of the agent loop"),
     ("/quit", "exit"),
 ];
 
@@ -122,6 +124,8 @@ pub enum Overlay {
     Skills(usize),
     /// MCP servers; the selected row.
     Mcp(usize),
+    /// Hooks; the selected row.
+    Hooks(usize),
     /// Keys and commands; the selected command row.
     Help(usize),
 }
@@ -170,6 +174,8 @@ pub struct App {
     pub skills: Vec<Skill>,
     /// MCP servers of this folder, shared by every session.
     pub mcp: Arc<Mcp>,
+    /// Hooks of this folder, shared by every session.
+    pub hooks: Arc<HookRunner>,
     /// Failed servers already reported, so each failure is told once.
     mcp_failed: Vec<String>,
     /// How tool calls get permission; shift+tab cycles it.
@@ -201,6 +207,7 @@ impl App {
         let resolver = Arc::new(StoreResolver::new(store.clone()));
         let cwd = std::env::current_dir()?;
         let mcp = agent::mcp(&store, &cwd);
+        let hooks = agent::hooks(&store, &cwd);
         let mut app = Self {
             store,
             resolver,
@@ -226,6 +233,7 @@ impl App {
             has_providers: false,
             skills: Vec::new(),
             mcp,
+            hooks,
             mcp_failed: Vec::new(),
             mode: if yolo { Mode::Bypass } else { Mode::Default },
             yolo,
@@ -238,6 +246,9 @@ impl App {
         };
 
         app.skills = crate::skills::discover(app.store.dir(), &app.cwd);
+        if app.hooks.untrusted() {
+            app.toast("this project has hooks — /hooks to review and turn them on", Level::Info);
+        }
         let config = app.store.load_config()?;
         app.has_providers = !config.providers.is_empty();
         if app.has_providers {
@@ -249,6 +260,10 @@ impl App {
             }
         }
         Ok(app)
+    }
+
+    fn shared(&self) -> agent::Shared {
+        agent::Shared { mcp: self.mcp.clone(), hooks: self.hooks.clone() }
     }
 
     #[cfg(test)]
@@ -353,7 +368,7 @@ impl App {
     // ── sessions ────────────────────────────────────────────────────────
 
     fn start_session(&mut self, model_ref: &str) -> bool {
-        match agent::build(self.resolver.clone(), &self.mcp, model_ref, self.cwd.clone()) {
+        match agent::build(self.resolver.clone(), &self.shared(), model_ref, self.cwd.clone()) {
             Ok(mut agent) => {
                 agent.mode = self.mode;
                 self.session = Some(agent.spawn(self.events_tx.clone(), None));
@@ -496,6 +511,10 @@ impl App {
             EventKind::ModelChanged { model } => {
                 self.toast(format!("model → {model}"), Level::Info);
                 self.model = Some(model);
+            }
+            EventKind::HookNote { event, text, is_error } => {
+                let level = if is_error { Level::Error } else { Level::Info };
+                self.notice(format!("{event} hook: {text}"), level);
             }
             EventKind::Error { message } => {
                 self.flash(Mood::Sad);
@@ -847,6 +866,7 @@ impl App {
             "/memory" => self.open_memory(),
             "/skills" => self.open_skills(),
             "/mcp" => self.open_mcp(),
+            "/hooks" => self.open_hooks(),
             "/quit" => self.quit = true,
             _ => {}
         }
@@ -1004,6 +1024,38 @@ impl App {
         self.send_input(line.to_owned(), text);
     }
 
+    // ── hooks ───────────────────────────────────────────────────────────
+
+    fn open_hooks(&mut self) {
+        self.hooks.reload();
+        if self.hooks.hooks().is_empty() && self.hooks.errors().is_empty() {
+            return self.toast("no hooks — add them to .sqwrt/settings.json or ~/.config/sqwrt/settings.json", Level::Info);
+        }
+        self.overlay = Some(Overlay::Hooks(0));
+    }
+
+    fn on_hooks_key(&mut self, key: KeyEvent) {
+        let n = self.hooks.hooks().len();
+        let Some(Overlay::Hooks(sel)) = &mut self.overlay else { return };
+        match key.code {
+            KeyCode::Esc => self.overlay = None,
+            KeyCode::Up => *sel = sel.saturating_sub(1),
+            KeyCode::Down => *sel = (*sel + 1).min(n.saturating_sub(1)),
+            KeyCode::Char('t') => self.trust_hooks(),
+            _ => {}
+        }
+    }
+
+    fn trust_hooks(&mut self) {
+        if !self.hooks.untrusted() {
+            return;
+        }
+        match self.hooks.trust_project() {
+            Ok(()) => self.toast("project hooks are on", Level::Info),
+            Err(e) => self.toast(format!("could not save trust: {e:#}"), Level::Error),
+        }
+    }
+
     // ── mcp ─────────────────────────────────────────────────────────────
 
     fn open_mcp(&mut self) {
@@ -1092,7 +1144,7 @@ impl App {
             Ok(h) => h,
             Err(e) => return self.toast(format!("{e:#}"), Level::Error),
         };
-        let mut agent = match agent::build(self.resolver.clone(), &self.mcp, &model, self.cwd.clone()) {
+        let mut agent = match agent::build(self.resolver.clone(), &self.shared(), &model, self.cwd.clone()) {
             Ok(a) => a,
             Err(e) => return self.toast(format!("{e:#}"), Level::Error),
         };
@@ -1377,6 +1429,7 @@ impl App {
             Some(Overlay::Memory { .. }) => self.on_memory_key(key),
             Some(Overlay::Skills(_)) => self.on_skills_key(key),
             Some(Overlay::Mcp(_)) => self.on_mcp_key(key),
+            Some(Overlay::Hooks(_)) => self.on_hooks_key(key),
             None => {}
         }
     }
@@ -1434,6 +1487,9 @@ impl App {
                 Some(Overlay::Mcp(sel)) => {
                     *sel = sel.saturating_add_signed(scroll).min(self.mcp.servers().len().saturating_sub(1));
                 }
+                Some(Overlay::Hooks(sel)) => {
+                    *sel = sel.saturating_add_signed(scroll).min(self.hooks.hooks().len().saturating_sub(1));
+                }
                 Some(Overlay::Sessions(p)) => {
                     let n = p.filtered().len();
                     p.selected = p.selected.saturating_add_signed(scroll).min(n.saturating_sub(1));
@@ -1465,7 +1521,7 @@ impl App {
                     match &mut self.overlay {
                         Some(Overlay::Models(p)) => p.selected = i,
                         Some(Overlay::Providers(d)) if d.selected != i => d.select(i),
-                        Some(Overlay::Help(sel)) | Some(Overlay::Skills(sel)) | Some(Overlay::Mcp(sel)) => *sel = i,
+                        Some(Overlay::Help(sel)) | Some(Overlay::Skills(sel)) | Some(Overlay::Mcp(sel)) | Some(Overlay::Hooks(sel)) => *sel = i,
                         Some(Overlay::Sessions(p)) => p.selected = i,
                         Some(Overlay::Memory { selected, confirm }) if *selected != i => (*selected, *confirm) = (i, false),
                         _ => {}
@@ -1524,6 +1580,7 @@ impl App {
                     f.focus = i;
                 }
             }
+            Hit::Submit if matches!(self.overlay, Some(Overlay::Hooks(_))) => self.trust_hooks(),
             Hit::Submit => {
                 if self.providers().is_some_and(|d| d.busy.is_none()) {
                     self.submit_form();

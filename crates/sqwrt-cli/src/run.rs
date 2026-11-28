@@ -24,8 +24,15 @@ pub async fn run(store: &Store, model: Option<String>, prompt: Option<String>, y
     let cwd = std::env::current_dir()?;
     // Unlike the TUI, a one-shot run has no later turn to pick up late
     // servers, so wait for them before the first request.
-    let mcp = agent::mcp(store, &cwd);
+    let shared = agent::Shared::new(store, &cwd);
+    let mcp = &shared.mcp;
     mcp.ready(MCP_WAIT).await;
+    for e in shared.hooks.errors() {
+        eprintln!("hooks: {e}");
+    }
+    if shared.hooks.untrusted() {
+        eprintln!("hooks: this project's hooks are off until you trust them — review them with /hooks in the TUI");
+    }
     for e in mcp.config_errors() {
         eprintln!("mcp: {e}");
     }
@@ -36,7 +43,7 @@ pub async fn run(store: &Store, model: Option<String>, prompt: Option<String>, y
             sqwrt_mcp::Status::Ready => {}
         }
     }
-    let mut agent = agent::build(resolver, &mcp, &model_ref, cwd)?;
+    let mut agent = agent::build(resolver, &shared, &model_ref, cwd)?;
     if yolo {
         agent.mode = Mode::Bypass;
     }
@@ -114,6 +121,10 @@ async fn drive(
                 return Ok(());
             }
             EventKind::Error { message } => eprintln!("\n[error: {message}]"),
+            EventKind::HookNote { event, text, is_error } => {
+                let mark = if is_error { "✗" } else { "·" };
+                eprintln!("\n{mark} {event} hook: {text}");
+            }
             EventKind::Compacting => eprintln!("\n● compacting the context"),
             EventKind::Compacted { .. } => eprintln!("  ⎿ the summary now stands in for the conversation"),
             EventKind::SessionStarted { .. }

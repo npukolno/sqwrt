@@ -13,6 +13,7 @@ use sqwrt_providers::{Pool, Store};
 use sqwrt_tools::{ToolContext, ToolRegistry};
 
 use crate::context::{Context, Remember};
+use crate::hooks::HookRunner;
 use crate::sessions::Sessions;
 
 const MAX_TOKENS: u32 = 8192;
@@ -70,14 +71,32 @@ pub fn mcp(store: &Store, cwd: &std::path::Path) -> Arc<Mcp> {
     Mcp::start(store.dir(), cwd)
 }
 
-pub fn build(resolver: Arc<StoreResolver>, mcp: &Arc<Mcp>, model_ref: &str, cwd: PathBuf) -> Result<Agent> {
+/// The hooks configured for `cwd`.
+pub fn hooks(store: &Store, cwd: &std::path::Path) -> Arc<HookRunner> {
+    Arc::new(HookRunner::load(store.dir(), cwd))
+}
+
+/// What sessions of one folder share: MCP connections and hooks.
+#[derive(Clone)]
+pub struct Shared {
+    pub mcp: Arc<Mcp>,
+    pub hooks: Arc<HookRunner>,
+}
+
+impl Shared {
+    pub fn new(store: &Store, cwd: &std::path::Path) -> Self {
+        Self { mcp: mcp(store, cwd), hooks: hooks(store, cwd) }
+    }
+}
+
+pub fn build(resolver: Arc<StoreResolver>, shared: &Shared, model_ref: &str, cwd: PathBuf) -> Result<Agent> {
     let (provider, model) = resolver.resolve(model_ref).map_err(anyhow::Error::msg)?;
     let context_window = resolver.context_window(model_ref);
     let journal = Arc::new(sessions(&resolver.store, &cwd));
     let context = Arc::new(Context::new(resolver.store.dir(), &cwd));
     let mut tools = ToolRegistry::builtins();
     tools.register(Arc::new(Remember(context.clone())));
-    tools.add_source(mcp.clone());
+    tools.add_source(shared.mcp.clone());
     let skills = crate::skills::discover(resolver.store.dir(), &cwd);
     let skill_list = crate::skills::render(&skills);
     if !skills.is_empty() {
@@ -95,6 +114,7 @@ pub fn build(resolver: Arc<StoreResolver>, mcp: &Arc<Mcp>, model_ref: &str, cwd:
         journal: Some(journal),
         mode: Mode::Default,
         context_window,
+        hooks: Some(shared.hooks.clone()),
     })
 }
 

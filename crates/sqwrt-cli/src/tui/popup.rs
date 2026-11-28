@@ -35,6 +35,7 @@ pub fn draw(f: &mut Frame, app: &App, area: Rect, hits: &mut Hits) -> Option<Rec
         Overlay::Memory { selected, confirm } => (plain("memory"), memory(app, *selected, *confirm, inner_w)),
         Overlay::Skills(sel) => (plain("skills"), skills(app, *sel, inner_w)),
         Overlay::Mcp(sel) => (plain("mcp"), mcp(app, *sel, inner_w)),
+        Overlay::Hooks(sel) => (plain("hooks"), hooks(app, *sel, inner_w)),
     };
 
     let h = (body.lines.len() as u16 + 4).min(area.height.saturating_sub(2));
@@ -280,6 +281,62 @@ fn skills(app: &App, selected: usize, width: usize) -> Body {
     }
     b.blank();
     b.line(Line::from(dim("enter puts /name in the prompt · the agent also loads them by itself")));
+    b
+}
+
+// ── hooks ───────────────────────────────────────────────────────────────
+
+fn hooks(app: &App, selected: usize, width: usize) -> Body {
+    use crate::hooks::Scope;
+    let mut b = Body::default();
+    let hooks = app.hooks.hooks();
+    let ew = hooks.iter().map(|h| h.event.width()).max().unwrap_or(0);
+    let mw = hooks.iter().map(|h| h.matcher.width().max(1)).max().unwrap_or(1).min(16);
+    let first = selected.saturating_sub(SKILL_ROWS - 1);
+    for (i, h) in hooks.iter().enumerate().skip(first).take(SKILL_ROWS) {
+        let sel = i == selected;
+        let scope = match (h.scope, h.active) {
+            (Scope::User, _) => "user",
+            (Scope::Project, true) => "project",
+            (Scope::Project, false) => "project · off",
+        };
+        let tag = format!("  {scope}");
+        let matcher = if h.matcher.is_empty() { "*" } else { h.matcher.as_str() };
+        let room = width.saturating_sub(2 + ew + 2 + mw + 2 + tag.width());
+        let style = if h.active { theme::fg(TEXT) } else { theme::fg(MUTED) };
+        b.row(
+            Line::from(vec![
+                marker(sel),
+                if h.active { item(format!("{:<ew$}  ", h.event), sel) } else { dim(format!("{:<ew$}  ", h.event)) },
+                Span::styled(format!("{:<mw$}  ", cut(matcher, mw)), theme::fg(CODE)),
+                Span::styled(format!("{:<room$}", cut(&h.command, room)), style),
+                dim(tag),
+            ]),
+            Hit::Row(i),
+        );
+    }
+    if let Some(h) = hooks.get(selected) {
+        b.blank();
+        for l in super::wrap::wrap(Line::from(Span::styled(h.command.clone(), theme::fg(TEXT))), width, 0).into_iter().take(3) {
+            b.line(l);
+        }
+        b.line(Line::from(dim(format!("timeout {}s", h.timeout.as_secs_f64()))));
+    }
+    for e in app.hooks.errors() {
+        b.blank();
+        b.line(Line::from(Span::styled(cut(&e, width), theme::fg(ERR))));
+    }
+    b.blank();
+    if app.hooks.untrusted() {
+        b.line(Line::from(vec![
+            dim("project hooks run repo code, so they are off · "),
+            Span::styled("t", theme::bold(ACCENT)),
+            dim(" trust"),
+        ]));
+        b.hits.push((b.y() - 1, 0, u16::MAX, Hit::Submit));
+    } else {
+        b.line(Line::from(dim("from .sqwrt/settings.json and ~/.config/sqwrt/settings.json")));
+    }
     b
 }
 
