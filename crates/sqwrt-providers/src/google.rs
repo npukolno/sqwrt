@@ -21,8 +21,10 @@ use tokio::net::TcpListener;
 
 use crate::{ModelInfo, finish_tool_call};
 
-/// The Cloud Code Assist host; the provider's base URL.
-pub const BASE: &str = "https://cloudcode-pa.googleapis.com";
+/// The Cloud Code Assist host; the provider's base URL. The daily host is the
+/// one Antigravity itself talks to: the production one serves an older
+/// catalogue, without Gemini 4 Hydrogen or Neon.
+pub const BASE: &str = "https://daily-cloudcode-pa.googleapis.com";
 /// Where users see their plan's limits.
 pub const USAGE_URL: &str = "https://aistudio.google.com/usage";
 
@@ -319,12 +321,17 @@ async fn userinfo(http: &reqwest::Client, access: &str) -> Result<String> {
     Ok(v["email"].as_str().map(str::to_owned).unwrap_or_else(|| "google-account".into()))
 }
 
-/// Antigravity's client fingerprint. Cloud Code Assist answers 403
-/// `PERMISSION_DENIED` to anything that does not present it.
+/// Antigravity CLI's release, as it appears in the user agent.
+const CLI_VERSION: &str = "1.5.19";
+
+/// Antigravity's client fingerprint. Cloud Code Assist keys both the model
+/// catalogue and generation on it: a bare `antigravity` is served a catalogue
+/// without Gemini 4, and generation for those models answers 404.
 pub(crate) fn fingerprint(rb: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
-    rb.header("user-agent", "antigravity")
-        .header("x-client-name", "antigravity")
-        .header("x-client-version", "2.24.0")
+    rb.header(
+        "user-agent",
+        format!("antigravity/cli/{CLI_VERSION} (aidev_client; os_type=linux; arch=amd64; auth_method=consumer)"),
+    )
 }
 
 /// A call to the Cloud Code Assist backend.
@@ -418,9 +425,9 @@ fn project_of(v: &Value) -> Option<String> {
 /// The models this account may use. Cloud Code Assist wants the project the
 /// account bills against, or it answers 403.
 ///
-/// `fetchAvailableModels` belongs to Antigravity and refuses an account that
-/// signed in as a Gemini CLI one; its own quota buckets still name every
-/// model it may call, so they are the fallback.
+/// `fetchAvailableModels` is gated on the client fingerprint and is answered
+/// 403 to an account it does not recognise; its quota buckets still name every
+/// model the account may call, so they are the fallback.
 pub async fn models(http: &reqwest::Client, base: &str, access: &str, project: &str) -> Result<Vec<ModelInfo>, LlmError> {
     let catalogue = call(http, base, access, "v1internal:fetchAvailableModels", json!({ "project": project }))
         .await

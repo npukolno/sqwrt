@@ -215,7 +215,7 @@ async fn google_accounts_renew_find_a_project_and_rotate_past_a_quota() {
     assert_eq!(listed["project"], "proj-1");
     // Cloud Code Assist refuses anything that is not Antigravity's client.
     let ua = seen.lock().unwrap().requests.iter().find(|(p, ..)| p.starts_with("/v1internal:fetchAvailableModels")).unwrap().3.clone();
-    assert_eq!(ua, "antigravity");
+    assert!(ua.starts_with("antigravity/cli/"), "the catalogue is keyed on the CLI user agent, got {ua:?}");
 
     // A refused catalogue falls back to the account's own quota buckets.
     let (pool, _) = setup(&base, &[("quotaed", token("q@x", "quotaed", "r", far, "proj-1"))]);
