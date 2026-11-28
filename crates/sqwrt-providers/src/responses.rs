@@ -1,0 +1,238 @@
+//! The OpenAI Responses API (`POST /responses`): OpenAI itself, ChatGPT
+//! plans signed in with ChatGPT, and the gateways that copy it.
+//!
+//! A ChatGPT plan only accepts a subset: `store: false`, the system prompt as
+//! `instructions`, no `max_output_tokens`, and function tools grouped in a
+//! namespace. `plan` builds that shape.
+
+use std::collections::BTreeMap;
+
+use async_stream::try_stream;
+use eventsource_stream::Eventsource;
+use futures::StreamExt;
+use futures::stream::BoxStream;
+use serde_json::{Value, json};
+use sqwrt_llm::{ContentBlock, LlmError, Request, Role, StopReason, StreamEvent};
+
+use crate::finish_tool_call;
+
+/// The namespace sqwrt's tools are grouped in for ChatGPT plans.
+const NAMESPACE: &str = "sqwrt";
+
+pub(crate) fn body(req: &Request, plan: bool) -> Value {
+    let mut input = Vec::new();
+    for m in &req.messages {
+        let mut text = String::new();
+        let flush = |text: &mut String, input: &mut Vec<Value>| {
+            if text.is_empty() {
+                return;
+            }
+            let t = std::mem::take(text);
+            input.push(match m.role {
+                Role::User => json!({ "type": "message", "role": "user", "content": [{ "type": "input_text", "text": t }] }),
+                Role::Assistant => {
+                    json!({ "type": "message", "role": "assistant", "content": [{ "type": "output_text", "text": t }] })
+                }
+            });
+        };
+        for block in &m.content {
+            match block {
+                ContentBlock::Text { text: t } => {
+                    if !text.is_empty() {
+                        text.push('\n');
+                    }
+                    text.push_str(t);
+                }
+                ContentBlock::ToolUse { id, name, input: args } => {
+                    flush(&mut text, &mut input);
+                    let mut call = json!({ "type": "function_call", "call_id": id, "name": name, "arguments": args.to_string() });
+                    if plan {
+                        call["namespace"] = NAMESPACE.into();
+                    }
+                    input.push(call);
+                }
+                ContentBlock::ToolResult { tool_use_id, content, is_error } => {
+                    flush(&mut text, &mut input);
+                    let output = if *is_error { format!("[error] {content}") } else { content.clone() };
+                    input.push(json!({ "type": "function_call_output", "call_id": tool_use_id, "output": output }));
+                }
+            }
+        }
+        flush(&mut text, &mut input);
+    }
+
+    let mut body = json!({ "model": req.model, "input": input, "stream": true, "store": false });
+    if let Some(system) = &req.system {
+        body["instructions"] = system.clone().into();
+    }
+    if !plan {
+        body["max_output_tokens"] = req.max_tokens.into();
+    }
+    if !req.tools.is_empty() {
+        let functions: Vec<Value> = req
+            .tools
+            .iter()
+            .map(|t| json!({ "type": "function", "name": t.name, "description": t.description, "parameters": t.input_schema }))
+            .collect();
+        body["tools"] = if plan {
+            json!([{ "type": "namespace", "name": NAMESPACE, "description": "The tools of the sqwrt coding agent.", "tools": functions }])
+        } else {
+            functions.into()
+        };
+    }
+    body
+}
+
+#[derive(Default)]
+struct PartialCall {
+    call_id: String,
+    name: String,
+    args: String,
+}
+
+/// The error a `response.failed` or `error` event carries, with the code
+/// first so callers can recognise it.
+fn failure(v: &Value) -> LlmError {
+    let err = v.pointer("/response/error").or_else(|| v.get("error")).unwrap_or(v);
+    let code = err["code"].as_str().unwrap_or("error");
+    let message = err["message"].as_str().unwrap_or("");
+    // A ChatGPT plan's usage limit can arrive after the stream started.
+    let message = crate::chatgpt::explain(code).unwrap_or_else(|| message.to_owned());
+    LlmError::Api { status: 200, body: json!({ "error": { "code": code, "message": message } }).to_string() }
+}
+
+pub(crate) fn parse(resp: reqwest::Response) -> BoxStream<'static, Result<StreamEvent, LlmError>> {
+    Box::pin(try_stream! {
+        let mut events = resp.bytes_stream().eventsource();
+        // Function calls by output item id, in the order they appeared.
+        let mut calls: BTreeMap<u64, PartialCall> = BTreeMap::new();
+        let mut index_of: BTreeMap<String, u64> = BTreeMap::new();
+        let mut stop = StopReason::EndTurn;
+        let mut completed = false;
+
+        while let Some(ev) = events.next().await {
+            let ev = ev.map_err(|e| LlmError::Transport(e.to_string()))?;
+            if ev.data == "[DONE]" {
+                break;
+            }
+            let v: Value = serde_json::from_str(&ev.data).map_err(|e| LlmError::Decode(e.to_string()))?;
+            match v["type"].as_str().unwrap_or(&ev.event) {
+                "response.output_text.delta" => {
+                    if let Some(t) = v["delta"].as_str().filter(|t| !t.is_empty()) {
+                        yield StreamEvent::TextDelta(t.to_owned());
+                    }
+                }
+                "response.output_item.added" | "response.output_item.done" => {
+                    let item = &v["item"];
+                    if item["type"] != "function_call" {
+                        continue;
+                    }
+                    let index = v["output_index"].as_u64().unwrap_or(calls.len() as u64);
+                    if let Some(id) = item["id"].as_str() {
+                        index_of.insert(id.to_owned(), index);
+                    }
+                    let call = calls.entry(index).or_default();
+                    if let Some(c) = item["call_id"].as_str() {
+                        call.call_id = c.to_owned();
+                    }
+                    if let Some(n) = item["name"].as_str() {
+                        call.name = n.to_owned();
+                    }
+                    // The finished item carries the whole argument string.
+                    if let Some(a) = item["arguments"].as_str().filter(|a| !a.is_empty()) {
+                        call.args = a.to_owned();
+                    }
+                }
+                "response.function_call_arguments.delta" => {
+                    let index = v["item_id"].as_str().and_then(|id| index_of.get(id).copied()).or(v["output_index"].as_u64());
+                    if let (Some(i), Some(d)) = (index, v["delta"].as_str()) {
+                        calls.entry(i).or_default().args.push_str(d);
+                    }
+                }
+                "response.completed" | "response.incomplete" => {
+                    let r = &v["response"];
+                    let u = &r["usage"];
+                    if u.is_object() {
+                        let n = |k: &str| u[k].as_u64().unwrap_or(0);
+                        yield StreamEvent::Usage { input: n("input_tokens"), output: n("output_tokens") };
+                    }
+                    if r["incomplete_details"]["reason"] == "max_output_tokens" {
+                        stop = StopReason::MaxTokens;
+                    } else if let Some(reason) = r["incomplete_details"]["reason"].as_str() {
+                        stop = StopReason::Other(reason.to_owned());
+                    }
+                    completed = true;
+                    break;
+                }
+                "response.failed" | "error" => Err::<(), _>(failure(&v))?,
+                _ => {}
+            }
+        }
+        if !completed {
+            Err::<(), _>(LlmError::Transport("the stream ended before the response completed".into()))?;
+        }
+        if !calls.is_empty() && stop == StopReason::EndTurn {
+            stop = StopReason::ToolUse;
+        }
+        for (index, call) in calls {
+            yield finish_tool_call(call.call_id, call.name, &call.args, index);
+        }
+        yield StreamEvent::Done { stop };
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use sqwrt_llm::{Message, ToolSpec};
+
+    use super::*;
+
+    fn request() -> Request {
+        Request {
+            model: "gpt".into(),
+            system: Some("be brief".into()),
+            messages: vec![
+                Message::user_text("hi"),
+                Message {
+                    role: Role::Assistant,
+                    content: vec![
+                        ContentBlock::Text { text: "looking".into() },
+                        ContentBlock::ToolUse { id: "c1".into(), name: "bash".into(), input: json!({ "command": "ls" }) },
+                    ],
+                },
+                Message {
+                    role: Role::User,
+                    content: vec![ContentBlock::ToolResult { tool_use_id: "c1".into(), content: "a.txt".into(), is_error: true }],
+                },
+            ],
+            tools: vec![ToolSpec { name: "bash".into(), description: "run".into(), input_schema: json!({ "type": "object" }) }],
+            max_tokens: 100,
+        }
+    }
+
+    #[test]
+    fn api_and_plan_shapes() {
+        let api = body(&request(), false);
+        let kinds: Vec<_> = api["input"].as_array().unwrap().iter().map(|i| i["type"].as_str().unwrap()).collect();
+        assert_eq!(kinds, ["message", "message", "function_call", "function_call_output"]);
+        assert_eq!(api["input"][2]["arguments"], r#"{"command":"ls"}"#);
+        assert_eq!(api["input"][3]["output"], "[error] a.txt");
+        assert_eq!((api["instructions"].as_str(), api["store"].as_bool()), (Some("be brief"), Some(false)));
+        assert_eq!(api["max_output_tokens"], 100);
+        assert_eq!(api["tools"][0]["name"], "bash");
+
+        let plan = body(&request(), true);
+        assert!(plan.get("max_output_tokens").is_none());
+        assert_eq!(plan["tools"][0]["type"], "namespace");
+        assert_eq!(plan["tools"][0]["tools"][0]["name"], "bash");
+        assert_eq!(plan["input"][2]["namespace"], NAMESPACE);
+        assert!(plan["input"].as_array().unwrap().iter().all(|i| i["role"] != "system"));
+    }
+
+    #[test]
+    fn failures_keep_their_code() {
+        let v = json!({ "type": "response.failed", "response": { "error": { "code": "subscription_sharing_usage_limit_exceeded", "message": "limit" } } });
+        let LlmError::Api { body, .. } = failure(&v) else { panic!() };
+        assert!(body.contains("subscription_sharing_usage_limit_exceeded"));
+    }
+}

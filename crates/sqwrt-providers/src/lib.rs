@@ -6,9 +6,11 @@
 
 mod anthropic;
 mod catalog;
+pub mod chatgpt;
 mod discover;
 mod openai;
 mod pool;
+mod responses;
 mod store;
 
 use serde::{Deserialize, Serialize};
@@ -27,6 +29,8 @@ pub enum Protocol {
     #[serde(rename = "openai")]
     OpenAi,
     Anthropic,
+    /// OpenAI's Responses API: OpenAI, ChatGPT plans and gateways that copy it.
+    Responses,
 }
 
 impl std::fmt::Display for Protocol {
@@ -34,6 +38,7 @@ impl std::fmt::Display for Protocol {
         f.write_str(match self {
             Protocol::OpenAi => "openai-compatible",
             Protocol::Anthropic => "anthropic",
+            Protocol::Responses => "openai-responses",
         })
     }
 }
@@ -45,7 +50,8 @@ impl std::str::FromStr for Protocol {
         match s {
             "openai" | "openai-compatible" => Ok(Protocol::OpenAi),
             "anthropic" => Ok(Protocol::Anthropic),
-            other => Err(format!("unknown protocol `{other}` (expected openai or anthropic)")),
+            "responses" | "openai-responses" => Ok(Protocol::Responses),
+            other => Err(format!("unknown protocol `{other}` (expected openai, responses or anthropic)")),
         }
     }
 }
@@ -55,8 +61,8 @@ const ANTHROPIC_VERSION: &str = "2023-06-01";
 /// Attach auth for `protocol`. An empty key (local servers) sends no auth.
 fn authorize(rb: reqwest::RequestBuilder, protocol: Protocol, key: &str) -> reqwest::RequestBuilder {
     match protocol {
-        Protocol::OpenAi if key.is_empty() => rb,
-        Protocol::OpenAi => rb.bearer_auth(key),
+        Protocol::OpenAi | Protocol::Responses if key.is_empty() => rb,
+        Protocol::OpenAi | Protocol::Responses => rb.bearer_auth(key),
         Protocol::Anthropic => {
             let rb = rb.header("anthropic-version", ANTHROPIC_VERSION);
             if key.is_empty() { rb } else { rb.header("x-api-key", key) }

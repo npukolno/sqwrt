@@ -140,7 +140,7 @@ pub async fn refresh(store: &Store, only: Option<&str>) -> Result<()> {
 
     for p in config.providers.iter_mut().filter(|p| only.is_none_or(|id| p.id == id)) {
         touched = true;
-        match fetch_models(p, &creds).await {
+        match fetch_models(store, p, &creds).await {
             Ok(models) => {
                 eprintln!("{}: {} models", p.id, models.len());
                 p.models = models;
@@ -204,18 +204,11 @@ pub(crate) fn save_account(store: &Store, provider: &str, label: &str, key: Stri
     Ok(pool_size)
 }
 
-/// Fetch a provider's model list with the first account that works.
-pub(crate) async fn fetch_models(p: &ProviderConfig, creds: &Credentials) -> Result<Vec<ModelInfo>> {
-    let client = client();
-    let mut last_err = None;
-    for label in &p.accounts {
-        let Some(Secret::ApiKey { key }) = creds.get(&p.id, label) else { continue };
-        match list_models(&client, p.protocol, &p.base_url, key).await {
-            Ok(models) => return Ok(models),
-            Err(e) => last_err = Some(anyhow::Error::from(e)),
-        }
-    }
-    Err(last_err.unwrap_or_else(|| anyhow::anyhow!("`{}` has no accounts with keys", p.id)))
+/// Fetch a provider's model list with the first account that works,
+/// renewing sign-ins on the way.
+pub(crate) async fn fetch_models(store: &Store, p: &ProviderConfig, creds: &Credentials) -> Result<Vec<ModelInfo>> {
+    let pool = sqwrt_providers::Pool::new(client(), p, creds)?.saving_to(store.clone());
+    Ok(pool.models().await?)
 }
 
 /// `sk-or-v1-abcdef…1234` → `sk-or…1234`; short keys are fully hidden.

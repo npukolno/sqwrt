@@ -119,6 +119,7 @@ fn short_protocol(p: Protocol) -> &'static str {
     match p {
         Protocol::OpenAi => "openai",
         Protocol::Anthropic => "anthropic",
+        Protocol::Responses => "responses",
     }
 }
 

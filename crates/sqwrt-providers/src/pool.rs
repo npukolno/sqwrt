@@ -3,6 +3,11 @@
 //! Failover only happens before the first byte of a response: once a stream
 //! has started, switching accounts would duplicate output. A one-account
 //! provider is just a pool of one.
+//!
+//! API keys rotate past rate limits. Signed-in ChatGPT accounts do not:
+//! when a plan's usage limit is hit the request stops and says so, as
+//! OpenAI asks, and the user picks another account if they want. Outages
+//! and dead sign-ins still move on to the next account.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -12,11 +17,15 @@ use anyhow::{Result, bail};
 use async_stream::try_stream;
 use futures::StreamExt;
 use futures::stream::BoxStream;
-use sqwrt_llm::{LlmError, Provider, Request, StreamEvent};
 use reqwest::StatusCode;
 use reqwest::header::RETRY_AFTER;
+use sqwrt_llm::{LlmError, Provider, Request, StreamEvent};
 
-use crate::{Credentials, Protocol, ProviderConfig, Secret, Strategy, anthropic, authorize, openai};
+use crate::chatgpt::{self, PlanToken, TokenError};
+use crate::{
+    Credentials, ModelInfo, Protocol, ProviderConfig, Secret, Store, Strategy, anthropic, authorize, list_models, openai,
+    responses,
+};
 
 const RATE_LIMIT_COOLDOWN: Duration = Duration::from_secs(60);
 const SERVER_ERROR_COOLDOWN: Duration = Duration::from_secs(10);
@@ -35,11 +44,15 @@ struct Inner {
     client: reqwest::Client,
     accounts: Vec<Account>,
     cursor: AtomicUsize,
+    /// Where renewed sign-ins are saved.
+    store: Option<Store>,
 }
 
 struct Account {
     label: String,
-    secret: Secret,
+    secret: Mutex<Secret>,
+    /// One renewal at a time; a rotating refresh token must not be used twice.
+    renewing: tokio::sync::Mutex<()>,
     health: Mutex<Health>,
 }
 
@@ -48,8 +61,16 @@ enum Health {
     #[default]
     Ok,
     CoolingUntil(Instant),
-    /// Bad key, no credit: no point retrying this session.
+    /// Bad key, no credit, signed out: no point retrying this session.
     Disabled(String),
+}
+
+/// What to do after a failed attempt.
+enum Next {
+    /// Try the next account.
+    Rotate(LlmError),
+    /// Give up: the next account would fare the same, or must not be used.
+    Stop(LlmError),
 }
 
 impl Pool {
@@ -59,15 +80,16 @@ impl Pool {
             .iter()
             .filter_map(|label| {
                 let secret = creds.get(&config.id, label)?.clone();
-                Some(Account { label: label.clone(), secret, health: Mutex::default() })
+                Some(Account {
+                    label: label.clone(),
+                    secret: Mutex::new(secret),
+                    renewing: tokio::sync::Mutex::new(()),
+                    health: Mutex::default(),
+                })
             })
             .collect();
         if accounts.is_empty() {
-            bail!(
-                "provider `{}` has no accounts with credentials — run `sqwrt provider account add {}`",
-                config.id,
-                config.id
-            );
+            bail!("provider `{}` has no accounts with credentials — add one in /providers", config.id);
         }
         Ok(Self {
             inner: Arc::new(Inner {
@@ -78,8 +100,35 @@ impl Pool {
                 client,
                 accounts,
                 cursor: AtomicUsize::new(0),
+                store: None,
             }),
         })
+    }
+
+    /// Save renewed sign-ins to `store`.
+    pub fn saving_to(mut self, store: Store) -> Self {
+        Arc::get_mut(&mut self.inner).expect("configured before use").store = Some(store);
+        self
+    }
+
+    /// The model list, through the first account that answers.
+    pub async fn models(&self) -> Result<Vec<ModelInfo>, LlmError> {
+        let inner = &self.inner;
+        let mut last = None;
+        for account in &inner.accounts {
+            let key = match inner.credential(account).await {
+                Ok(k) => k,
+                Err(e) => {
+                    last = Some(e);
+                    continue;
+                }
+            };
+            match list_models(&inner.client, inner.protocol, &inner.base_url, &key).await {
+                Ok(m) => return Ok(m),
+                Err(e) => last = Some(e),
+            }
+        }
+        Err(last.unwrap_or_else(|| LlmError::Transport(format!("`{}` has no accounts", inner.id))))
     }
 }
 
@@ -93,17 +142,74 @@ impl Inner {
         (0..n).map(move |i| (start + i) % n)
     }
 
-    fn request(&self, account: &Account, req: &Request) -> reqwest::RequestBuilder {
-        let Secret::ApiKey { key } = &account.secret;
-        let (path, body) = match self.protocol {
-            Protocol::OpenAi => ("chat/completions", openai::body(req)),
-            Protocol::Anthropic => ("messages", anthropic::body(req)),
-        };
-        let rb = self.client.post(format!("{}/{path}", self.base_url)).json(&body);
-        authorize(rb, self.protocol, key)
+    /// The bearer or key for `account`, renewing a sign-in that is about to expire.
+    async fn credential(&self, account: &Account) -> Result<String, LlmError> {
+        let secret = account.secret.lock().unwrap().clone();
+        match secret {
+            Secret::ApiKey { key } => Ok(key),
+            Secret::ChatGpt(t) if !t.expires_soon() => Ok(t.access_token),
+            Secret::ChatGpt(_) => self.renew(account, false).await,
+        }
     }
 
-    /// Send through the first usable account, rotating past rate limits and dead keys.
+    /// Renew a sign-in; `force` when the server already refused the token.
+    async fn renew(&self, account: &Account, force: bool) -> Result<String, LlmError> {
+        let _one_at_a_time = account.renewing.lock().await;
+        let Secret::ChatGpt(current) = account.secret.lock().unwrap().clone() else {
+            return Err(LlmError::Transport("not a sign-in".into()));
+        };
+        // Someone renewed it while we waited.
+        if !force && !current.expires_soon() {
+            return Ok(current.access_token);
+        }
+        // Another sqwrt process may have renewed it already; its refresh
+        // token replaced ours.
+        if let Some(store) = &self.store
+            && let Ok(creds) = store.load_credentials()
+            && let Some(Secret::ChatGpt(saved)) = creds.get(&self.id, &account.label)
+            && saved.refresh_token != current.refresh_token
+            && !saved.expires_soon()
+        {
+            let token = saved.access_token.clone();
+            *account.secret.lock().unwrap() = Secret::ChatGpt(saved.clone());
+            return Ok(token);
+        }
+        match chatgpt::refresh(&self.client, &current).await {
+            Ok(next) => {
+                self.save(&account.label, &next);
+                let token = next.access_token.clone();
+                *account.secret.lock().unwrap() = Secret::ChatGpt(next);
+                Ok(token)
+            }
+            Err(e @ TokenError::SignInAgain(_)) => {
+                let why = format!("{} {e}", current.email);
+                *account.health.lock().unwrap() = Health::Disabled(why.clone());
+                Err(LlmError::Api { status: 401, body: why })
+            }
+            Err(TokenError::Temporary(why)) => Err(LlmError::Transport(format!("renewing {}: {why}", current.email))),
+        }
+    }
+
+    fn save(&self, label: &str, token: &PlanToken) {
+        if let Some(store) = &self.store {
+            // Losing this write means signing in again later, not now.
+            let _ = store.update_credentials(|c| c.set(&self.id, label, Secret::ChatGpt(token.clone())));
+        }
+    }
+
+    fn request(&self, account: &Account, key: &str, req: &Request) -> reqwest::RequestBuilder {
+        let plan = matches!(*account.secret.lock().unwrap(), Secret::ChatGpt(_));
+        let (path, body) = match self.protocol {
+            _ if plan => ("responses", responses::body(req, true)),
+            Protocol::OpenAi => ("chat/completions", openai::body(req)),
+            Protocol::Anthropic => ("messages", anthropic::body(req)),
+            Protocol::Responses => ("responses", responses::body(req, false)),
+        };
+        let rb = self.client.post(format!("{}/{path}", self.base_url)).json(&body);
+        authorize(rb, if plan { Protocol::Responses } else { self.protocol }, key)
+    }
+
+    /// Send through the first usable account, rotating past what can be rotated past.
     async fn send(&self, req: &Request) -> Result<reqwest::Response, LlmError> {
         let mut last_err = None;
         let mut soonest: Option<Instant> = None;
@@ -126,42 +232,11 @@ impl Inner {
                     Health::Ok => {}
                 }
             }
-
-            let resp = match self.request(account, req).send().await {
-                Ok(resp) => resp,
-                Err(e) => {
-                    account.cool_for(TRANSPORT_COOLDOWN);
-                    last_err = Some(LlmError::Transport(format!("[{}] {e}", account.label)));
-                    continue;
-                }
-            };
-            let status = resp.status();
-            if status.is_success() {
-                return Ok(resp);
+            match self.attempt(account, req).await {
+                Ok(resp) => return Ok(resp),
+                Err(Next::Stop(e)) => return Err(e),
+                Err(Next::Rotate(e)) => last_err = Some(e),
             }
-
-            let retry_after = resp
-                .headers()
-                .get(RETRY_AFTER)
-                .and_then(|v| v.to_str().ok())
-                .and_then(|v| v.parse::<u64>().ok())
-                .map(Duration::from_secs);
-            let body = resp.text().await.unwrap_or_default();
-            let err = LlmError::Api { status: status.as_u16(), body: format!("[{}] {body}", account.label) };
-
-            match status {
-                StatusCode::TOO_MANY_REQUESTS => account.cool_for(retry_after.unwrap_or(RATE_LIMIT_COOLDOWN)),
-                StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN | StatusCode::PAYMENT_REQUIRED => {
-                    *account.health.lock().unwrap() = Health::Disabled(format!("HTTP {status}"));
-                }
-                s if s.is_server_error() || s.as_u16() == 529 => {
-                    account.cool_for(retry_after.unwrap_or(SERVER_ERROR_COOLDOWN))
-                }
-                // 4xx other than the above means the request itself is bad;
-                // another account will reject it the same way.
-                _ => return Err(err),
-            }
-            last_err = Some(err);
         }
 
         Err(last_err.unwrap_or_else(|| {
@@ -171,6 +246,64 @@ impl Inner {
                 None => format!("all accounts in `{}` are disabled: {}", self.id, disabled.join(", ")),
             })
         }))
+    }
+
+    async fn attempt(&self, account: &Account, req: &Request) -> Result<reqwest::Response, Next> {
+        let plan = matches!(*account.secret.lock().unwrap(), Secret::ChatGpt(_));
+        let mut key = self.credential(account).await.map_err(Next::Rotate)?;
+        let mut renewed = false;
+        loop {
+            let resp = match self.request(account, &key, req).send().await {
+                Ok(resp) => resp,
+                Err(e) => {
+                    account.cool_for(TRANSPORT_COOLDOWN);
+                    return Err(Next::Rotate(LlmError::Transport(format!("[{}] {e}", account.label))));
+                }
+            };
+            let status = resp.status();
+            if status.is_success() {
+                return Ok(resp);
+            }
+            let retry_after = resp
+                .headers()
+                .get(RETRY_AFTER)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|v| v.parse::<u64>().ok())
+                .map(Duration::from_secs);
+            let body = resp.text().await.unwrap_or_default();
+
+            // A refused sign-in gets one renewal before it counts as dead.
+            if plan && status == StatusCode::UNAUTHORIZED && !renewed {
+                renewed = true;
+                key = self.renew(account, true).await.map_err(Next::Rotate)?;
+                continue;
+            }
+            let code = chatgpt::error_code(&body);
+            let text = match code.as_deref().and_then(chatgpt::explain) {
+                Some(explained) if plan => format!("[{}] {explained}", account.label),
+                _ => format!("[{}] {body}", account.label),
+            };
+            let err = LlmError::Api { status: status.as_u16(), body: text.clone() };
+            return Err(match status {
+                // A plan's limit is the user's to manage, not to route around.
+                StatusCode::TOO_MANY_REQUESTS if plan => Next::Stop(err),
+                StatusCode::TOO_MANY_REQUESTS => {
+                    account.cool_for(retry_after.unwrap_or(RATE_LIMIT_COOLDOWN));
+                    Next::Rotate(err)
+                }
+                StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN | StatusCode::PAYMENT_REQUIRED => {
+                    *account.health.lock().unwrap() = Health::Disabled(if plan { text } else { format!("HTTP {status}") });
+                    Next::Rotate(err)
+                }
+                s if s.is_server_error() || s.as_u16() == 529 => {
+                    account.cool_for(retry_after.unwrap_or(SERVER_ERROR_COOLDOWN));
+                    Next::Rotate(err)
+                }
+                // 4xx other than the above means the request itself is bad;
+                // another account will reject it the same way.
+                _ => Next::Stop(err),
+            });
+        }
     }
 }
 
@@ -192,6 +325,7 @@ impl Provider for Pool {
             let mut events = match inner.protocol {
                 Protocol::OpenAi => openai::parse(resp),
                 Protocol::Anthropic => anthropic::parse(resp),
+                Protocol::Responses => responses::parse(resp),
             };
             while let Some(ev) = events.next().await {
                 yield ev?;

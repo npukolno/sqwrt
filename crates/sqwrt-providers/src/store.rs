@@ -86,12 +86,16 @@ pub struct ModelInfo {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Secret {
     ApiKey { key: String },
+    /// A ChatGPT account signed in with ChatGPT; its plan pays.
+    #[serde(rename = "chatgpt")]
+    ChatGpt(crate::chatgpt::PlanToken),
 }
 
 impl std::fmt::Debug for Secret {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Secret::ApiKey { .. } => f.write_str("ApiKey(***)"),
+            Secret::ChatGpt(t) => write!(f, "ChatGpt({})", t.email),
         }
     }
 }
@@ -158,6 +162,23 @@ impl Store {
 
     pub fn save_credentials(&self, creds: &Credentials) -> Result<()> {
         save(&self.dir.join("credentials.toml"), creds, true)
+    }
+
+    /// Read, change and write the credentials while holding a lock, so two
+    /// sqwrt processes renewing the same rotating token do not race.
+    pub fn update_credentials<T>(&self, f: impl FnOnce(&mut Credentials) -> T) -> Result<T> {
+        fs::create_dir_all(&self.dir)?;
+        let lock = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(self.dir.join("credentials.lock"))
+            .context("opening the credentials lock")?;
+        lock.lock().context("locking the credentials")?;
+        let mut creds = self.load_credentials()?;
+        let out = f(&mut creds);
+        self.save_credentials(&creds)?;
+        Ok(out)
     }
 }
 

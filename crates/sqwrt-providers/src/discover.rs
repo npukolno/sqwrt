@@ -56,7 +56,7 @@ pub async fn list_models(
     key: &str,
 ) -> Result<Vec<ModelInfo>, LlmError> {
     let url = match protocol {
-        Protocol::OpenAi => format!("{base_url}/models"),
+        Protocol::OpenAi | Protocol::Responses => format!("{base_url}/models"),
         Protocol::Anthropic => format!("{base_url}/models?limit=1000"),
     };
     let resp = authorize(client.get(url), protocol, key)
@@ -73,7 +73,8 @@ pub async fn list_models(
 }
 
 /// Both protocols answer `{"data": [{"id": …}, …]}`; Anthropic adds
-/// `display_name`, OpenRouter adds `name`. ollama's native API uses `models`.
+/// `display_name`, OpenRouter adds `name`. ollama's native API uses `models`,
+/// and so does a ChatGPT plan, with `slug` and a `visibility` to honour.
 fn parse_models(text: &str) -> Result<Vec<ModelInfo>, LlmError> {
     let v: Value = serde_json::from_str(text).map_err(|_| LlmError::Decode(format!("not JSON: {}", snippet(text))))?;
     let Some(items) = v["data"].as_array().or_else(|| v["models"].as_array()) else {
@@ -81,8 +82,9 @@ fn parse_models(text: &str) -> Result<Vec<ModelInfo>, LlmError> {
     };
     let mut models: Vec<ModelInfo> = items
         .iter()
+        .filter(|m| m["visibility"].as_str().is_none_or(|v| v == "list"))
         .filter_map(|m| {
-            let id = m["id"].as_str().or_else(|| m["name"].as_str())?.to_owned();
+            let id = m["id"].as_str().or_else(|| m["slug"].as_str()).or_else(|| m["name"].as_str())?.to_owned();
             let name = m["display_name"]
                 .as_str()
                 .or_else(|| m["name"].as_str())
@@ -129,5 +131,9 @@ mod tests {
         assert_eq!(parse_models(anthropic).unwrap()[0].context, None);
 
         assert!(parse_models("<html>nope</html>").is_err());
+
+        let plan = r#"{"models":[{"slug":"gpt-6.1","display_name":"GPT-6.1"},{"slug":"hidden","visibility":"hide"}]}"#;
+        let found = parse_models(plan).unwrap();
+        assert_eq!((found.len(), found[0].id.as_str(), found[0].name.as_deref()), (1, "gpt-6.1", Some("GPT-6.1")));
     }
 }

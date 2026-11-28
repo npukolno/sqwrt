@@ -136,6 +136,8 @@ impl Providers {
             .map(|(p, a)| {
                 let masked = match creds.get(&p, &a) {
                     Some(Secret::ApiKey { key }) => mask_key(key),
+                    Some(Secret::ChatGpt(t)) if t.plan_enabled() => format!("{} · ChatGPT plan", t.email),
+                    Some(Secret::ChatGpt(t)) => format!("{} · plan use not allowed", t.email),
                     None => "no key".into(),
                 };
                 ((p, a), masked)

@@ -30,7 +30,7 @@ pub struct StoreResolver {
 
 impl StoreResolver {
     pub fn new(store: Store) -> Self {
-        Self { store, client: reqwest::Client::new(), pools: Mutex::default() }
+        Self { store, client: crate::providers::client(), pools: Mutex::default() }
     }
 
     /// Drop the cached pool, e.g. after its accounts changed.
@@ -49,7 +49,9 @@ impl ModelResolver for StoreResolver {
             Some(pool) => pool.clone(),
             None => {
                 let creds = self.store.load_credentials().map_err(|e| e.to_string())?;
-                let pool = Pool::new(self.client.clone(), provider, &creds).map_err(|e| e.to_string())?;
+                let pool = Pool::new(self.client.clone(), provider, &creds)
+                    .map_err(|e| e.to_string())?
+                    .saving_to(self.store.clone());
                 pools.insert(provider.id.clone(), pool.clone());
                 pool
             }

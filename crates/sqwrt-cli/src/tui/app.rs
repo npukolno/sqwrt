@@ -1476,13 +1476,14 @@ impl App {
             Err(e) => return self.toast(format!("{e:#}"), Level::Error),
         };
         let tx = self.bg_tx.clone();
+        let store = self.store.clone();
         let Some(d) = self.providers() else { return };
         let View::Detail(id) = &d.view else { return };
         let Some(p) = d.provider(id).cloned() else { return };
         d.busy = Some("fetching models".into());
         d.error = None;
         tokio::spawn(async move {
-            let result = fetch_models(&p, &creds).await.map_err(|e| format!("{e:#}"));
+            let result = fetch_models(&store, &p, &creds).await.map_err(|e| format!("{e:#}"));
             let _ = tx.send(Bg::Refreshed { provider: p.id, result });
         });
     }
