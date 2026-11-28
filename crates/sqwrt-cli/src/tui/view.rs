@@ -360,6 +360,11 @@ fn draw_status(f: &mut Frame, app: &App, area: Rect, hits: &mut Hits) {
         right.push(Span::styled(format!("{pct}% context"), theme::fg(if pct >= 70 { ACCENT } else { MUTED })));
         right.push(dim(" · ".into()));
     }
+    // OpenAI asks apps to say when a request uses the ChatGPT plan.
+    if app.on_plan() {
+        right.push(Span::styled("ChatGPT plan", theme::fg(ACCENT)));
+        right.push(dim(" · ".into()));
+    }
     right.push(dim(model));
     f.render_widget(Paragraph::new(Line::from(left)), area);
     f.render_widget(Paragraph::new(Line::from(right).right_aligned()), area);

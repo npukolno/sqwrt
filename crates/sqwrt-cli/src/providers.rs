@@ -161,6 +161,9 @@ pub fn set_strategy(store: &Store, id: &str, strategy: Strategy) -> Result<()> {
 }
 
 pub async fn account_add(store: &Store, provider: &str, label: Option<String>, key: Option<String>) -> Result<()> {
+    if provider == crate::signin::PROVIDER {
+        bail!("ChatGPT accounts are added by signing in: `sqwrt provider login chatgpt`");
+    }
     let config = store.load_config()?;
     let p = config.provider(provider).with_context(|| format!("no provider `{provider}`"))?;
 
@@ -219,6 +222,16 @@ pub(crate) fn mask_key(key: &str) -> String {
         n if n < 12 => "•".repeat(n.min(8)),
         n => format!("{}…{}", chars[..5].iter().collect::<String>(), chars[n - 4..].iter().collect::<String>()),
     }
+}
+
+/// Make `label` the account a provider tries first.
+pub fn account_use(store: &Store, provider: &str, label: &str) -> Result<()> {
+    let mut config = store.load_config()?;
+    let p = config.provider_mut(provider).with_context(|| format!("no provider `{provider}`"))?;
+    let i = p.accounts.iter().position(|a| a == label).with_context(|| format!("`{provider}` has no account `{label}`"))?;
+    let a = p.accounts.remove(i);
+    p.accounts.insert(0, a);
+    store.save_config(&config)
 }
 
 pub fn account_remove(store: &Store, provider: &str, label: &str) -> Result<()> {

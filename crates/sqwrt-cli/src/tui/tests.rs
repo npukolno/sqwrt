@@ -129,7 +129,8 @@ async fn add_provider_form_and_model_popup() {
     // Known providers come first, searchable.
     let s = screen(&mut app);
     println!("{s}");
-    assert!(s.contains("› OpenAI") && s.contains("Anthropic") && s.contains("api key"));
+    assert!(s.contains("› ChatGPT plan") && s.contains("Continue with ChatGPT"));
+    assert!(s.contains("OpenAI") && s.contains("Anthropic") && s.contains("api key"));
     typed(&mut app, "gem");
     key(&mut app, KeyCode::Enter);
     let s = screen(&mut app);
@@ -553,4 +554,64 @@ async fn subagent_calls_hang_under_their_task_and_fold_when_done() {
     let (x, y) = hit_spot(&app, Hit::Tool(1));
     click(&mut app, x, y);
     assert!(screen(&mut app).contains("⎿ ✓ grep  login"), "opening the task shows its calls again");
+}
+
+#[tokio::test]
+async fn chatgpt_accounts_show_as_signed_in_with_an_active_one() {
+    use sqwrt_providers::chatgpt::PlanToken;
+
+    let store = store(&[]);
+    let token = |email: &str| PlanToken {
+        email: email.into(),
+        subject: email.into(),
+        client_id: "oaiapp_1".into(),
+        id_token: "id".into(),
+        access_token: "a".into(),
+        refresh_token: "r".into(),
+        expires_at: u64::MAX / 2,
+        scopes: vec!["chatgpt.tokens.use.direct".into()],
+    };
+    let mut config = store.load_config().unwrap();
+    config.providers.push(ProviderConfig {
+        id: "chatgpt".into(),
+        protocol: Protocol::Responses,
+        base_url: "https://api.openai.com/v1".into(),
+        strategy: Strategy::FillFirst,
+        accounts: vec!["me@home.dev".into(), "me@work.dev".into()],
+        models: vec![ModelInfo { id: "gpt-6.1".into(), name: None, context: None }],
+    });
+    config.default_model = Some("chatgpt/gpt-6.1".into());
+    store.save_config(&config).unwrap();
+    let mut creds = Credentials::default();
+    creds.set("chatgpt", "me@home.dev", Secret::ChatGpt(token("me@home.dev")));
+    creds.set("chatgpt", "me@work.dev", Secret::ChatGpt(token("me@work.dev")));
+    store.save_credentials(&creds).unwrap();
+
+    let mut app = app(store.clone());
+    let s = screen(&mut app);
+    assert!(s.contains("ChatGPT plan · chatgpt/gpt-6.1"), "the status line says the plan pays:\n{s}");
+
+    typed(&mut app, "/providers");
+    key(&mut app, KeyCode::Enter);
+    assert!(screen(&mut app).contains("2 accounts"));
+    key(&mut app, KeyCode::Enter);
+    let s = screen(&mut app);
+    println!("{s}");
+    assert!(s.contains("accounts · the first one is used") && !s.contains("strategy"));
+    assert!(s.contains("● active") && s.contains("ChatGPT plan") && s.contains("chatgpt.com/settings/usage"));
+    assert!(s.contains("+ add account · Continue with ChatGPT") && s.contains("✕ sign out all"));
+
+    // Enter on the second account makes it the active one.
+    key(&mut app, KeyCode::Down);
+    key(&mut app, KeyCode::Enter);
+    let accounts = store.load_config().unwrap().provider("chatgpt").unwrap().accounts.clone();
+    assert_eq!(accounts, ["me@work.dev", "me@home.dev"]);
+
+    // Adding one opens the sign-in page; esc cancels it.
+    key(&mut app, KeyCode::Char('a'));
+    let s = screen(&mut app);
+    println!("{s}");
+    assert!(s.contains("providers › ChatGPT") && s.contains("Continue with ChatGPT to use your plan"));
+    key(&mut app, KeyCode::Esc);
+    assert!(screen(&mut app).contains("accounts · the first one is used"));
 }

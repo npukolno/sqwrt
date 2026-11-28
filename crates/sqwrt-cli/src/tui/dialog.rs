@@ -76,6 +76,30 @@ pub enum View {
     /// The form for a known provider, or for any URL when None.
     AddProvider(Form, Option<Preset>),
     AddKey(String, Form),
+    /// Continue with ChatGPT in the browser.
+    SignIn(SignIn),
+}
+
+/// A ChatGPT sign-in waiting for the browser.
+pub struct SignIn {
+    /// The account being signed in again; None adds one.
+    pub again: Option<String>,
+    /// The browser link, once the flow has started.
+    pub url: Option<String>,
+    pub opened: bool,
+    /// For a browser on another machine: the address it ended up on.
+    pub paste: Form,
+}
+
+impl SignIn {
+    pub fn new(again: Option<String>) -> Self {
+        Self {
+            again,
+            url: None,
+            opened: false,
+            paste: Form { fields: vec![Field::new("paste", "the address the browser ends up on, if it is elsewhere", false)], focus: 0 },
+        }
+    }
 }
 
 /// Known providers matching a search, in catalog order.
@@ -109,6 +133,8 @@ pub struct Providers {
     pub error: Option<String>,
     /// The selected row asked "press again to confirm".
     pub confirm: Option<usize>,
+    /// Good news worth reading, shown until the next key.
+    pub info: Option<String>,
 }
 
 impl Providers {
@@ -121,6 +147,7 @@ impl Providers {
             busy: None,
             error: None,
             confirm: None,
+            info: None,
         };
         d.reload(store)?;
         Ok(d)
@@ -151,8 +178,14 @@ impl Providers {
         self.list.iter().find(|p| p.id == id)
     }
 
+    /// Accounts of this provider are signed in, not keys.
+    pub fn signs_in(id: &str) -> bool {
+        id == crate::signin::PROVIDER
+    }
+
     pub fn rows(&self, id: &str) -> Vec<Row> {
-        let mut rows = vec![Row::Strategy];
+        // Signed-in accounts are used one at a time: no strategy.
+        let mut rows = if Self::signs_in(id) { Vec::new() } else { vec![Row::Strategy] };
         if let Some(p) = self.provider(id) {
             rows.extend(p.accounts.iter().cloned().map(Row::Key));
         }
@@ -167,7 +200,7 @@ impl Providers {
             View::Detail(id) => self.rows(id).len(),
             // "+ custom URL" comes last.
             View::Catalog(q) => catalog(q).len() + 1,
-            View::AddProvider(..) | View::AddKey(..) => 0,
+            View::AddProvider(..) | View::AddKey(..) | View::SignIn(_) => 0,
         }
     }
 
@@ -181,6 +214,7 @@ impl Providers {
         self.selected = 0;
         self.error = None;
         self.confirm = None;
+        self.info = None;
     }
 
     pub fn add_provider(&mut self) {
@@ -227,6 +261,10 @@ impl Providers {
                 let i = self.rows(id).iter().position(|r| *r == Row::AddKey);
                 Some((View::Detail(id.clone()), i.unwrap_or(0)))
             }
+            View::SignIn(_) if self.provider(crate::signin::PROVIDER).is_some() => {
+                Some((View::Detail(crate::signin::PROVIDER.into()), 0))
+            }
+            View::SignIn(_) => Some((View::Catalog(String::new()), 0)),
         };
         let (view, selected) = to.unwrap_or((View::List, 0));
         self.go(view);
@@ -321,6 +359,7 @@ mod tests {
             busy: None,
             error: None,
             confirm: None,
+            info: None,
         }
     }
 

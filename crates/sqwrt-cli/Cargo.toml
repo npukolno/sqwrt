@@ -18,6 +18,7 @@ sqwrt-protocol.workspace = true
 sqwrt-providers.workspace = true
 sqwrt-tools.workspace = true
 anyhow.workspace = true
+base64.workspace = true
 clap.workspace = true
 crossterm.workspace = true
 dialoguer.workspace = true

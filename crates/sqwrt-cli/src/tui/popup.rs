@@ -495,6 +495,7 @@ fn title(d: &Providers) -> Vec<Span<'static>> {
         View::Catalog(_) | View::AddProvider(_, None) => crumb("providers".into(), "add".into()),
         View::AddProvider(_, Some(p)) => crumb("providers".into(), p.name.into()),
         View::AddKey(id, _) => crumb(id.clone(), "add key".into()),
+        View::SignIn(_) => crumb("providers".into(), "ChatGPT".into()),
     }
 }
 
@@ -532,10 +533,15 @@ fn providers(d: &Providers, tick: usize) -> Body {
             b.blank();
             button(&mut b, "add key", "tab next · enter add · esc back");
         }
+        View::SignIn(s) => sign_in(&mut b, d, s, tick),
     }
     if matches!(d.view, View::List | View::Detail(_)) {
         b.blank();
         let hint = match &d.view {
+            View::Detail(id) if Providers::signs_in(id) => match d.rows(id).get(d.selected) {
+                Some(Row::Key(_)) => "enter use · s sign in again · d sign out · a add account",
+                _ => "enter select · a add account · esc back",
+            },
             View::Detail(id) => match d.rows(id).get(d.selected) {
                 Some(Row::Strategy) => "enter switch · esc back",
                 Some(Row::Key(_)) => "d remove key · a add key · esc back",
@@ -559,6 +565,8 @@ fn footer(b: &mut Body, d: &Providers, tick: usize, hint: &str) {
         for l in err.lines() {
             b.line(Line::from(Span::styled(l.to_owned(), theme::fg(ERR))));
         }
+    } else if let Some(info) = &d.info {
+        b.line(Line::from(Span::styled(info.clone(), theme::bold(ACCENT))));
     } else if d.confirm.is_some() {
         b.line(Line::from(Span::styled("press again to remove", theme::fg(ERR))));
     } else {
@@ -582,7 +590,13 @@ fn catalog(b: &mut Body, d: &Providers, query: &str) {
         let sel = i == d.selected;
         let line = match presets.get(i) {
             Some(p) => {
-                let how = if p.local() { "local, no key" } else { "api key" };
+                let how = if p.sign_in {
+                    "Continue with ChatGPT"
+                } else if p.local() {
+                    "local, no key"
+                } else {
+                    "api key"
+                };
                 Line::from(vec![marker(sel), item(format!("{:<w$}  ", p.name), sel), dim(how)])
             }
             None => Line::from(vec![
@@ -603,6 +617,8 @@ fn list(b: &mut Body, d: &Providers) {
         let sel = i == d.selected;
         let local = p.accounts.iter().all(|a| d.keys.get(&(p.id.clone(), a.clone())).is_none_or(|k| k == "no key"));
         let keys = match p.accounts.len() {
+            1 if Providers::signs_in(&p.id) => "1 account".to_owned(),
+            n if Providers::signs_in(&p.id) => format!("{n} accounts"),
             _ if local => "local".to_owned(),
             1 => "1 key".to_owned(),
             n => format!("{n} keys"),
@@ -624,32 +640,47 @@ fn detail(b: &mut Body, d: &Providers, p: &ProviderConfig) {
     let sel = |r: &Row| rows.get(d.selected) == Some(r);
     let field = |k: &str| dim(format!("{k:<10}"));
 
+    let plan = Providers::signs_in(&p.id);
     b.line(Line::from(vec![Span::raw("  "), field("url"), Span::raw(p.base_url.clone())]));
     b.line(Line::from(vec![Span::raw("  "), field("protocol"), Span::raw(p.protocol.to_string())]));
-    let s = sel(&Row::Strategy);
-    b.row(
-        Line::from(vec![
-            marker(s),
-            field("strategy"),
-            dim("‹ "),
-            item(dialog::strategy_name(p.strategy), s),
-            dim(" ›"),
-        ]),
-        Hit::Row(0),
-    );
+    if plan {
+        b.line(Line::from(vec![Span::raw("  "), field("usage"), Span::raw(sqwrt_providers::chatgpt::USAGE_URL)]));
+    } else {
+        let s = sel(&Row::Strategy);
+        b.row(
+            Line::from(vec![
+                marker(s),
+                field("strategy"),
+                dim("‹ "),
+                item(dialog::strategy_name(p.strategy), s),
+                dim(" ›"),
+            ]),
+            Hit::Row(0),
+        );
+    }
     b.blank();
-    b.line(Line::from(vec![Span::raw("  "), dim("keys")]));
+    b.line(Line::from(vec![Span::raw("  "), dim(if plan { "accounts · the first one is used" } else { "keys" })]));
     let w = p.accounts.iter().map(|a| a.width()).max().unwrap_or(0).max(8);
     for (i, row) in rows.iter().enumerate() {
         match row {
             Row::Key(label) => {
                 let s = sel(row);
                 let masked = d.keys.get(&(p.id.clone(), label.clone())).cloned().unwrap_or_default();
-                b.row(Line::from(vec![marker(s), item(format!("{label:<w$}  "), s), dim(masked)]), Hit::Row(i));
+                let mut line = vec![marker(s), item(format!("{label:<w$}  "), s)];
+                if plan {
+                    let active = p.accounts.first() == Some(label);
+                    let status = masked.rsplit(" · ").next().unwrap_or_default().to_owned();
+                    line.push(if active { Span::styled("● active  ", theme::fg(ACCENT)) } else { dim("          ") });
+                    line.push(dim(status));
+                } else {
+                    line.push(dim(masked));
+                }
+                b.row(Line::from(line), Hit::Row(i));
             }
             Row::AddKey => {
                 let s = sel(row);
-                b.row(Line::from(vec![marker(s), Span::styled("+ add key", if s { theme::bold(ACCENT) } else { theme::fg(ACCENT) })]), Hit::Row(i));
+                let label = if plan { "+ add account · Continue with ChatGPT" } else { "+ add key" };
+                b.row(Line::from(vec![marker(s), Span::styled(label, if s { theme::bold(ACCENT) } else { theme::fg(ACCENT) })]), Hit::Row(i));
             }
             _ => {}
         }
@@ -661,7 +692,7 @@ fn detail(b: &mut Body, d: &Providers, p: &ProviderConfig) {
     let remove_i = rows.iter().position(|r| *r == Row::Remove).unwrap_or(0);
     let (rs, xs) = (sel(&Row::Refresh), sel(&Row::Remove));
     let refresh = format!("↻ refresh models ({})", p.models.len());
-    let remove = "✕ remove provider";
+    let remove = if plan { "✕ sign out all" } else { "✕ remove provider" };
     let y = b.y();
     let gap = "    ";
     let refresh_w = 2 + refresh.width() as u16;
@@ -674,6 +705,31 @@ fn detail(b: &mut Body, d: &Providers, p: &ProviderConfig) {
         marker(xs),
         Span::styled(remove, if xs { theme::bold(ERR) } else { theme::fg(ERR) }),
     ]));
+}
+
+fn sign_in(b: &mut Body, d: &Providers, s: &dialog::SignIn, tick: usize) {
+    let what = match &s.again {
+        Some(label) => format!("Sign {label} in again with ChatGPT."),
+        None => "Continue with ChatGPT to use your plan in sqwrt.".to_owned(),
+    };
+    b.line(Line::from(Span::styled(what, theme::bold(TEXT))));
+    b.line(Line::from(dim("Requests then use your plan; you can limit them in ChatGPT settings.")));
+    b.blank();
+    match &s.url {
+        None => b.line(Line::from(vec![Span::styled(format!("{} ", SPINNER[tick % SPINNER.len()]), theme::fg(ACCENT)), dim("starting…")])),
+        Some(_) => {
+            let how = if s.opened { "Opened in your browser" } else { "Could not open a browser" };
+            b.line(Line::from(vec![
+                Span::styled(format!("{} ", SPINNER[tick % SPINNER.len()]), theme::fg(ACCENT)),
+                Span::raw(format!("{how} · waiting for you to sign in")),
+            ]));
+            b.line(Line::from(vec![dim("  ctrl+y copies the link to open it elsewhere")]));
+        }
+    }
+    b.blank();
+    fields(b, &s.paste);
+    b.blank();
+    footer(b, d, tick, "enter uses a pasted address · esc cancels");
 }
 
 fn fields(b: &mut Body, form: &Form) {

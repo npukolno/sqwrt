@@ -6,6 +6,7 @@ mod providers;
 mod run;
 mod sandbox;
 mod sessions;
+mod signin;
 mod skills;
 mod tui;
 
@@ -62,6 +63,16 @@ enum ProviderCmd {
         #[arg(long)]
         protocol: Option<Protocol>,
     },
+    /// Sign in with a subscription account: `chatgpt` (Sign in with ChatGPT).
+    /// Run again to add more accounts.
+    Login {
+        provider: String,
+        /// Sign this existing account in again instead of adding one.
+        #[arg(long)]
+        again: Option<String>,
+    },
+    /// Sign a subscription account out and forget it.
+    Logout { provider: String, label: String },
     /// List providers, their accounts and model counts.
     List,
     /// Remove a provider and its credentials.
@@ -91,6 +102,8 @@ enum AccountCmd {
     },
     /// Remove an account from a provider's pool.
     Remove { provider: String, label: String },
+    /// Make an account the one tried first (the active one for sign-ins).
+    Use { provider: String, label: String },
 }
 
 fn parse_strategy(s: &str) -> Result<Strategy, String> {
@@ -123,6 +136,23 @@ async fn cli() -> anyhow::Result<()> {
         Some(Command::Use { model }) => providers::use_model(&store, &model),
         Some(Command::Provider(cmd)) => match cmd {
             ProviderCmd::Add { url, key, name, protocol } => providers::add(&store, url, key, name, protocol).await,
+            ProviderCmd::Login { provider, again } => match provider.as_str() {
+                signin::PROVIDER => signin::login_command(&store, again).await,
+                other => anyhow::bail!(
+                    "no sign-in for `{other}`. Only ChatGPT plans have an official sign-in for other tools; add others with `sqwrt provider add`"
+                ),
+            },
+            ProviderCmd::Logout { provider, label } => {
+                if provider != signin::PROVIDER {
+                    anyhow::bail!("`{provider}` has no sign-in; remove keys with `sqwrt provider account remove`");
+                }
+                let revoked = signin::sign_out(&store, &label).await?;
+                eprintln!(
+                    "signed out {label}{}",
+                    if revoked { "" } else { " here; OpenAI did not confirm, disconnect sqwrt in ChatGPT settings to be sure" }
+                );
+                Ok(())
+            }
             ProviderCmd::List => providers::list(&store),
             ProviderCmd::Remove { id } => providers::remove(&store, &id),
             ProviderCmd::Refresh { id } => providers::refresh(&store, id.as_deref()).await,
@@ -132,6 +162,11 @@ async fn cli() -> anyhow::Result<()> {
             }
             ProviderCmd::Account(AccountCmd::Remove { provider, label }) => {
                 providers::account_remove(&store, &provider, &label)
+            }
+            ProviderCmd::Account(AccountCmd::Use { provider, label }) => {
+                providers::account_use(&store, &provider, &label)?;
+                eprintln!("`{provider}` now uses {label} first");
+                Ok(())
             }
         },
     }

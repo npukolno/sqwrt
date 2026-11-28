@@ -17,7 +17,7 @@ use sqwrt_protocol::{ApprovalDecision, Event, EventKind, Mode, Op, SessionId};
 use sqwrt_providers::{Discovered, ModelInfo, Store};
 use tokio::sync::mpsc::UnboundedSender;
 
-use super::dialog::{self, Picker, Providers, Row, SessionPicker, View};
+use super::dialog::{self, Picker, Providers, Row, SessionPicker, SignIn, View};
 use super::input::Input;
 use super::mascot::{Clock, Mood, POKE_TICKS};
 use crate::agent::{self, StoreResolver};
@@ -57,6 +57,14 @@ pub enum Bg {
     Probed { result: Result<Discovered, String>, key: String, name: String },
     KeyChecked { provider: String, label: String, key: String, result: Result<(), String> },
     Refreshed { provider: String, result: Result<Vec<ModelInfo>, String> },
+    /// The sign-in's browser link is ready.
+    SignInUrl { url: String },
+    /// A pasted address that did not work; the sign-in goes on.
+    SignInBadPaste { error: String },
+    SignedIn { result: Result<crate::signin::SignedIn, String> },
+    /// One account (or, for None, every account) signed out; whether
+    /// OpenAI confirmed it.
+    SignedOut { label: Option<String>, result: Result<bool, String> },
 }
 
 /// Something on screen the mouse can click, recorded by the view each frame.
@@ -202,6 +210,8 @@ pub struct App {
     pub approval_choice: usize,
     /// The highlighted row of the command suggestions.
     pub command_choice: usize,
+    /// A ChatGPT sign-in in flight and where a pasted address goes.
+    sign_in: Option<(tokio::task::JoinHandle<()>, UnboundedSender<String>)>,
     /// Running subagents: their session and the `task` call they work for.
     children: std::collections::HashMap<SessionId, String>,
     /// Context use of the last response: tokens used, window.
@@ -263,6 +273,7 @@ impl App {
             popup: None,
             context: None,
             children: Default::default(),
+            sign_in: None,
         };
 
         app.skills = crate::skills::discover(app.store.dir(), &app.cwd);
@@ -660,6 +671,12 @@ impl App {
     }
 
     pub fn on_bg(&mut self, bg: Bg) {
+        // These change the store whether or not the dialog is still open.
+        let bg = match bg {
+            Bg::SignedIn { result } => return self.signed_in(result),
+            Bg::SignedOut { label, result } => return self.signed_out(label, result),
+            bg => bg,
+        };
         // Results for a dialog that was closed meanwhile are dropped.
         let Some(Overlay::Providers(d)) = &mut self.overlay else { return };
         d.busy = None;
@@ -707,6 +724,14 @@ impl App {
                     Err(e) => d.error = Some(format!("{e:#}")),
                 }
             }
+            Bg::SignInUrl { url } => {
+                if let View::SignIn(s) = &mut d.view {
+                    s.opened = crate::signin::open_browser(&url);
+                    s.url = Some(url);
+                }
+            }
+            Bg::SignInBadPaste { error } => d.error = Some(error),
+            Bg::SignedIn { .. } | Bg::SignedOut { .. } => unreachable!("handled above"),
             Bg::Refreshed { provider, result } => {
                 let models = match result {
                     Ok(m) => m,
@@ -731,15 +756,168 @@ impl App {
         }
     }
 
+    // ── ChatGPT sign-in ─────────────────────────────────────────────────
+
+    /// Continue with ChatGPT: a new account, or `again` to renew one.
+    fn start_sign_in(&mut self, again: Option<String>) {
+        self.cancel_sign_in();
+        let previous = again.as_deref().and_then(|l| crate::signin::saved(&self.store, l));
+        let (store, tx) = (self.store.clone(), self.bg_tx.clone());
+        let (paste_tx, mut pasted) = tokio::sync::mpsc::unbounded_channel::<String>();
+        let task = tokio::spawn(async move {
+            let run = async {
+                let login = sqwrt_providers::chatgpt::Login::start(store.dir(), previous.as_ref()).await?;
+                let _ = tx.send(Bg::SignInUrl { url: login.url().to_owned() });
+                let callback = loop {
+                    tokio::select! {
+                        cb = login.callback() => break cb?,
+                        Some(url) = pasted.recv() => match login.pasted(&url) {
+                            Ok(cb) => break cb,
+                            // A bad paste is not the end: the browser may still come back.
+                            Err(e) => { let _ = tx.send(Bg::SignInBadPaste { error: format!("{e:#}") }); }
+                        },
+                    }
+                };
+                let token = login.finish(&client(), callback).await?;
+                crate::signin::save(&store, token).await
+            };
+            let result = run.await.map_err(|e: anyhow::Error| format!("{e:#}"));
+            let _ = tx.send(Bg::SignedIn { result });
+        });
+        self.sign_in = Some((task, paste_tx));
+        if let Some(d) = self.providers() {
+            d.go(View::SignIn(SignIn::new(again)));
+        }
+    }
+
+    fn cancel_sign_in(&mut self) {
+        if let Some((task, _)) = self.sign_in.take() {
+            task.abort();
+        }
+    }
+
+    fn signed_in(&mut self, result: Result<crate::signin::SignedIn, String>) {
+        self.sign_in = None;
+        let provider = crate::signin::PROVIDER;
+        let done = match result {
+            Ok(done) => done,
+            Err(e) => {
+                match self.providers() {
+                    Some(d) if matches!(d.view, View::SignIn(_)) => d.error = Some(e),
+                    _ => self.toast(e, Level::Error),
+                }
+                return;
+            }
+        };
+        self.has_providers = true;
+        self.resolver.forget(provider);
+        self.toast(format!("signed in as {} · {} models", done.label, done.models), Level::Info);
+        if done.first {
+            self.notice(crate::signin::FIRST_TIME, Level::Info);
+        }
+        if self.model.is_none() {
+            self.open_models();
+            if let Some(Overlay::Models(p)) = &mut self.overlay {
+                p.query = format!("{provider}/");
+            }
+            return;
+        }
+        self.reload_providers();
+        if let Some(d) = self.providers() {
+            d.go(View::Detail(provider.into()));
+            let row = d.rows(provider).iter().position(|r| *r == Row::Key(done.label.clone()));
+            d.select(row.unwrap_or(0));
+            if done.first {
+                d.info = Some("You're using your ChatGPT plan. Manage usage at chatgpt.com/settings/usage".into());
+            }
+        }
+    }
+
+    /// Sign out one account, or all of them when `label` is None.
+    fn sign_out(&mut self, label: Option<String>) {
+        let labels: Vec<String> = match &label {
+            Some(l) => vec![l.clone()],
+            None => self
+                .store
+                .load_config()
+                .ok()
+                .and_then(|c| c.provider(crate::signin::PROVIDER).map(|p| p.accounts.clone()))
+                .unwrap_or_default(),
+        };
+        let (store, tx) = (self.store.clone(), self.bg_tx.clone());
+        if let Some(d) = self.providers() {
+            d.busy = Some("signing out".into());
+        }
+        tokio::spawn(async move {
+            let mut all = Ok(true);
+            for l in &labels {
+                match crate::signin::sign_out(&store, l).await {
+                    Ok(confirmed) => all = all.map(|a| a && confirmed),
+                    Err(e) => all = Err(format!("{e:#}")),
+                }
+            }
+            let _ = tx.send(Bg::SignedOut { label, result: all });
+        });
+    }
+
+    fn signed_out(&mut self, label: Option<String>, result: Result<bool, String>) {
+        let provider = crate::signin::PROVIDER;
+        self.resolver.forget(provider);
+        let who = label.clone().unwrap_or_else(|| "every ChatGPT account".into());
+        match result {
+            Ok(true) => self.toast(format!("signed out {who}"), Level::Info),
+            Ok(false) => self.toast(
+                format!("signed out {who} here; OpenAI did not confirm, disconnect sqwrt in ChatGPT settings to be sure"),
+                Level::Error,
+            ),
+            Err(e) => self.toast(e, Level::Error),
+        }
+        let gone = self.store.load_config().map(|c| c.provider(provider).is_none()).unwrap_or(false);
+        if gone && self.model.as_deref().is_some_and(|m| m.split('/').next() == Some(provider)) {
+            self.session = None;
+            self.model = None;
+        }
+        self.reload_providers();
+        if let Some(d) = self.providers() {
+            d.busy = None;
+            if gone && matches!(d.view, View::Detail(_)) {
+                d.go(View::List);
+            }
+            self.has_providers = self.providers().is_some_and(|d| !d.list.is_empty());
+        }
+    }
+
+    /// Enter on a signed-in account: it becomes the one requests use.
+    fn use_account(&mut self, label: String) {
+        let provider = crate::signin::PROVIDER;
+        match crate::providers::account_use(&self.store, provider, &label) {
+            Ok(()) => {
+                self.resolver.forget(provider);
+                self.toast(format!("{provider} now uses {label}"), Level::Info);
+                self.reload_providers();
+                if let Some(d) = self.providers() {
+                    d.select(0);
+                }
+            }
+            Err(e) => self.toast(format!("{e:#}"), Level::Error),
+        }
+    }
+
+    /// Whether the current model is paid by a ChatGPT plan.
+    pub fn on_plan(&self) -> bool {
+        self.model.as_deref().is_some_and(|m| m.split('/').next() == Some(crate::signin::PROVIDER))
+    }
+
     // ── terminal input ──────────────────────────────────────────────────
 
     pub fn on_terminal(&mut self, ev: TermEvent) {
         match ev {
             TermEvent::Key(key) if key.kind != KeyEventKind::Release => self.on_key(key),
             TermEvent::Paste(text) => match &mut self.overlay {
-                Some(Overlay::Providers(Providers { view: View::AddProvider(f, _) | View::AddKey(_, f), .. })) => {
-                    f.paste(&text)
-                }
+                Some(Overlay::Providers(Providers {
+                    view: View::AddProvider(f, _) | View::AddKey(_, f) | View::SignIn(SignIn { paste: f, .. }),
+                    ..
+                })) => f.paste(&text),
                 Some(Overlay::Providers(Providers { view: View::Catalog(q), selected, .. })) => {
                     q.push_str(text.trim());
                     *selected = 0;
@@ -1328,7 +1506,12 @@ impl App {
     fn on_providers_key(&mut self, key: KeyEvent) {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let Some(d) = self.providers() else { return };
+        d.info = None;
         if key.code == KeyCode::Esc {
+            if matches!(d.view, View::SignIn(_)) {
+                self.cancel_sign_in();
+            }
+            let Some(d) = self.providers() else { return };
             if !d.back() {
                 self.overlay = None;
             }
@@ -1336,6 +1519,41 @@ impl App {
         }
         if d.busy.is_some() {
             return;
+        }
+        if let View::SignIn(s) = &mut d.view {
+            match key.code {
+                KeyCode::Enter => {
+                    let url = s.paste.value(0);
+                    if !url.is_empty()
+                        && let Some((_, tx)) = &self.sign_in
+                    {
+                        let _ = tx.send(url);
+                    }
+                }
+                KeyCode::Char('y') if ctrl => {
+                    if let Some(url) = s.url.clone() {
+                        copy(&url);
+                        self.toast("link copied", Level::Info);
+                    }
+                }
+                _ => {
+                    s.paste.handle(key);
+                }
+            }
+            return;
+        }
+        let plan = matches!(&d.view, View::Detail(id) if Providers::signs_in(id));
+        if plan {
+            let row = match &d.view {
+                View::Detail(id) => d.rows(id).get(d.selected).cloned(),
+                _ => None,
+            };
+            match (key.code, row) {
+                (KeyCode::Enter, Some(Row::Key(label))) => return self.use_account(label),
+                (KeyCode::Char('s'), Some(Row::Key(label))) => return self.start_sign_in(Some(label)),
+                (KeyCode::Char('a'), _) => return self.start_sign_in(None),
+                _ => {}
+            }
         }
         if matches!(d.view, View::Catalog(_)) {
             match key.code {
@@ -1394,8 +1612,10 @@ impl App {
             },
             View::Detail(id) => {
                 let id = id.clone();
-                match d.rows(&id).get(d.selected) {
+                match d.rows(&id).get(d.selected).cloned() {
                     Some(Row::Strategy) => self.toggle_strategy(),
+                    Some(Row::AddKey) if Providers::signs_in(&id) => self.start_sign_in(None),
+                    Some(Row::Key(label)) if Providers::signs_in(&id) => self.use_account(label),
                     Some(Row::AddKey) => d.add_key(id),
                     Some(Row::Refresh) => self.refresh_models(),
                     Some(Row::Remove) => self.remove_selected(),
@@ -1404,9 +1624,13 @@ impl App {
             }
             View::Catalog(q) => {
                 let preset = dialog::catalog(q).get(d.selected).map(|p| **p);
+                if preset.is_some_and(|p| p.sign_in) {
+                    return self.start_sign_in(None);
+                }
                 d.choose(preset);
             }
             View::AddProvider(..) | View::AddKey(..) => self.submit_form(),
+            View::SignIn(_) => {}
         }
     }
 
@@ -1444,6 +1668,10 @@ impl App {
             return;
         }
         d.confirm = None;
+        // Signed-in accounts are signed out at OpenAI too.
+        if Providers::signs_in(&id) {
+            return self.sign_out(account);
+        }
         let result = match &account {
             Some(label) => crate::providers::account_remove(&store, &id, label),
             None => remove_provider(&store, &id),
@@ -1789,4 +2017,15 @@ fn replay(history: &[Message]) -> Vec<EntryKind> {
         }
     }
     out
+}
+
+/// Put `text` on the clipboard through the terminal (OSC 52), which works
+/// over SSH too where the terminal supports it.
+fn copy(text: &str) {
+    use base64::Engine;
+    use std::io::Write;
+    let b64 = base64::engine::general_purpose::STANDARD.encode(text);
+    let mut out = std::io::stdout();
+    let _ = write!(out, "\x1b]52;c;{b64}\x07");
+    let _ = out.flush();
 }

@@ -200,6 +200,32 @@ down for `retry-after`; a rejected one (401/403/402) is set aside; the request
 moves to the next account before any output is streamed. Strategies:
 `fill-first` (default) and `round-robin`.
 
+### Subscriptions
+
+**ChatGPT plans** (Plus, Pro, Business) sign in with OpenAI's official Sign
+in with ChatGPT for open-source tools: `/providers` → `ChatGPT plan`
+(Continue with ChatGPT), or `sqwrt provider login chatgpt`. The browser opens,
+you allow sqwrt to use your plan, and the `chatgpt` provider appears with the
+models your account may use; the status line says `ChatGPT plan` while it
+pays. On a remote machine, open the link anywhere and paste back the address
+the browser ends up on. Sign in again to add more accounts or workspaces;
+the first one is used, enter (or `sqwrt provider account use chatgpt EMAIL`)
+switches. Tokens renew by themselves, also across several sqwrt processes.
+When a plan's usage limit is reached the request stops with a link to
+[ChatGPT usage settings](https://chatgpt.com/settings/usage) instead of
+moving to the next account, as OpenAI asks; outages and dead sign-ins do
+move on. `s` signs an account in again, `d` (or `sqwrt provider logout
+chatgpt EMAIL`) signs it out at OpenAI too.
+
+**Coding plans** that hand out keys for third-party tools are in the list
+too: Z.ai GLM Coding Plan, Kimi Code membership and MiniMax M Plan keys.
+
+Not supported, because the vendors do not allow it in other tools or offer
+no sign-in for them: Claude Pro/Max (Anthropic blocks subscription tokens
+outside its own apps), Google Antigravity and Gemini CLI logins, SuperGrok
+(xAI's sign-in belongs to its own CLI and partner tools) and GitHub Copilot
+(partner tools only). Their API keys work as usual.
+
 State lives in `$SQWRT_HOME` (default `~/.config/sqwrt`): `config.toml` and
 `credentials.toml` (mode 0600). Sessions are saved like Claude Code does it:
 one JSONL file per session in `projects/<launch dir>/`, a line per message as
@@ -241,9 +267,10 @@ to the same bus as their parent.
 - [x] wire protocols: OpenAI-compatible, Anthropic
 - [x] providers as data: URL + key, protocol and models auto-detected
 - [x] account pools with failover (fill-first / round-robin)
-- [ ] subscription logins (OAuth) as account type
+- [x] subscription logins: Sign in with ChatGPT, several accounts
 - [ ] cross-provider fallback chains (`combo`: model A → model B → …)
-- [ ] wire protocols: OpenAI Responses, Gemini
+- [x] wire protocol: OpenAI Responses
+- [ ] wire protocol: Gemini
 - [x] `/providers` dialog inside the TUI (add, keys, strategy, refresh, remove)
 - [x] built-in tools: `edit` (str_replace), `write_file`, `grep`, `glob`
 - [x] TUI (ratatui): streaming, tool cards, approvals, model picker

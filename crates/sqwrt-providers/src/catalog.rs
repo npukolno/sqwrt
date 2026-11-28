@@ -1,6 +1,10 @@
 //! Well-known providers: where their API lives, which protocol it speaks and
 //! where to get a key. Still data, not code: picking one only fills in the
 //! URL and protocol that discovery would otherwise have to find.
+//!
+//! Subscriptions are here only where the vendor allows them in other tools:
+//! ChatGPT plans through Sign in with ChatGPT, and coding plans that hand
+//! out keys for third-party tools.
 
 use crate::Protocol;
 
@@ -13,20 +17,30 @@ pub struct Preset {
     pub protocol: Protocol,
     /// Where to create an API key; None for local servers that need none.
     pub key_url: Option<&'static str>,
+    /// Accounts are added by signing in, not with keys.
+    pub sign_in: bool,
 }
 
 impl Preset {
     pub fn local(&self) -> bool {
-        self.key_url.is_none()
+        self.key_url.is_none() && !self.sign_in
     }
 }
 
 const fn cloud(id: &'static str, name: &'static str, url: &'static str, key_url: &'static str) -> Preset {
-    Preset { id, name, url, protocol: Protocol::OpenAi, key_url: Some(key_url) }
+    Preset { id, name, url, protocol: Protocol::OpenAi, key_url: Some(key_url), sign_in: false }
 }
 
 /// Most used first.
 pub const CATALOG: &[Preset] = &[
+    Preset {
+        id: "chatgpt",
+        name: "ChatGPT plan",
+        url: crate::chatgpt::RESOURCE,
+        protocol: Protocol::Responses,
+        key_url: None,
+        sign_in: true,
+    },
     cloud("openai", "OpenAI", "https://api.openai.com/v1", "https://platform.openai.com/api-keys"),
     Preset {
         id: "anthropic",
@@ -34,6 +48,7 @@ pub const CATALOG: &[Preset] = &[
         url: "https://api.anthropic.com/v1",
         protocol: Protocol::Anthropic,
         key_url: Some("https://console.anthropic.com/settings/keys"),
+        sign_in: false,
     },
     // Gemini speaks the OpenAI protocol on this endpoint, tools and streaming included.
     cloud(
@@ -49,18 +64,21 @@ pub const CATALOG: &[Preset] = &[
     cloud("groq", "Groq", "https://api.groq.com/openai/v1", "https://console.groq.com/keys"),
     cloud("moonshot", "Moonshot Kimi", "https://api.moonshot.ai/v1", "https://platform.moonshot.ai/console/api-keys"),
     cloud("zai", "Z.ai GLM", "https://api.z.ai/api/paas/v4", "https://z.ai/manage-apikey/apikey-list"),
+    // Coding plans: a subscription whose keys are meant for coding tools.
+    cloud("zai-coding", "Z.ai GLM Coding Plan", "https://api.z.ai/api/coding/paas/v4", "https://z.ai/manage-apikey/apikey-list"),
+    cloud("kimi-code", "Kimi Code membership", "https://api.kimi.ai/coding/v1", "the Kimi Code console, see https://www.kimi.com/code/docs/en/"),
     cloud(
         "qwen",
         "Qwen (Alibaba Cloud)",
         "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
         "https://modelstudio.console.alibabacloud.com/?tab=playground#/api-key",
     ),
-    cloud("minimax", "MiniMax", "https://api.minimax.io/v1", "https://platform.minimax.io/user-center/basic-information/interface-key"),
+    cloud("minimax", "MiniMax · key or M Plan", "https://api.minimax.io/v1", "https://platform.minimax.io/user-center/basic-information/interface-key"),
     cloud("cerebras", "Cerebras", "https://api.cerebras.ai/v1", "https://cloud.cerebras.ai/platform"),
     cloud("together", "Together AI", "https://api.together.xyz/v1", "https://api.together.ai/settings/api-keys"),
     cloud("fireworks", "Fireworks", "https://api.fireworks.ai/inference/v1", "https://fireworks.ai/account/api-keys"),
-    Preset { id: "ollama", name: "Ollama", url: "http://localhost:11434/v1", protocol: Protocol::OpenAi, key_url: None },
-    Preset { id: "lmstudio", name: "LM Studio", url: "http://localhost:1234/v1", protocol: Protocol::OpenAi, key_url: None },
+    Preset { id: "ollama", name: "Ollama", url: "http://localhost:11434/v1", protocol: Protocol::OpenAi, key_url: None, sign_in: false },
+    Preset { id: "lmstudio", name: "LM Studio", url: "http://localhost:1234/v1", protocol: Protocol::OpenAi, key_url: None, sign_in: false },
 ];
 
 #[cfg(test)]
@@ -75,5 +93,7 @@ mod tests {
         assert_eq!(ids.len(), CATALOG.len());
         assert!(CATALOG.iter().all(|p| !p.id.contains('/') && p.url.starts_with("http")));
         assert!(!CATALOG.iter().find(|p| p.id == "openai").unwrap().local());
+        let chatgpt = CATALOG.iter().find(|p| p.sign_in).unwrap();
+        assert!(!chatgpt.local() && chatgpt.protocol == Protocol::Responses);
     }
 }
