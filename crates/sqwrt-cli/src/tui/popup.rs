@@ -32,6 +32,7 @@ pub fn draw(f: &mut Frame, app: &App, area: Rect, hits: &mut Hits) -> Option<Rec
         Overlay::Providers(d) => (title(d), providers(d, app.tick)),
         Overlay::Help(sel) => (plain("help"), help(*sel)),
         Overlay::Sessions(p) => (plain("resume"), sessions(p, inner_w)),
+        Overlay::Memory { selected, confirm } => (plain("memory"), memory(app, *selected, *confirm, inner_w)),
     };
 
     let h = (body.lines.len() as u16 + 4).min(area.height.saturating_sub(2));
@@ -214,6 +215,43 @@ fn cut(s: &str, width: usize) -> String {
     }
     out.push('…');
     out
+}
+
+// ── memory ──────────────────────────────────────────────────────────────
+
+fn memory(app: &App, selected: usize, confirm: bool, width: usize) -> Body {
+    let mut b = Body::default();
+    let ctx = app.context();
+    b.line(Line::from(dim("instructions")));
+    let files = ctx.instruction_files();
+    if files.is_empty() {
+        b.line(Line::from(vec![Span::raw("  "), dim("none — add AGENTS.md, SQWRT.md or CLAUDE.md to the project")]));
+    }
+    let home = std::env::var("HOME").unwrap_or_default();
+    for f in files {
+        let shown = f.display().to_string().replacen(&home, "~", 1);
+        b.line(Line::from(vec![Span::raw("  "), Span::raw(cut(&shown, width.saturating_sub(2)))]));
+    }
+    b.blank();
+    b.line(Line::from(dim("remembered")));
+    let memories = app.memories();
+    if memories.is_empty() {
+        b.line(Line::from(vec![Span::raw("  "), dim("nothing yet — the agent saves facts as it learns them")]));
+    }
+    for (i, (scope, fact)) in memories.iter().enumerate() {
+        let sel = i == selected;
+        let tag = format!("{:<9}", scope.name());
+        let room = width.saturating_sub(2 + tag.width());
+        b.row(Line::from(vec![marker(sel), dim(tag), item(cut(fact, room), sel)]), Hit::Row(i));
+    }
+    b.blank();
+    let hint = if confirm {
+        Span::styled("press d again to forget it", theme::fg(ERR))
+    } else {
+        dim("# fact in the prompt remembers here · ## everywhere · d forget")
+    };
+    b.line(Line::from(hint));
+    b
 }
 
 // ── help ────────────────────────────────────────────────────────────────

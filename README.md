@@ -35,11 +35,21 @@ follow the mouse and the wheel scrolls.
 | ctrl+p · `/model`    | pick model (keeps history)   |
 | `/providers`         | add providers, manage keys, strategy, models |
 | `/resume`            | pick up a past session from this folder |
+| `/memory` · `# fact` | instructions and remembered facts |
 | ctrl+o · click       | expand tool output           |
 | y · a · n            | approve / always / deny a tool |
 | shift+tab            | cycle the permission mode    |
 
 `sqwrt "prompt"` runs once with plain output, for scripts and pipes.
+
+### Instructions and memory
+
+sqwrt reads `AGENTS.md`, `SQWRT.md` or `CLAUDE.md` from the launch directory
+and every parent up to the repository root, plus `$SQWRT_HOME/SQWRT.md` for
+all projects, into the system prompt. Memory is sqwrt's own and stays out of
+the repository: the agent saves facts with its `remember` tool, you add one
+with `# fact` (this folder) or `## fact` (everywhere) in the prompt, and
+`/memory` shows what is loaded and forgets what is stale.
 
 ### Permission modes
 

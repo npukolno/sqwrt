@@ -324,3 +324,30 @@ async fn shift_tab_cycles_permission_modes() {
     println!("{s}");
     assert!(s.contains("⚠ rm -r"));
 }
+
+#[tokio::test]
+async fn hash_remembers_and_memory_popup_forgets() {
+    use super::app::Overlay;
+
+    let mut app = app(store(&[]));
+    typed(&mut app, "# run tests with DOCKER=1");
+    key(&mut app, KeyCode::Enter);
+    typed(&mut app, "## answer in Russian");
+    key(&mut app, KeyCode::Enter);
+    assert!(app.input.is_empty());
+    assert!(screen(&mut app).contains("remembered (global)"));
+
+    typed(&mut app, "/memory");
+    key(&mut app, KeyCode::Enter);
+    let s = screen(&mut app);
+    println!("{s}");
+    assert!(s.contains(" memory ") && s.contains("global   answer in Russian") && s.contains("project  run tests with DOCKER=1"));
+
+    // d asks once, then forgets the selected (global) fact.
+    key(&mut app, KeyCode::Char('d'));
+    assert!(screen(&mut app).contains("press d again"));
+    key(&mut app, KeyCode::Char('d'));
+    assert!(matches!(app.overlay, Some(Overlay::Memory { .. })));
+    let left: Vec<String> = app.memories().into_iter().map(|(_, m)| m).collect();
+    assert_eq!(left, ["run tests with DOCKER=1"]);
+}

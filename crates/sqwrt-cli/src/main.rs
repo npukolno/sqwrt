@@ -1,4 +1,5 @@
 mod agent;
+mod context;
 mod providers;
 mod run;
 mod sessions;

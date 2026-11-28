@@ -38,7 +38,7 @@ pub struct Summary {
 
 impl Sessions {
     pub fn for_dir(home: &Path, cwd: &Path) -> Self {
-        Self { dir: home.join("projects").join(encode(cwd)) }
+        Self { dir: project_dir(home, cwd) }
     }
 
     fn path(&self, id: SessionId) -> PathBuf {
@@ -105,6 +105,11 @@ pub fn prompt(m: &Message) -> Option<&str> {
         (Role::User, [ContentBlock::Text { text }]) => Some(text),
         _ => None,
     }
+}
+
+/// Where sqwrt keeps what belongs to one launch directory.
+pub fn project_dir(home: &Path, cwd: &Path) -> PathBuf {
+    home.join("projects").join(encode(cwd))
 }
 
 /// `/home/me/my project` → `-home-me-my-project`, like Claude Code.

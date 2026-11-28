@@ -20,6 +20,7 @@ use super::dialog::{self, Picker, Providers, Row, SessionPicker, View};
 use super::input::Input;
 use super::mascot::{Clock, Mood, POKE_TICKS};
 use crate::agent::{self, StoreResolver};
+use crate::context::{Context, Scope};
 use crate::providers::{
     client, fetch_models, id_from_url, remove_provider, save_account, save_new_provider, set_strategy,
 };
@@ -28,13 +29,14 @@ use crate::providers::{
 pub const APPROVAL_CHOICES: [ApprovalDecision; 3] =
     [ApprovalDecision::Approve, ApprovalDecision::ApproveForSession, ApprovalDecision::Deny];
 
-pub const COMMANDS: [(&str, &str); 7] = [
+pub const COMMANDS: [(&str, &str); 8] = [
     ("/model", "switch model"),
     ("/providers", "add and manage providers"),
     ("/resume", "pick up a past session from this folder"),
     ("/clear", "start a fresh session"),
     ("/expand", "show full tool output (ctrl+o)"),
     ("/help", "keys and commands"),
+    ("/memory", "instructions and remembered facts"),
     ("/quit", "exit"),
 ];
 
@@ -109,6 +111,8 @@ pub enum Overlay {
     Models(Picker),
     Providers(Providers),
     Sessions(SessionPicker),
+    /// Remembered facts; the selected one and whether it awaits a second `d`.
+    Memory { selected: usize, confirm: bool },
     /// Keys and commands; the selected command row.
     Help(usize),
 }
@@ -699,6 +703,21 @@ impl App {
             self.command(&text);
             return;
         }
+        // `# fact` remembers for this folder, `## fact` everywhere.
+        if let Some(rest) = text.strip_prefix('#') {
+            let (scope, fact) = match rest.strip_prefix('#') {
+                Some(f) => (Scope::Global, f),
+                None => (Scope::Project, rest),
+            };
+            match self.context().remember(scope, fact) {
+                Ok(()) => {
+                    self.input.submit();
+                    self.toast(format!("remembered ({}) · next session sees it · /memory", scope.name()), Level::Info);
+                }
+                Err(e) => self.toast(format!("{e:#}"), Level::Error),
+            }
+            return;
+        }
         if self.session.is_none() {
             // Keep what was typed; it can be sent once a model is there.
             if self.has_providers {
@@ -737,6 +756,7 @@ impl App {
             "/resume" => self.open_sessions(),
             "/expand" => self.expand_tools = !self.expand_tools,
             "/help" => self.overlay = Some(Overlay::Help(0)),
+            "/memory" => self.open_memory(),
             "/quit" => self.quit = true,
             _ => {}
         }
@@ -801,6 +821,51 @@ impl App {
         if let Some(Overlay::Models(p)) = &mut self.overlay {
             let count = if matches!(key.code, KeyCode::Backspace | KeyCode::Char(_)) { p.filtered().len() } else { count };
             p.selected = p.selected.min(count.saturating_sub(1));
+        }
+    }
+
+    // ── memory ──────────────────────────────────────────────────────────
+
+    pub fn context(&self) -> Context {
+        Context::new(self.store.dir(), &self.cwd)
+    }
+
+    /// Every remembered fact, global first.
+    pub fn memories(&self) -> Vec<(Scope, String)> {
+        let ctx = self.context();
+        [Scope::Global, Scope::Project].into_iter().flat_map(|s| ctx.memories(s).into_iter().map(move |m| (s, m))).collect()
+    }
+
+    fn open_memory(&mut self) {
+        self.overlay = Some(Overlay::Memory { selected: 0, confirm: false });
+    }
+
+    fn on_memory_key(&mut self, key: KeyEvent) {
+        let n = self.memories().len();
+        let Some(Overlay::Memory { selected, confirm }) = &mut self.overlay else { return };
+        match key.code {
+            KeyCode::Esc => self.overlay = None,
+            KeyCode::Up => (*selected, *confirm) = (selected.saturating_sub(1), false),
+            KeyCode::Down => (*selected, *confirm) = ((*selected + 1).min(n.saturating_sub(1)), false),
+            KeyCode::Char('d') | KeyCode::Delete => self.forget_selected(),
+            _ => {}
+        }
+    }
+
+    /// Asks once, then forgets the selected fact.
+    fn forget_selected(&mut self) {
+        let memories = self.memories();
+        let Some(Overlay::Memory { selected, confirm }) = &mut self.overlay else { return };
+        let Some((scope, fact)) = memories.get(*selected).cloned() else { return };
+        if !*confirm {
+            *confirm = true;
+            return;
+        }
+        *confirm = false;
+        *selected = selected.saturating_sub(usize::from(*selected + 1 >= memories.len()));
+        match self.context().forget(scope, &fact) {
+            Ok(()) => self.toast(format!("forgot: {fact}"), Level::Info),
+            Err(e) => self.toast(format!("{e:#}"), Level::Error),
         }
     }
 
@@ -1130,6 +1195,7 @@ impl App {
             Some(Overlay::Models(_)) => self.on_models_key(key),
             Some(Overlay::Providers(_)) => self.on_providers_key(key),
             Some(Overlay::Sessions(_)) => self.on_sessions_key(key),
+            Some(Overlay::Memory { .. }) => self.on_memory_key(key),
             None => {}
         }
     }
@@ -1185,6 +1251,12 @@ impl App {
                     let n = p.filtered().len();
                     p.selected = p.selected.saturating_add_signed(scroll).min(n.saturating_sub(1));
                 }
+                Some(Overlay::Memory { .. }) => {
+                    let n = self.memories().len();
+                    if let Some(Overlay::Memory { selected, confirm }) = &mut self.overlay {
+                        (*selected, *confirm) = (selected.saturating_add_signed(scroll).min(n.saturating_sub(1)), false);
+                    }
+                }
                 None if matches!(hit, Some(Hit::Command(_))) => {
                     let n = self.suggestions().len();
                     self.command_choice = self.command_choice.min(n.saturating_sub(1)).saturating_add_signed(scroll).min(n.saturating_sub(1));
@@ -1208,6 +1280,7 @@ impl App {
                         Some(Overlay::Providers(d)) if d.selected != i => d.select(i),
                         Some(Overlay::Help(sel)) => *sel = i,
                         Some(Overlay::Sessions(p)) => p.selected = i,
+                        Some(Overlay::Memory { selected, confirm }) if *selected != i => (*selected, *confirm) = (i, false),
                         _ => {}
                     }
                 }
@@ -1232,6 +1305,14 @@ impl App {
                 Some(Overlay::Sessions(p)) => {
                     p.selected = i;
                     self.pick_session();
+                }
+                // A click selects; a second click on the same fact asks to forget it.
+                Some(Overlay::Memory { selected, confirm }) => {
+                    if *selected == i {
+                        self.forget_selected();
+                    } else {
+                        (*selected, *confirm) = (i, false);
+                    }
                 }
                 Some(Overlay::Models(p)) => {
                     p.selected = i;

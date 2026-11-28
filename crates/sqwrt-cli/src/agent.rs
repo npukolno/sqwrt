@@ -11,6 +11,7 @@ use sqwrt_llm::Provider;
 use sqwrt_providers::{Pool, Store};
 use sqwrt_tools::{ToolContext, ToolRegistry};
 
+use crate::context::{Context, Remember};
 use crate::sessions::Sessions;
 
 const MAX_TOKENS: u32 = 8192;
@@ -62,13 +63,16 @@ pub fn sessions(store: &Store, cwd: &std::path::Path) -> Sessions {
 pub fn build(resolver: Arc<StoreResolver>, model_ref: &str, cwd: PathBuf) -> Result<Agent> {
     let (provider, model) = resolver.resolve(model_ref).map_err(anyhow::Error::msg)?;
     let journal = Arc::new(sessions(&resolver.store, &cwd));
+    let context = Arc::new(Context::new(resolver.store.dir(), &cwd));
+    let mut tools = ToolRegistry::builtins();
+    tools.register(Arc::new(Remember(context.clone())));
     Ok(Agent {
         provider,
         model,
         resolver: Some(resolver),
-        tools: ToolRegistry::builtins(),
+        tools,
         policy: Policy::default(),
-        system: Some(system_prompt(&cwd)),
+        system: Some(format!("{}{}", system_prompt(&cwd), context.render())),
         ctx: ToolContext { cwd },
         max_tokens: MAX_TOKENS,
         journal: Some(journal),
@@ -80,7 +84,9 @@ fn system_prompt(cwd: &std::path::Path) -> String {
     format!(
         "You are sqwrt, a coding agent working in {} on {}. Explore with glob, grep and read_file; \
          change files with edit (exact text replacement) or write_file; run builds, tests and other \
-         commands with bash. Read a file before editing it. Be concise.",
+         commands with bash. Read a file before editing it. When you learn something worth keeping \
+         for later sessions (a preference, a convention, a working command), save it with remember. \
+         Be concise.",
         cwd.display(),
         std::env::consts::OS
     )
