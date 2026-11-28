@@ -62,6 +62,71 @@ pub struct Request {
     pub messages: Vec<Message>,
     pub tools: Vec<ToolSpec>,
     pub max_tokens: u32,
+    /// How hard the model should think. None sends nothing, so the model
+    /// runs at its own default.
+    pub effort: Option<Effort>,
+}
+
+/// How much work a model puts into a response: thinking, tool calls and
+/// text. Each protocol maps it to its own knob; not every model takes
+/// every level.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Effort {
+    Low,
+    Medium,
+    High,
+    #[serde(rename = "xhigh")]
+    XHigh,
+    Max,
+}
+
+impl Effort {
+    pub const ALL: [Effort; 5] = [Effort::Low, Effort::Medium, Effort::High, Effort::XHigh, Effort::Max];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Effort::Low => "low",
+            Effort::Medium => "medium",
+            Effort::High => "high",
+            Effort::XHigh => "xhigh",
+            Effort::Max => "max",
+        }
+    }
+
+    /// The output limit for a request at this level. Thinking counts toward
+    /// it, so the top levels need more room than `base` or they stop
+    /// mid-thought.
+    pub fn max_tokens(self, base: u32) -> u32 {
+        match self {
+            Effort::Low | Effort::Medium | Effort::High => base,
+            Effort::XHigh => base.max(32_768),
+            Effort::Max => base.max(65_536),
+        }
+    }
+
+    /// The closest level `levels` offers: this one, else the highest below
+    /// it, else the lowest there is. None when `levels` is empty.
+    pub fn within(self, levels: &[Effort]) -> Option<Effort> {
+        levels.iter().copied().filter(|l| *l <= self).max().or_else(|| levels.iter().copied().min())
+    }
+}
+
+impl std::fmt::Display for Effort {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
+impl std::str::FromStr for Effort {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Effort::ALL
+            .into_iter()
+            .find(|e| e.name().eq_ignore_ascii_case(s.trim()))
+            .ok_or_else(|| format!("unknown effort `{s}` (expected low, medium, high, xhigh or max)"))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]

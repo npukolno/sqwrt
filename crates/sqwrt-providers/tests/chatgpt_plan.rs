@@ -124,6 +124,7 @@ fn request() -> Request {
         messages: vec![Message::user_text("list files")],
         tools: vec![ToolSpec { name: "bash".into(), description: "run".into(), input_schema: json!({ "type": "object" }) }],
         max_tokens: 100,
+        effort: None,
     }
 }
 

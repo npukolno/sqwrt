@@ -21,6 +21,9 @@ pub(crate) fn body(req: &Request) -> Value {
     if let Some(system) = &req.system {
         body["system"] = system.as_str().into();
     }
+    if let Some(effort) = req.effort {
+        body["output_config"] = json!({ "effort": effort.name() });
+    }
     if !req.tools.is_empty() {
         body["tools"] = req
             .tools
@@ -143,10 +146,15 @@ mod tests {
             messages: vec![Message::user_text("a"), Message::user_text("b")],
             tools: vec![],
             max_tokens: 10,
+            effort: None,
         };
         let b = body(&req);
         assert_eq!(b["messages"].as_array().unwrap().len(), 1);
         assert_eq!(b["messages"][0]["content"][1]["text"], "b");
+        assert!(b.get("output_config").is_none());
+
+        let b = body(&Request { effort: Some(sqwrt_llm::Effort::XHigh), ..req });
+        assert_eq!(b["output_config"], json!({ "effort": "xhigh" }));
     }
 
     #[test]

@@ -32,6 +32,7 @@ fn store(providers: &[(&str, &[&str], &[&str])]) -> Store {
                 }
             })
             .collect(),
+        ..Default::default()
     };
     store.save_config(&config).unwrap();
     store.save_credentials(&creds).unwrap();
@@ -197,6 +198,7 @@ async fn command_suggestions_follow_arrows_and_mouse() {
     typed(&mut app, "/");
     key(&mut app, KeyCode::Down);
     key(&mut app, KeyCode::Down);
+    key(&mut app, KeyCode::Down);
     let s = screen(&mut app);
     println!("{s}");
     assert!(s.contains("› /resume"));
@@ -211,6 +213,7 @@ async fn command_suggestions_follow_arrows_and_mouse() {
     app.on_terminal(Event::Mouse(at(MouseEventKind::ScrollDown)));
     assert_eq!(app.command_choice, 7);
     app.on_terminal(Event::Mouse(at(MouseEventKind::ScrollUp)));
+    let (x, y) = hit_spot(&app, Hit::Command(7));
     click(&mut app, x, y);
     assert!(matches!(app.overlay, Some(super::app::Overlay::Help(0))), "/help opened");
     assert!(app.input.is_empty());
@@ -218,6 +221,7 @@ async fn command_suggestions_follow_arrows_and_mouse() {
     let s = screen(&mut app);
     println!("{s}");
     assert!(s.contains(" help ") && s.contains("› /model") && s.contains("shift+enter"));
+    key(&mut app, KeyCode::Down);
     key(&mut app, KeyCode::Down);
     key(&mut app, KeyCode::Enter);
     assert!(matches!(app.overlay, Some(super::app::Overlay::Providers(_))), "help runs /providers");
@@ -614,4 +618,97 @@ async fn chatgpt_accounts_show_as_signed_in_with_an_active_one() {
     assert!(s.contains("providers › ChatGPT") && s.contains("Continue with ChatGPT to use your plan"));
     key(&mut app, KeyCode::Esc);
     assert!(screen(&mut app).contains("accounts · the first one is used"));
+}
+
+#[tokio::test]
+async fn adding_an_antigravity_account_warns_about_a_ban_first() {
+    let store = store(&[]);
+    let mut config = store.load_config().unwrap();
+    config.providers.push(ProviderConfig {
+        id: "antigravity".into(),
+        protocol: Protocol::Google,
+        base_url: "https://daily-cloudcode-pa.googleapis.com".into(),
+        strategy: Strategy::FillFirst,
+        accounts: vec![],
+        models: vec![],
+    });
+    store.save_config(&config).unwrap();
+
+    let mut app = app(store.clone());
+    assert!(app.risk_accepted("chatgpt"), "providers without a notice are never gated");
+
+    typed(&mut app, "/providers");
+    key(&mut app, KeyCode::Enter);
+    key(&mut app, KeyCode::Enter);
+    key(&mut app, KeyCode::Char('a'));
+
+    let s = screen(&mut app);
+    println!("{s}");
+    assert!(s.contains("!!! ACCOUNT BAN RISK !!!"), "the notice comes before the browser:\n{s}");
+    assert!(s.contains("banned") && s.contains("continue") && s.contains("cancel"));
+
+    // Cancel leaves without remembering anything, so it shows again.
+    key(&mut app, KeyCode::Right);
+    key(&mut app, KeyCode::Enter);
+    assert!(store.load_config().unwrap().acknowledged.is_empty());
+    assert!(!app.risk_accepted("antigravity"));
+    assert!(screen(&mut app).contains("+ add account"));
+    key(&mut app, KeyCode::Char('a'));
+    assert!(screen(&mut app).contains("!!! ACCOUNT BAN RISK !!!"));
+    key(&mut app, KeyCode::Esc);
+    assert!(!app.risk_accepted("antigravity"));
+
+    // Accepting remembers it once, in the config.
+    app.accept_risk("antigravity");
+    app.accept_risk("antigravity");
+    assert!(app.risk_accepted("antigravity"));
+    assert_eq!(store.load_config().unwrap().acknowledged, ["antigravity"]);
+}
+
+#[tokio::test]
+async fn effort_slider_sets_and_keeps_the_effort_per_model() {
+    let store = store(&[("or", &["default"], &["claude", "gpt"])]);
+    let mut app = app(store.clone());
+    key(&mut app, KeyCode::Enter); // the model picker opens on start: or/claude
+    assert_eq!(app.model.as_deref(), Some("or/claude"));
+    assert_eq!(app.effort, None);
+
+    app.on_terminal(Event::Key(KeyEvent::new(KeyCode::Char('t'), KeyModifiers::CONTROL)));
+    let s = screen(&mut app);
+    println!("{s}");
+    assert!(s.contains(" effort ") && s.contains("or/claude"));
+    assert!(s.contains("auto") && s.contains("medium") && s.contains("xhigh") && s.contains("max"));
+    assert!(s.contains("the model's own default"), "auto is chosen while nothing is set");
+
+    for _ in 0..3 {
+        key(&mut app, KeyCode::Right);
+    }
+    let s = screen(&mut app);
+    println!("{s}");
+    assert!(s.contains("thinks hard problems through"));
+    key(&mut app, KeyCode::Enter);
+    assert!(app.overlay.is_none());
+    assert_eq!(app.effort, Some(sqwrt_llm::Effort::High));
+    assert_eq!(store.load_config().unwrap().effort("or/claude"), Some(sqwrt_llm::Effort::High));
+    let s = screen(&mut app);
+    println!("{s}");
+    assert!(s.contains("▆ high · or/claude"), "the status line shows it");
+
+    // The status line opens it again; a click on the ramp's far end picks max.
+    let (x, y) = hit_spot(&app, Hit::Effort);
+    click(&mut app, x, y);
+    screen(&mut app);
+    let (x, y) = hit_spot(&app, Hit::Row(5));
+    click(&mut app, x, y);
+    assert_eq!(app.effort, Some(sqwrt_llm::Effort::Max));
+
+    // By name, and back to auto; another model has its own.
+    typed(&mut app, "/effort huge");
+    key(&mut app, KeyCode::Enter);
+    assert!(screen(&mut app).contains("unknown effort `huge`"));
+    typed(&mut app, "/effort auto");
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(app.effort, None);
+    assert!(store.load_config().unwrap().effort.is_empty());
+    assert!(!screen(&mut app).contains("high ·"));
 }

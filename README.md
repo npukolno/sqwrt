@@ -33,6 +33,7 @@ follow the mouse and the wheel scrolls.
 | shift+enter · ctrl+j | newline                      |
 | esc · ctrl+c         | interrupt the agent          |
 | ctrl+p · `/model`    | pick model (keeps history)   |
+| ctrl+t · `/effort`   | how hard the model thinks, kept per model |
 | `/providers`         | add providers, manage keys, strategy, models |
 | `/resume`            | pick up a past session from this folder |
 | `/compact [focus]`   | summarize the conversation to free context |
@@ -56,6 +57,20 @@ need be; a prompt the API rejects as too long is compacted and retried once.
 `/compact` does it on demand, `/compact keep the API notes` says what to
 keep. The summary shows as a card you can open. Windows come from the
 providers' model lists; 128k is assumed when they do not say.
+
+### Effort
+
+`/effort` (or ctrl+t, or a click on the status line) sets how hard the
+model works: `low`, `medium`, `high`, `xhigh` or `max`, or `auto`, which
+sends nothing and leaves it to the model's own default. Each model keeps
+its own setting in `config.toml`, so switching models switches efforts;
+subagents on the same model share it. `/effort high` sets it by name.
+sqwrt sends it as `output_config.effort` to Anthropic, `reasoning.effort`
+to the Responses API and ChatGPT plans, `reasoning_effort` to
+OpenAI-compatible servers, and as a thinking level (Gemini 3 and later) or
+budget (Gemini 2) to Google. `xhigh` and `max` raise the output limit to
+32k and 64k tokens, since thinking counts toward it. Which levels a model
+takes is not in its model list; one it refuses comes back as the API's error.
 
 ### Instructions and memory
 

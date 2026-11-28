@@ -55,6 +55,8 @@ pub struct SessionLink {
     pub mode: Mode,
     pub provider: Arc<dyn Provider>,
     pub model: String,
+    /// The session's effort, for subagents on the same model.
+    pub effort: Option<sqwrt_llm::Effort>,
     /// Tools the user allowed for the whole session.
     pub approved: Vec<String>,
     pub children: Children,

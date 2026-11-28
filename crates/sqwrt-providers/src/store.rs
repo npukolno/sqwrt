@@ -16,8 +16,15 @@ use crate::Protocol;
 pub struct Config {
     /// `provider/model`
     pub default_model: Option<String>,
+    /// The effort chosen per `provider/model`; a model without one runs at
+    /// its own default.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub effort: BTreeMap<String, sqwrt_llm::Effort>,
     #[serde(default, rename = "provider")]
     pub providers: Vec<ProviderConfig>,
+    /// Providers whose sign-in risk notice the user has accepted.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub acknowledged: Vec<String>,
 }
 
 impl Config {
@@ -29,14 +36,28 @@ impl Config {
         self.providers.iter_mut().find(|p| p.id == id)
     }
 
-    /// Split `provider/model`. Model ids may themselves contain `/`
-    /// (OpenRouter's `anthropic/claude-…`), provider ids may not.
     /// The context window of `provider/model`, when its model list said.
     pub fn context_window(&self, model_ref: &str) -> Option<u64> {
         let (p, model) = self.resolve(model_ref).ok()?;
         p.models.iter().find(|m| m.id == model)?.context
     }
 
+    /// The effort chosen for `provider/model`, if it still takes it.
+    pub fn effort(&self, model_ref: &str) -> Option<sqwrt_llm::Effort> {
+        let chosen = *self.effort.get(model_ref)?;
+        chosen.within(self.efforts(model_ref))
+    }
+
+    /// The efforts `provider/model` offers; empty for an unknown provider.
+    pub fn efforts(&self, model_ref: &str) -> &'static [sqwrt_llm::Effort] {
+        match self.resolve(model_ref) {
+            Ok((p, model)) => crate::efforts(p.protocol, model),
+            Err(_) => &[],
+        }
+    }
+
+    /// Split `provider/model`. Model ids may themselves contain `/`
+    /// (OpenRouter's `anthropic/claude-…`), provider ids may not.
     pub fn resolve<'a>(&'a self, model_ref: &'a str) -> Result<(&'a ProviderConfig, &'a str)> {
         let Some((provider, model)) = model_ref.split_once('/') else {
             bail!("model must be `provider/model`, got `{model_ref}`");
@@ -229,6 +250,7 @@ mod tests {
         let store = Store::at(dir.clone());
 
         let mut config = Config { default_model: Some("or/anthropic/claude".into()), ..Default::default() };
+        config.effort.insert("or/anthropic/claude".into(), sqwrt_llm::Effort::XHigh);
         config.providers.push(ProviderConfig {
             id: "or".into(),
             protocol: Protocol::OpenAi,
@@ -246,6 +268,8 @@ mod tests {
         let loaded = store.load_config().unwrap();
         let (p, model) = loaded.resolve("or/anthropic/claude").unwrap();
         assert_eq!((p.id.as_str(), model), ("or", "anthropic/claude"));
+        assert_eq!(loaded.effort("or/anthropic/claude"), Some(sqwrt_llm::Effort::XHigh));
+        assert_eq!(loaded.effort("or/other"), None);
         assert_eq!(store.load_credentials().unwrap().get("or", "main"), creds.get("or", "main"));
 
         #[cfg(unix)]

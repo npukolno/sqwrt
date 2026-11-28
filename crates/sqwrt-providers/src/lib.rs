@@ -64,6 +64,17 @@ impl std::str::FromStr for Protocol {
 
 const ANTHROPIC_VERSION: &str = "2023-06-01";
 
+/// The efforts `model` offers over `protocol`, lowest first. Empty when it
+/// takes none. Model lists do not say, so this goes by the protocol (and,
+/// for Google, the model family); a level a model refuses comes back as
+/// the API's error.
+pub fn efforts(protocol: Protocol, model: &str) -> &'static [sqwrt_llm::Effort] {
+    match protocol {
+        Protocol::Google => google::efforts(model),
+        Protocol::OpenAi | Protocol::Anthropic | Protocol::Responses => &sqwrt_llm::Effort::ALL,
+    }
+}
+
 /// Attach auth for `protocol`. An empty key (local servers) sends no auth.
 fn authorize(rb: reqwest::RequestBuilder, protocol: Protocol, key: &str) -> reqwest::RequestBuilder {
     match protocol {

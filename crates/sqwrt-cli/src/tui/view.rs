@@ -353,6 +353,16 @@ fn draw_status(f: &mut Frame, app: &App, area: Rect, hits: &mut Hits) {
     let model = app.model.as_deref().unwrap_or("no model").to_owned();
     let w = (model.width() as u16).min(area.width);
     hits.push((Rect { x: area.right() - w, y: area.y, width: w, height: 1 }, Hit::Model));
+    // The effort, when one is set, right before the model; the costly
+    // levels wear the accent.
+    let effort = app.effort.map(|e| {
+        let text = format!("{} {}", popup::effort_glyph(e), e.name());
+        let ew = text.width() as u16;
+        let x = area.right().saturating_sub(w + 3 + ew);
+        hits.push((Rect { x, y: area.y, width: ew.min(area.width), height: 1 }, Hit::Effort));
+        let costly = e >= sqwrt_llm::Effort::XHigh;
+        Span::styled(text, theme::fg(if costly { ACCENT } else { MUTED }))
+    });
     // How full the context is; it turns to the accent as compaction nears.
     let mut right = Vec::new();
     if let Some((used, window)) = app.context.filter(|(_, w)| *w > 0) {
@@ -363,6 +373,10 @@ fn draw_status(f: &mut Frame, app: &App, area: Rect, hits: &mut Hits) {
     // OpenAI asks apps to say when a request uses the ChatGPT plan.
     if app.on_plan() {
         right.push(Span::styled("ChatGPT plan", theme::fg(ACCENT)));
+        right.push(dim(" · ".into()));
+    }
+    if let Some(e) = effort {
+        right.push(e);
         right.push(dim(" · ".into()));
     }
     right.push(dim(model));

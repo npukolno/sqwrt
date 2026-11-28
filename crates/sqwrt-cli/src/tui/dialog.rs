@@ -1,9 +1,11 @@
-//! State of the popup dialogs: the model picker and the provider manager.
+//! State of the popup dialogs: the model picker, the effort slider and the
+//! provider manager.
 //! Rendering lives in `popup`, the actions that touch the store in `app`.
 
 use std::collections::BTreeMap;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use sqwrt_llm::Effort;
 use sqwrt_providers::{CATALOG, Preset, ProviderConfig, Secret, Store, Strategy};
 
 use crate::providers::mask_key;
@@ -78,6 +80,33 @@ pub enum View {
     AddKey(String, Form),
     /// Continue with ChatGPT in the browser.
     SignIn(SignIn),
+    /// What signing in can cost, shown before the first sign-in.
+    Risk(Risk),
+}
+
+/// A notice that has to be accepted before a sign-in starts.
+pub struct Risk {
+    pub provider: String,
+    /// The account being signed in again; None adds one.
+    pub again: Option<String>,
+    /// 0 continues, 1 cancels.
+    pub selected: usize,
+}
+
+/// What a provider's sign-in can cost, when it is worth saying first.
+pub fn risk_notice(provider: &str) -> Option<&'static str> {
+    match provider {
+        "antigravity" => Some(
+            "Google's terms allow automated access to its models only through clients Google \
+             approved, and sqwrt is not one of them: it presents itself as the Antigravity client \
+             so the backend answers at all.\n\
+             Accounts caught using a third-party harness have been limited, and some banned \
+             outright. There is no appeal through sqwrt, and a ban takes the whole Google account \
+             with it.\n\
+             Use a throwaway account if you go ahead.",
+        ),
+        _ => None,
+    }
 }
 
 /// A sign-in waiting for the browser.
@@ -204,7 +233,7 @@ impl Providers {
             View::Detail(id) => self.rows(id).len(),
             // "+ custom URL" comes last.
             View::Catalog(q) => catalog(q).len() + 1,
-            View::AddProvider(..) | View::AddKey(..) | View::SignIn(_) => 0,
+            View::AddProvider(..) | View::AddKey(..) | View::SignIn(_) | View::Risk(_) => 0,
         }
     }
 
@@ -269,6 +298,11 @@ impl Providers {
                 Some((View::Detail(s.provider.clone()), 0))
             }
             View::SignIn(_) => Some((View::Catalog(String::new()), 0)),
+            View::Risk(r) if self.provider(&r.provider).is_some() => {
+                let i = self.rows(&r.provider).iter().position(|row| *row == Row::AddKey).unwrap_or(0);
+                Some((View::Detail(r.provider.clone()), i))
+            }
+            View::Risk(_) => Some((View::List, 0)),
         };
         let (view, selected) = to.unwrap_or((View::List, 0));
         self.go(view);
@@ -288,6 +322,42 @@ pub fn other_strategy(s: Strategy) -> Strategy {
     match s {
         Strategy::FillFirst => Strategy::RoundRobin,
         Strategy::RoundRobin => Strategy::FillFirst,
+    }
+}
+
+// ── effort ──────────────────────────────────────────────────────────────
+
+/// The effort slider of one model: `auto` first (send nothing, the model
+/// decides), then the levels the model offers, lowest first.
+pub struct EffortPicker {
+    /// `provider/model`
+    pub model: String,
+    pub levels: &'static [Effort],
+    /// 0 is auto; `i` is `levels[i - 1]`.
+    pub choice: usize,
+}
+
+impl EffortPicker {
+    pub fn new(model: String, levels: &'static [Effort], current: Option<Effort>) -> Self {
+        let choice = current
+            .and_then(|e| e.within(levels))
+            .and_then(|e| levels.iter().position(|l| *l == e))
+            .map_or(0, |i| i + 1);
+        Self { model, levels, choice }
+    }
+
+    /// What the choice means: None is auto.
+    pub fn effort(&self) -> Option<Effort> {
+        self.choice.checked_sub(1).and_then(|i| self.levels.get(i).copied())
+    }
+
+    /// Stops on the slider, auto included.
+    pub fn stops(&self) -> usize {
+        self.levels.len() + 1
+    }
+
+    pub fn step(&mut self, by: isize) {
+        self.choice = self.choice.saturating_add_signed(by).min(self.stops() - 1);
     }
 }
 

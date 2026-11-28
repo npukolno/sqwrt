@@ -163,6 +163,7 @@ fn request() -> Request {
         messages: vec![Message::user_text("list files")],
         tools: vec![],
         max_tokens: 100,
+        effort: None,
     }
 }
 

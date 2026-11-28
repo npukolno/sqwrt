@@ -10,9 +10,10 @@ use sqwrt_providers::{Protocol, ProviderConfig};
 use unicode_width::UnicodeWidthStr;
 
 use super::app::{App, COMMANDS, Hit, Overlay};
-use super::dialog::{self, Form, Picker, Providers, Row, SessionPicker, View};
+use super::dialog::{self, EffortPicker, Form, Picker, Providers, Row, SessionPicker, View};
 use super::mascot::SPINNER;
 use super::theme::{self, *};
+use super::wrap;
 
 const WIDTH: u16 = 72;
 const MODEL_ROWS: usize = 14;
@@ -29,7 +30,8 @@ pub fn draw(f: &mut Frame, app: &App, area: Rect, hits: &mut Hits) -> Option<Rec
     let plain = |t: &str| vec![Span::styled(format!(" {t} "), theme::bold(TEXT))];
     let (title, body) = match app.overlay.as_ref()? {
         Overlay::Models(p) => (plain("model"), models(p, app)),
-        Overlay::Providers(d) => (title(d), providers(d, app.tick)),
+        Overlay::Effort(p) => (plain("effort"), effort(p, inner_w)),
+        Overlay::Providers(d) => (title(d), providers(d, app.tick, inner_w)),
         Overlay::Help(sel) => (plain("help"), help(*sel)),
         Overlay::Sessions(p) => (plain("resume"), sessions(p, inner_w)),
         Overlay::Memory { selected, confirm } => (plain("memory"), memory(app, *selected, *confirm, inner_w)),
@@ -172,6 +174,123 @@ fn models(p: &Picker, app: &App) -> Body {
             None => b.line(line),
         }
     }
+    b
+}
+
+// ── effort ──────────────────────────────────────────────────────────────
+
+/// Cells `auto` takes left of the ramp, gap included.
+const AUTO_W: usize = 8;
+/// Eighths of a cell, from empty to full.
+const EIGHTHS: [char; 9] = [' ', '▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
+
+/// The glyph the status line shows for a level: the ramp's height there.
+pub fn effort_glyph(e: sqwrt_llm::Effort) -> char {
+    use sqwrt_llm::Effort::*;
+    match e {
+        Low => '▂',
+        Medium => '▄',
+        High => '▆',
+        XHigh => '▇',
+        Max => '█',
+    }
+}
+
+fn effort_note(e: Option<sqwrt_llm::Effort>) -> &'static str {
+    use sqwrt_llm::Effort::*;
+    match e {
+        None => "the model's own default · sqwrt sends no effort",
+        Some(Low) => "quick and terse: little thinking, few tool calls",
+        Some(Medium) => "a balance of speed and depth for everyday work",
+        Some(High) => "thinks hard problems through and checks its work",
+        Some(XHigh) => "for long agentic runs · much more thinking, up to 32k out",
+        Some(Max) => "no holding back · slowest and costliest, up to 64k out",
+    }
+}
+
+/// A ramp that rises left to right, two rows of eighths tall, lit up to
+/// the chosen level; `auto` sits apart on the left, off the scale.
+fn effort(p: &EffortPicker, width: usize) -> Body {
+    let mut b = Body::default();
+    let (provider, model) = p.model.split_once('/').unwrap_or(("", p.model.as_str()));
+    b.line(Line::from(vec![Span::styled(provider.to_owned(), theme::fg(ACCENT)), dim("/"), Span::raw(model.to_owned())]));
+    b.blank();
+    if p.levels.is_empty() {
+        b.line(Line::from(dim("this model takes no effort setting here; it thinks as it likes")));
+        b.blank();
+        b.line(Line::from(dim("esc close")));
+        return b;
+    }
+
+    let n = p.levels.len();
+    let ramp = width.saturating_sub(AUTO_W).max(n * 8);
+    // Where level j's stop sits on the ramp.
+    let stop = |j: usize| if n == 1 { ramp - 1 } else { j * (ramp - 1) / (n - 1) };
+    let lit = p.choice.checked_sub(1).map(stop);
+    // The level a ramp cell belongs to, for the mouse: the nearest stop.
+    let nearest = |x: usize| (0..n).min_by_key(|j| stop(*j).abs_diff(x)).unwrap_or(0);
+
+    let top = b.y();
+    for row in [1, 0] {
+        let mut spans = Vec::new();
+        let auto = if row == 1 {
+            String::new()
+        } else if p.choice == 0 {
+            " ◆".into()
+        } else {
+            " ◇".into()
+        };
+        let auto_style = if p.choice == 0 { theme::bold(ACCENT) } else { theme::fg(MUTED) };
+        spans.push(Span::styled(format!("{auto:<AUTO_W$}"), auto_style));
+        let mut run = String::new();
+        let mut run_lit = false;
+        for x in 0..ramp {
+            let height = 1 + x * 15 / (ramp - 1).max(1);
+            let eighths = if row == 1 { height.saturating_sub(8) } else { height.min(8) };
+            let on = lit.is_some_and(|l| x <= l);
+            if on != run_lit && !run.is_empty() {
+                spans.push(Span::styled(std::mem::take(&mut run), theme::fg(if run_lit { ACCENT } else { MUTED })));
+            }
+            run_lit = on;
+            run.push(EIGHTHS[eighths]);
+        }
+        spans.push(Span::styled(run, theme::fg(if run_lit { ACCENT } else { MUTED })));
+        b.line(Line::from(spans));
+    }
+
+    // Labels under their stops, the chosen one lit.
+    let mut spans = Vec::new();
+    let mut at = 0;
+    let mut place = |spans: &mut Vec<Span<'static>>, x: usize, label: &str, chosen: bool| {
+        let x = x.max(at);
+        spans.push(Span::raw(" ".repeat(x - at)));
+        spans.push(Span::styled(label.to_owned(), if chosen { theme::bold(ACCENT) } else { theme::fg(TEXT) }));
+        at = x + label.width();
+    };
+    place(&mut spans, 1, "auto", p.choice == 0);
+    for (j, level) in p.levels.iter().enumerate() {
+        let label = level.name();
+        let x = (AUTO_W + stop(j)).saturating_sub(label.width() / 2).min(AUTO_W + ramp - label.width());
+        place(&mut spans, x, label, p.choice == j + 1);
+    }
+    b.line(Line::from(spans));
+
+    // The ramp and the labels click to the nearest stop; auto to itself.
+    for line in top..b.y() {
+        b.hits.push((line, 0, AUTO_W as u16, Hit::Row(0)));
+        let mut start = 0;
+        for x in 1..=ramp {
+            if x == ramp || nearest(x) != nearest(start) {
+                b.hits.push((line, (AUTO_W + start) as u16, (x - start) as u16, Hit::Row(nearest(start) + 1)));
+                start = x;
+            }
+        }
+    }
+
+    b.blank();
+    b.line(Line::from(Span::raw(effort_note(p.effort()))));
+    b.blank();
+    b.line(Line::from(dim("← → choose · enter set · kept for this model")));
     b
 }
 
@@ -447,13 +566,14 @@ fn mcp(app: &App, selected: usize, width: usize) -> Body {
 
 // ── help ────────────────────────────────────────────────────────────────
 
-const KEYS: [(&str, &str); 11] = [
+const KEYS: [(&str, &str); 12] = [
     ("enter", "send"),
     ("shift+enter", "newline"),
     ("esc", "stop the agent"),
     ("ctrl+c", "clear · quit"),
     ("shift+tab", "permission mode"),
     ("ctrl+p", "switch model"),
+    ("ctrl+t", "effort"),
     ("ctrl+o", "all tool output"),
     ("↑ ↓", "history"),
     ("pgup pgdn", "scroll"),
@@ -497,6 +617,7 @@ fn title(d: &Providers) -> Vec<Span<'static>> {
         View::AddProvider(_, Some(p)) => crumb("providers".into(), p.name.into()),
         View::AddKey(id, _) => crumb(id.clone(), "add key".into()),
         View::SignIn(s) => crumb("providers".into(), sign_in_as(&s.provider).into()),
+        View::Risk(_) => crumb("providers".into(), "before you sign in".into()),
     }
 }
 
@@ -516,7 +637,7 @@ fn usage_url(provider: &str) -> &'static str {
     }
 }
 
-fn providers(d: &Providers, tick: usize) -> Body {
+fn providers(d: &Providers, tick: usize, inner_w: usize) -> Body {
     let mut b = Body::default();
     match &d.view {
         View::List => list(&mut b, d),
@@ -551,6 +672,7 @@ fn providers(d: &Providers, tick: usize) -> Body {
             button(&mut b, "add key", "tab next · enter add · esc back");
         }
         View::SignIn(s) => sign_in(&mut b, d, s, tick),
+        View::Risk(r) => risk(&mut b, r, inner_w),
     }
     if matches!(d.view, View::List | View::Detail(_)) {
         b.blank();
@@ -769,4 +891,27 @@ fn button(b: &mut Body, label: &str, hint: &str) {
     let text = format!("[ {label} ]");
     b.hits.push((b.y(), 0, text.width() as u16, Hit::Submit));
     b.line(Line::from(vec![Span::styled(text, theme::bold(ACCENT)), dim(format!("   {hint}"))]));
+}
+
+/// The notice a provider's sign-in has to clear first: red heading, what it
+/// risks, and two buttons.
+fn risk(b: &mut Body, r: &dialog::Risk, inner_w: usize) {
+    b.line(Line::from(Span::styled("!!! ACCOUNT BAN RISK !!!", theme::bold(ERR))));
+    b.blank();
+    for para in dialog::risk_notice(&r.provider).unwrap_or_default().lines() {
+        for line in wrap::wrap(Line::from(Span::styled(para.to_owned(), theme::fg(TEXT))), inner_w, 0) {
+            b.line(line);
+        }
+        b.blank();
+    }
+    let (yes, no) = (" continue ", " cancel ");
+    let (w1, w2) = (yes.width() as u16, no.width() as u16);
+    let y = b.y();
+    b.hits.push((y, 0, w1, Hit::Submit));
+    b.hits.push((y, w1 + 2, w2, Hit::Back));
+    b.line(Line::from(vec![
+        Span::styled(yes, theme::button(r.selected == 0)),
+        Span::raw("  "),
+        Span::styled(no, theme::button(r.selected == 1)),
+    ]));
 }

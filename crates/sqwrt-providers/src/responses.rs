@@ -68,6 +68,9 @@ pub(crate) fn body(req: &Request, plan: bool) -> Value {
     if !plan {
         body["max_output_tokens"] = req.max_tokens.into();
     }
+    if let Some(effort) = req.effort {
+        body["reasoning"] = json!({ "effort": effort.name() });
+    }
     if !req.tools.is_empty() {
         let functions: Vec<Value> = req
             .tools
@@ -207,6 +210,7 @@ mod tests {
             ],
             tools: vec![ToolSpec { name: "bash".into(), description: "run".into(), input_schema: json!({ "type": "object" }) }],
             max_tokens: 100,
+            effort: None,
         }
     }
 
@@ -221,7 +225,10 @@ mod tests {
         assert_eq!(api["max_output_tokens"], 100);
         assert_eq!(api["tools"][0]["name"], "bash");
 
-        let plan = body(&request(), true);
+        assert!(api.get("reasoning").is_none());
+
+        let plan = body(&Request { effort: Some(sqwrt_llm::Effort::Max), ..request() }, true);
+        assert_eq!(plan["reasoning"], json!({ "effort": "max" }));
         assert!(plan.get("max_output_tokens").is_none());
         assert_eq!(plan["tools"][0]["type"], "namespace");
         assert_eq!(plan["tools"][0]["tools"][0]["name"], "bash");

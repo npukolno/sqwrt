@@ -11,13 +11,13 @@ use ratatui::layout::{Position, Rect};
 use ratatui::text::Line;
 use serde_json::Value;
 use sqwrt_core::SessionHandle;
-use sqwrt_llm::{ContentBlock, Message, Role};
+use sqwrt_llm::{ContentBlock, Effort, Message, Role};
 use sqwrt_mcp::{Mcp, Status};
 use sqwrt_protocol::{ApprovalDecision, Event, EventKind, Mode, Op, SessionId};
 use sqwrt_providers::{Discovered, ModelInfo, Store};
 use tokio::sync::mpsc::UnboundedSender;
 
-use super::dialog::{self, Picker, Providers, Row, SessionPicker, SignIn, View};
+use super::dialog::{self, EffortPicker, Picker, Providers, Risk, Row, SessionPicker, SignIn, View};
 use super::input::Input;
 use super::mascot::{Clock, Mood, POKE_TICKS};
 use crate::agent::{self, StoreResolver};
@@ -32,8 +32,9 @@ use crate::providers::{
 pub const APPROVAL_CHOICES: [ApprovalDecision; 3] =
     [ApprovalDecision::Approve, ApprovalDecision::ApproveForSession, ApprovalDecision::Deny];
 
-pub const COMMANDS: [(&str, &str); 13] = [
+pub const COMMANDS: [(&str, &str); 14] = [
     ("/model", "switch model"),
+    ("/effort", "how hard the model thinks (ctrl+t)"),
     ("/providers", "add and manage providers"),
     ("/resume", "pick up a past session from this folder"),
     ("/clear", "start a fresh session"),
@@ -84,6 +85,8 @@ pub enum Hit {
     Tool(usize),
     /// The model name in the status line.
     Model,
+    /// The effort in the status line.
+    Effort,
     /// Sqwrtik himself.
     Mascot,
     /// The permission mode in the status line.
@@ -134,6 +137,7 @@ pub struct Toast {
 
 pub enum Overlay {
     Models(Picker),
+    Effort(EffortPicker),
     Providers(Providers),
     Sessions(SessionPicker),
     /// Remembered facts; the selected one and whether it awaits a second `d`.
@@ -164,6 +168,8 @@ pub struct App {
     resolver: Arc<StoreResolver>,
     pub cwd: PathBuf,
     pub model: Option<String>,
+    /// The effort the session's requests go out with; None is the model's default.
+    pub effort: Option<Effort>,
     session: Option<SessionHandle>,
     events_tx: UnboundedSender<Event>,
     bg_tx: UnboundedSender<Bg>,
@@ -241,6 +247,7 @@ impl App {
             resolver,
             cwd,
             model: None,
+            effort: None,
             session: None,
             events_tx,
             bg_tx,
@@ -532,6 +539,7 @@ impl App {
         match agent::build(self.resolver.clone(), &self.shared(), model_ref, self.cwd.clone()) {
             Ok(mut agent) => {
                 agent.mode = self.mode;
+                self.effort = agent.effort;
                 self.session = Some(agent.spawn(self.events_tx.clone(), None));
                 self.model = Some(model_ref.to_owned());
                 true
@@ -618,6 +626,7 @@ impl App {
                 self.notice(reason, level);
             }
             EventKind::ModeChanged { mode } => self.mode = mode,
+            EventKind::EffortChanged { effort } => self.effort = effort,
             EventKind::Usage { used, window } => self.context = Some((used, window)),
             EventKind::Compacting => self.push(EntryKind::Tool {
                 call_id: "compact".into(),
@@ -759,7 +768,49 @@ impl App {
     // ── subscription sign-in ────────────────────────────────────────────
 
     /// Continue with the provider's account: a new one, or `again` to renew one.
+    /// A provider whose sign-in can cost the account shows its notice first.
     fn start_sign_in(&mut self, provider: String, again: Option<String>) {
+        if !self.risk_accepted(&provider) {
+            if let Some(d) = self.providers() {
+                d.go(View::Risk(Risk { provider, again, selected: 0 }));
+            }
+            return;
+        }
+        self.begin_sign_in(provider, again);
+    }
+
+    /// Has the user already read this provider's sign-in notice?
+    pub(super) fn risk_accepted(&self, provider: &str) -> bool {
+        dialog::risk_notice(provider).is_none()
+            || self.store.load_config().is_ok_and(|c| c.acknowledged.iter().any(|p| p == provider))
+    }
+
+    /// Remember that the notice was read, so it is shown once.
+    pub(super) fn accept_risk(&mut self, provider: &str) {
+        let Ok(mut config) = self.store.load_config() else { return };
+        if config.acknowledged.iter().any(|p| p == provider) {
+            return;
+        }
+        config.acknowledged.push(provider.to_owned());
+        if let Err(e) = self.store.save_config(&config) {
+            self.toast(format!("could not remember the notice: {e:#}"), Level::Error);
+        }
+    }
+
+    /// Enter on the notice: go on to the sign-in, or back out of it.
+    fn activate_risk(&mut self) {
+        let Some(d) = self.providers() else { return };
+        let View::Risk(r) = &d.view else { return };
+        if r.selected != 0 {
+            d.back();
+            return;
+        }
+        let (provider, again) = (r.provider.clone(), r.again.clone());
+        self.accept_risk(&provider);
+        self.begin_sign_in(provider, again);
+    }
+
+    fn begin_sign_in(&mut self, provider: String, again: Option<String>) {
         self.cancel_sign_in();
         let previous = again.as_deref().and_then(|l| crate::signin::saved(&self.store, &provider, l));
         let (store, tx) = (self.store.clone(), self.bg_tx.clone());
@@ -1002,6 +1053,7 @@ impl App {
                 }
             }
             KeyCode::Char('p') if ctrl => self.open_models(),
+            KeyCode::Char('t') if ctrl => self.open_effort(),
             KeyCode::Char('o') if ctrl => self.expand_tools = !self.expand_tools,
             KeyCode::Char('d') if ctrl && self.input.is_empty() => self.quit = true,
             KeyCode::PageUp => self.scroll += 10,
@@ -1154,6 +1206,8 @@ impl App {
         match cmd {
             "/model" if !arg.is_empty() => self.select_model(arg.to_owned()),
             "/model" => self.open_models(),
+            "/effort" if !arg.is_empty() => self.effort_command(arg),
+            "/effort" => self.open_effort(),
             "/providers" => self.open_providers(),
             "/clear" => self.new_session(),
             "/compact" => self.compact(arg),
@@ -1229,6 +1283,80 @@ impl App {
         if let Some(Overlay::Models(p)) = &mut self.overlay {
             let count = if matches!(key.code, KeyCode::Backspace | KeyCode::Char(_)) { p.filtered().len() } else { count };
             p.selected = p.selected.min(count.saturating_sub(1));
+        }
+    }
+
+    // ── effort ──────────────────────────────────────────────────────────
+
+    fn open_effort(&mut self) {
+        let Some(model) = self.model.clone() else {
+            self.nudge("pick a model first — /model");
+            return self.open_models();
+        };
+        let levels = match self.store.load_config() {
+            Ok(c) => c.efforts(&model),
+            Err(e) => return self.toast(format!("{e:#}"), Level::Error),
+        };
+        self.overlay = Some(Overlay::Effort(EffortPicker::new(model, levels, self.effort)));
+    }
+
+    /// `/effort high`, `/effort auto`.
+    fn effort_command(&mut self, arg: &str) {
+        let Some(model) = self.model.clone() else {
+            return self.nudge("pick a model first — /model");
+        };
+        let levels = self.store.load_config().map(|c| c.efforts(&model)).unwrap_or_default();
+        if matches!(arg, "auto" | "default") {
+            return self.set_effort(None);
+        }
+        match arg.parse::<Effort>() {
+            Ok(e) if levels.contains(&e) => self.set_effort(Some(e)),
+            Ok(e) if levels.is_empty() => self.toast(format!("{model} takes no effort setting ({e})"), Level::Error),
+            Ok(e) => {
+                let names: Vec<_> = levels.iter().map(|l| l.name()).collect();
+                self.toast(format!("{model} has no {e} · auto, {}", names.join(", ")), Level::Error)
+            }
+            Err(e) => self.toast(e, Level::Error),
+        }
+    }
+
+    /// Use `effort` from the next request on and keep it for this model.
+    fn set_effort(&mut self, effort: Option<Effort>) {
+        let Some(model) = self.model.clone() else { return };
+        let saved = self.store.load_config().and_then(|mut config| {
+            match effort {
+                Some(e) => config.effort.insert(model.clone(), e),
+                None => config.effort.remove(&model),
+            };
+            self.store.save_config(&config)
+        });
+        self.effort = effort;
+        self.send(Op::SetEffort { effort });
+        match saved {
+            Err(e) => self.toast(format!("could not save the effort: {e:#}"), Level::Error),
+            Ok(()) => {
+                let what = effort.map_or("auto, the model's default", |e| e.name());
+                self.toast(format!("effort → {what} · kept for {model}"), Level::Info);
+            }
+        }
+    }
+
+    fn pick_effort(&mut self) {
+        if let Some(Overlay::Effort(p)) = self.overlay.take() {
+            self.set_effort(p.effort());
+        }
+    }
+
+    fn on_effort_key(&mut self, key: KeyEvent) {
+        let Some(Overlay::Effort(p)) = &mut self.overlay else { return };
+        match key.code {
+            KeyCode::Esc => self.overlay = None,
+            KeyCode::Enter => self.pick_effort(),
+            KeyCode::Left | KeyCode::Char('h') | KeyCode::BackTab => p.step(-1),
+            KeyCode::Right | KeyCode::Char('l') | KeyCode::Tab => p.step(1),
+            KeyCode::Home => p.choice = 0,
+            KeyCode::End => p.choice = p.stops() - 1,
+            _ => {}
         }
     }
 
@@ -1456,6 +1584,7 @@ impl App {
             Err(e) => return self.toast(format!("{e:#}"), Level::Error),
         };
         agent.mode = self.mode;
+        self.effort = agent.effort;
         self.session = Some(agent.resume(self.events_tx.clone(), id, history.clone()));
         self.entries.truncate(1);
         self.context = None;
@@ -1516,6 +1645,18 @@ impl App {
             return;
         }
         if d.busy.is_some() {
+            return;
+        }
+        if matches!(d.view, View::Risk(_)) {
+            match key.code {
+                KeyCode::Left | KeyCode::Right | KeyCode::Tab | KeyCode::BackTab => {
+                    if let View::Risk(r) = &mut d.view {
+                        r.selected = 1 - r.selected;
+                    }
+                }
+                KeyCode::Enter => self.activate_risk(),
+                _ => {}
+            }
             return;
         }
         if let View::SignIn(s) = &mut d.view {
@@ -1628,6 +1769,7 @@ impl App {
             }
             View::AddProvider(..) | View::AddKey(..) => self.submit_form(),
             View::SignIn(_) => {}
+            View::Risk(_) => self.activate_risk(),
         }
     }
 
@@ -1781,6 +1923,7 @@ impl App {
         match &self.overlay {
             Some(Overlay::Help(_)) => self.on_help_key(key),
             Some(Overlay::Models(_)) => self.on_models_key(key),
+            Some(Overlay::Effort(_)) => self.on_effort_key(key),
             Some(Overlay::Providers(_)) => self.on_providers_key(key),
             Some(Overlay::Sessions(_)) => self.on_sessions_key(key),
             Some(Overlay::Memory { .. }) => self.on_memory_key(key),
@@ -1835,6 +1978,7 @@ impl App {
                     let n = p.filtered().len();
                     p.selected = p.selected.saturating_add_signed(scroll).min(n.saturating_sub(1));
                 }
+                Some(Overlay::Effort(p)) => p.step(scroll),
                 Some(Overlay::Providers(d)) => d.select(d.selected.saturating_add_signed(scroll)),
                 Some(Overlay::Help(sel)) => {
                     *sel = sel.saturating_add_signed(scroll).min(COMMANDS.len() - 1);
@@ -1879,6 +2023,7 @@ impl App {
                 if let Some(Hit::Row(i)) = hit {
                     match &mut self.overlay {
                         Some(Overlay::Models(p)) => p.selected = i,
+                        Some(Overlay::Effort(p)) => p.choice = i.min(p.stops() - 1),
                         Some(Overlay::Providers(d)) if d.selected != i => d.select(i),
                         Some(Overlay::Help(sel))
                         | Some(Overlay::Skills(sel))
@@ -1926,6 +2071,10 @@ impl App {
                     p.selected = i;
                     self.pick_model();
                 }
+                Some(Overlay::Effort(p)) => {
+                    p.choice = i.min(p.stops() - 1);
+                    self.pick_effort();
+                }
                 Some(Overlay::Providers(d)) => {
                     if d.busy.is_some() {
                         return;
@@ -1945,7 +2094,9 @@ impl App {
             }
             Hit::Submit if matches!(self.overlay, Some(Overlay::Hooks(_))) => self.trust_hooks(),
             Hit::Submit => {
-                if self.providers().is_some_and(|d| d.busy.is_none()) {
+                if self.providers().is_some_and(|d| matches!(d.view, View::Risk(_))) {
+                    self.activate_risk();
+                } else if self.providers().is_some_and(|d| d.busy.is_none()) {
                     self.submit_form();
                 }
             }
@@ -1970,6 +2121,7 @@ impl App {
             }
             Hit::Mascot => self.poked_at = Some(self.tick),
             Hit::Mode => self.cycle_mode(),
+            Hit::Effort => self.open_effort(),
             Hit::Model => {
                 if self.has_providers {
                     self.open_models();

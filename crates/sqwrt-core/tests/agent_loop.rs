@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use futures::stream::{self, BoxStream, StreamExt};
 use sqwrt_core::{Agent, Journal, Policy, SessionHandle};
-use sqwrt_llm::{ContentBlock, LlmError, Message, Provider, Request, Role, StopReason, StreamEvent};
+use sqwrt_llm::{ContentBlock, Effort, LlmError, Message, Provider, Request, Role, StopReason, StreamEvent};
 use sqwrt_protocol::{ApprovalDecision, Event, EventKind, Mode, Op, SessionId};
 use sqwrt_tools::{ToolContext, ToolRegistry};
 use serde_json::json;
@@ -83,6 +83,7 @@ fn agent(
         system: None,
         ctx: ToolContext::new(PathBuf::from(env!("CARGO_MANIFEST_DIR"))),
         max_tokens: 1024,
+        effort: None,
         journal,
         mode: Mode::Default,
         context_window: None,
@@ -645,4 +646,32 @@ async fn subagents_skip_session_and_prompt_hooks() {
     s.ops.send(Op::UserInput { text: "forbidden".into() }).unwrap();
     assert_eq!(until_turn_end(&mut rx).await.last(), Some(&EventKind::TurnComplete));
     assert_eq!(*hooks.0.lock().unwrap(), ["SubagentStop"]);
+}
+
+#[tokio::test]
+async fn effort_goes_out_with_requests_and_raises_the_output_room() {
+    let (a, requests) = agent(
+        vec![
+            vec![text("one"), done(StopReason::EndTurn)],
+            vec![text("two"), done(StopReason::EndTurn)],
+            vec![text("three"), done(StopReason::EndTurn)],
+        ],
+        None,
+    );
+    let (tx, mut rx) = unbounded_channel();
+    let s = a.spawn(tx, None);
+    next(&mut rx).await;
+
+    s.ops.send(Op::UserInput { text: "a".into() }).unwrap();
+    until_turn_end(&mut rx).await;
+    s.ops.send(Op::SetEffort { effort: Some(Effort::Max) }).unwrap();
+    assert_eq!(next(&mut rx).await, EventKind::EffortChanged { effort: Some(Effort::Max) });
+    s.ops.send(Op::UserInput { text: "b".into() }).unwrap();
+    until_turn_end(&mut rx).await;
+    s.ops.send(Op::SetEffort { effort: None }).unwrap();
+    s.ops.send(Op::UserInput { text: "c".into() }).unwrap();
+    until_turn_end(&mut rx).await;
+
+    let sent: Vec<_> = requests.lock().unwrap().iter().map(|r| (r.effort, r.max_tokens)).collect();
+    assert_eq!(sent, [(None, 1024), (Some(Effort::Max), 65_536), (None, 1024)]);
 }

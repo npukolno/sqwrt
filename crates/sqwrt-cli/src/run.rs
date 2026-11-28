@@ -139,6 +139,7 @@ async fn drive(
             EventKind::SessionStarted { .. }
             | EventKind::ModelChanged { .. }
             | EventKind::ModeChanged { .. }
+            | EventKind::EffortChanged { .. }
             | EventKind::Usage { .. } => {}
         }
     }

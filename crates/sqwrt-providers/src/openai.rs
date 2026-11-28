@@ -66,6 +66,9 @@ pub(crate) fn body(req: &Request) -> Value {
         "stream": true,
         "stream_options": { "include_usage": true },
     });
+    if let Some(effort) = req.effort {
+        body["reasoning_effort"] = effort.name().into();
+    }
     if !req.tools.is_empty() {
         body["tools"] = req
             .tools
@@ -174,8 +177,10 @@ mod tests {
             ],
             tools: vec![ToolSpec { name: "bash".into(), description: "d".into(), input_schema: json!({}) }],
             max_tokens: 100,
+            effort: Some(sqwrt_llm::Effort::Low),
         };
         let b = body(&req);
+        assert_eq!(b["reasoning_effort"], "low");
         let roles: Vec<_> = b["messages"].as_array().unwrap().iter().map(|m| m["role"].as_str().unwrap()).collect();
         assert_eq!(roles, ["system", "user", "assistant", "tool"]);
         assert_eq!(b["messages"][2]["tool_calls"][0]["function"]["arguments"], r#"{"command":"ls"}"#);

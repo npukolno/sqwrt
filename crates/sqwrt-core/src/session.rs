@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use futures::StreamExt;
 use futures::future::join_all;
-use sqwrt_llm::{ContentBlock, LlmError, Message, Provider, Request, Role, StreamEvent};
+use sqwrt_llm::{ContentBlock, Effort, LlmError, Message, Provider, Request, Role, StreamEvent};
 use sqwrt_protocol::{ApprovalDecision, Event, EventKind, Mode, Op, SessionId};
 use sqwrt_tools::{Children, Risk, SessionLink, Tool, ToolContext, ToolOutput, ToolRegistry};
 use serde_json::Value;
@@ -17,6 +17,11 @@ use crate::policy::{Policy, Verdict};
 /// Turns a `provider/model` reference into something that can serve it.
 pub trait ModelResolver: Send + Sync {
     fn resolve(&self, model_ref: &str) -> Result<(Arc<dyn Provider>, String), String>;
+
+    /// The effort the user chose for this model, when they chose one.
+    fn effort(&self, _model_ref: &str) -> Option<Effort> {
+        None
+    }
 
     /// The model's context window in tokens, when known.
     fn context_window(&self, _model_ref: &str) -> Option<u64> {
@@ -44,6 +49,9 @@ pub struct Agent {
     pub system: Option<String>,
     pub ctx: ToolContext,
     pub max_tokens: u32,
+    /// How hard the model thinks; None leaves it to the model.
+    /// [`Op::SetEffort`] changes it.
+    pub effort: Option<Effort>,
     pub journal: Option<Arc<dyn Journal>>,
     /// How tool calls get permission; [`Op::SetMode`] changes it.
     pub mode: Mode,
@@ -207,6 +215,10 @@ impl Session {
                     self.set_mode(mode);
                     continue;
                 }
+                Op::SetEffort { effort } => {
+                    self.set_effort(effort);
+                    continue;
+                }
                 Op::Compact { focus } => {
                     match self.compact(focus, false, &mut ops).await {
                         Ok(()) => self.emit(EventKind::TurnComplete),
@@ -334,7 +346,7 @@ impl Session {
         self.hook_in_turn(HookEvent::PreCompact { trigger, focus: focus.as_deref() }, ops).await?;
         self.emit(EventKind::Compacting);
         let budget = (self.window() as f64 * compact::THRESHOLD) as u64;
-        let mut messages = compact::for_summary(&self.history, budget.saturating_sub(self.agent.max_tokens as u64));
+        let mut messages = compact::for_summary(&self.history, budget.saturating_sub(self.max_tokens() as u64));
         let mut prompt = compact::PROMPT.to_owned();
         if let Some(focus) = focus.filter(|f| !f.trim().is_empty()) {
             prompt.push_str(&format!("\n\nPay particular attention to: {focus}"));
@@ -345,7 +357,8 @@ impl Session {
             system: Some(compact::SYSTEM.into()),
             messages,
             tools: Vec::new(),
-            max_tokens: self.agent.max_tokens,
+            max_tokens: self.max_tokens(),
+            effort: self.agent.effort,
         };
         let mut stream = self.agent.provider.stream(request);
         let mut summary = String::new();
@@ -378,14 +391,29 @@ impl Session {
         self.emit(EventKind::ModeChanged { mode });
     }
 
-    /// An op that arrives mid-turn: mode changes apply at once, input and
-    /// model switches wait for the turn to end. Subagents get the mode,
-    /// approvals that are not ours and interrupts.
+    fn set_effort(&mut self, effort: Option<Effort>) {
+        self.agent.effort = effort;
+        self.emit(EventKind::EffortChanged { effort });
+    }
+
+    /// The request limit on output, which the top efforts raise.
+    fn max_tokens(&self) -> u32 {
+        self.agent.effort.map_or(self.agent.max_tokens, |e| e.max_tokens(self.agent.max_tokens))
+    }
+
+    /// An op that arrives mid-turn: mode and effort changes apply at once
+    /// (effort from the next request), input and model switches wait for
+    /// the turn to end. Subagents get the mode, approvals that are not ours
+    /// and interrupts; they keep the effort they started with.
     fn midturn(&mut self, op: Option<Op>) -> Result<(), TurnError> {
         match op {
             Some(Op::SetMode { mode }) => {
                 self.set_mode(mode);
                 self.tell_children(Op::SetMode { mode });
+                Ok(())
+            }
+            Some(Op::SetEffort { effort }) => {
+                self.set_effort(effort);
                 Ok(())
             }
             Some(op @ Op::Approval { .. }) => {
@@ -415,8 +443,12 @@ impl Session {
             Ok((provider, model)) => {
                 self.agent.provider = provider;
                 self.agent.model = model;
-                self.agent.context_window = self.agent.resolver.as_ref().and_then(|r| r.context_window(&model_ref));
+                let resolver = self.agent.resolver.as_ref();
+                self.agent.context_window = resolver.and_then(|r| r.context_window(&model_ref));
+                // Each model keeps its own effort; levels mean different things per model.
+                let effort = resolver.and_then(|r| r.effort(&model_ref));
                 self.emit(EventKind::ModelChanged { model: model_ref });
+                self.set_effort(effort);
             }
             Err(message) => self.emit(EventKind::Error { message }),
         }
@@ -441,7 +473,8 @@ impl Session {
                 },
                 messages: self.history.clone(),
                 tools: self.agent.tools.specs(),
-                max_tokens: self.agent.max_tokens,
+                max_tokens: self.max_tokens(),
+                effort: self.agent.effort,
             };
             let mut stream = self.agent.provider.stream(request);
             let mut text = String::new();
@@ -635,6 +668,7 @@ impl Session {
             mode: self.agent.mode,
             provider: self.agent.provider.clone(),
             model: self.agent.model.clone(),
+            effort: self.agent.effort,
             approved: self.approved_tools.iter().cloned().collect(),
             children: self.children.clone(),
         });
@@ -784,7 +818,7 @@ impl Session {
 fn on_midturn(op: Option<Op>, queued: &mut VecDeque<Op>) -> Result<(), TurnError> {
     match op {
         None | Some(Op::Interrupt) => Err(TurnError::Interrupted),
-        Some(op @ (Op::UserInput { .. } | Op::SetModel { .. } | Op::SetMode { .. } | Op::Compact { .. })) => {
+        Some(op @ (Op::UserInput { .. } | Op::SetModel { .. } | Op::SetMode { .. } | Op::SetEffort { .. } | Op::Compact { .. })) => {
             queued.push_back(op);
             Ok(())
         }

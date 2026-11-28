@@ -62,6 +62,10 @@ impl ModelResolver for StoreResolver {
     fn context_window(&self, model_ref: &str) -> Option<u64> {
         self.store.load_config().ok()?.context_window(model_ref)
     }
+
+    fn effort(&self, model_ref: &str) -> Option<sqwrt_llm::Effort> {
+        self.store.load_config().ok()?.effort(model_ref)
+    }
 }
 
 /// Where sessions started in `cwd` are saved.
@@ -103,6 +107,7 @@ pub fn build(resolver: Arc<StoreResolver>, shared: &Shared, model_ref: &str, cwd
     let context_window = resolver.context_window(model_ref);
     let mut agent = assemble(&resolver, shared, provider, model, &cwd, None);
     agent.context_window = context_window;
+    agent.effort = resolver.effort(model_ref);
     agent.journal = Some(Arc::new(sessions(&resolver.store, &cwd)));
     agent.resolver = Some(resolver.clone());
 
@@ -125,15 +130,17 @@ fn subagent(
     model: String,
     cwd: &std::path::Path,
 ) -> Result<Agent, String> {
-    let (provider, model, window) = match &def.model {
+    let (provider, model, window, effort) = match &def.model {
         Some(m) => {
             let (p, id) = resolver.resolve(m)?;
-            (p, id, resolver.context_window(m))
+            (p, id, resolver.context_window(m), resolver.effort(m))
         }
-        None => (provider, model, None),
+        // The task tool hands over the parent's effort.
+        None => (provider, model, None, None),
     };
     let mut agent = assemble(resolver, shared, provider, model, cwd, Some(def));
     agent.context_window = window;
+    agent.effort = effort;
     Ok(agent)
 }
 
@@ -183,6 +190,7 @@ fn assemble(
         system: Some(system),
         ctx,
         max_tokens: MAX_TOKENS,
+        effort: None,
         journal: None,
         mode: Mode::Default,
         context_window: None,

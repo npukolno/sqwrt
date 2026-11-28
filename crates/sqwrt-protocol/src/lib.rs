@@ -6,6 +6,7 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+pub use sqwrt_llm::Effort;
 use uuid::Uuid;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -41,6 +42,9 @@ pub enum Op {
     SetModel { model: String },
     /// Change how tool calls are approved from the next call on.
     SetMode { mode: Mode },
+    /// Change how hard the model thinks from the next request on; None
+    /// leaves it to the model's default.
+    SetEffort { effort: Option<Effort> },
     /// Summarize the conversation now and continue from the summary;
     /// `focus` says what the summary should keep in particular.
     Compact { focus: Option<String> },
@@ -128,6 +132,10 @@ pub enum EventKind {
     },
     ModeChanged {
         mode: Mode,
+    },
+    /// The effort requests now go out with; None is the model's default.
+    EffortChanged {
+        effort: Option<Effort>,
     },
     /// How full the context is after a response, in tokens.
     Usage {
