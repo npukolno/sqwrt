@@ -2,9 +2,9 @@
 //! where to get a key. Still data, not code: picking one only fills in the
 //! URL and protocol that discovery would otherwise have to find.
 //!
-//! Subscriptions are here only where the vendor allows them in other tools:
-//! ChatGPT plans through Sign in with ChatGPT, and coding plans that hand
-//! out keys for third-party tools.
+//! Subscriptions are here only where a sign-in is possible: ChatGPT plans
+//! through Sign in with ChatGPT, Google accounts through the Gemini CLI's
+//! OAuth client, and coding plans that hand out keys for third-party tools.
 
 use crate::Protocol;
 
@@ -38,6 +38,16 @@ pub const CATALOG: &[Preset] = &[
         name: "ChatGPT plan",
         url: crate::chatgpt::RESOURCE,
         protocol: Protocol::Responses,
+        key_url: None,
+        sign_in: true,
+    },
+    // A Google account through Cloud Code Assist: the Gemini CLI's own OAuth
+    // client against the same backend Antigravity uses.
+    Preset {
+        id: "antigravity",
+        name: "Google Antigravity",
+        url: crate::google::BASE,
+        protocol: Protocol::Google,
         key_url: None,
         sign_in: true,
     },

@@ -1,0 +1,651 @@
+//! Google accounts signed in through the Gemini CLI's own OAuth client and
+//! used against the Cloud Code Assist backend — the same route the Gemini CLI
+//! and Antigravity take, so a Google account's plan pays instead of an API key.
+//!
+//! The request body is Gemini's (`contents`/`parts`), wrapped as
+//! `{model, project, request}`; the answer streams as `{response: …}` events.
+//! The project is per account and discovered on the first sign-in.
+
+use std::collections::HashMap;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use anyhow::{Context, Result, bail};
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use sqwrt_llm::{ContentBlock, LlmError, Request, Role, StopReason, StreamEvent};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+
+use crate::{ModelInfo, finish_tool_call};
+
+/// The Cloud Code Assist host; the provider's base URL.
+pub const BASE: &str = "https://cloudcode-pa.googleapis.com";
+/// Where users see their plan's limits.
+pub const USAGE_URL: &str = "https://aistudio.google.com/usage";
+
+const AUTHORIZE: &str = "https://accounts.google.com/o/oauth2/v2/auth";
+const TOKEN_PATH: &str = "/token";
+static AUTH_BASE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// Point token requests at a fake server. Tests only.
+#[doc(hidden)]
+pub fn use_auth_server_for_tests(base: String) {
+    let _ = AUTH_BASE.set(base);
+}
+
+fn token_url() -> String {
+    format!("{}{TOKEN_PATH}", AUTH_BASE.get().map_or("https://oauth2.googleapis.com", |b| b.as_str()))
+}
+
+/// The OAuth client Gemini CLI is registered with. Google treats it as an
+/// installed app, so the secret is public by design.
+const CLIENT_ID: &str = "681255809395-oo8ft2oprdrnp9e3aqf6av3hmdib135j.apps.googleusercontent.com";
+const CLIENT_SECRET: &str = "REDACTED";
+const SCOPES: &str = "openid \
+                      https://www.googleapis.com/auth/cloud-platform \
+                      https://www.googleapis.com/auth/userinfo.email \
+                      https://www.googleapis.com/auth/userinfo.profile";
+const CALLBACK: &str = "/oauth2callback";
+/// Tried first for the loopback callback; any free port works after it.
+const PORT: u16 = 8085;
+const REFRESH_AHEAD: u64 = 300;
+const LOGIN_TIMEOUT: Duration = Duration::from_secs(600);
+/// How long to wait for a new account's project to be created.
+const ONBOARD_ATTEMPTS: usize = 10;
+
+/// One signed-in Google account.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GoogleToken {
+    pub email: String,
+    pub access_token: String,
+    pub refresh_token: String,
+    /// Unix seconds.
+    pub expires_at: u64,
+    /// The Cloud Code Assist project the account bills against; discovered
+    /// on the first sign-in.
+    #[serde(default)]
+    pub project: String,
+}
+
+impl std::fmt::Debug for GoogleToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GoogleToken").field("email", &self.email).field("project", &self.project).finish_non_exhaustive()
+    }
+}
+
+impl GoogleToken {
+    pub fn expires_soon(&self) -> bool {
+        self.expires_at <= now() + REFRESH_AHEAD
+    }
+}
+
+fn now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+fn random(n: usize) -> String {
+    let mut buf = vec![0u8; n];
+    getrandom::fill(&mut buf).expect("system randomness");
+    URL_SAFE_NO_PAD.encode(buf)
+}
+
+/// What the browser brought back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Callback {
+    pub code: String,
+}
+
+/// A sign-in in progress: the browser URL and the loopback listener.
+pub struct Login {
+    url: String,
+    listener: TcpListener,
+    redirect_uri: String,
+    state: String,
+    verifier: String,
+    /// The account being signed in again, which the result must match.
+    email: Option<String>,
+}
+
+impl Login {
+    /// Prepare a sign-in: a new account, or `again` to renew one.
+    pub async fn start(again: Option<&GoogleToken>) -> Result<Self> {
+        let listener = match TcpListener::bind(("127.0.0.1", PORT)).await {
+            Ok(l) => l,
+            Err(_) => TcpListener::bind(("127.0.0.1", 0)).await.context("opening the local callback port")?,
+        };
+        let port = listener.local_addr()?.port();
+        let redirect_uri = format!("http://127.0.0.1:{port}{CALLBACK}");
+        let (state, verifier) = (random(24), random(48));
+        let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
+
+        let mut params = vec![
+            ("client_id", CLIENT_ID.to_owned()),
+            ("response_type", "code".to_owned()),
+            ("redirect_uri", redirect_uri.clone()),
+            ("scope", SCOPES.to_owned()),
+            ("state", state.clone()),
+            ("code_challenge_method", "S256".to_owned()),
+            ("code_challenge", challenge),
+            // Offline is what hands back a refresh token; consent forces a new one.
+            ("access_type", "offline".to_owned()),
+            ("prompt", "consent".to_owned()),
+        ];
+        if let Some(t) = again {
+            params.push(("login_hint", t.email.clone()));
+        }
+        let query: Vec<String> = params.iter().map(|(k, v)| format!("{k}={}", encode(v))).collect();
+        Ok(Self {
+            url: format!("{AUTHORIZE}?{}", query.join("&")),
+            listener,
+            redirect_uri,
+            state,
+            verifier,
+            email: again.map(|t| t.email.clone()),
+        })
+    }
+
+    /// Open this in the browser. It carries a login hint, so it is not for logs.
+    pub fn url(&self) -> &str {
+        &self.url
+    }
+
+    /// Wait for the browser to come back to the loopback address.
+    pub async fn callback(&self) -> Result<Callback> {
+        let wait = async {
+            loop {
+                let (mut sock, _) = self.listener.accept().await?;
+                let mut buf = vec![0u8; 8192];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let head = String::from_utf8_lossy(&buf[..n]).into_owned();
+                let target = head.split_whitespace().nth(1).unwrap_or("/").to_owned();
+                let Some(query) = target.strip_prefix(CALLBACK).map(|q| q.trim_start_matches('?').to_owned()) else {
+                    let _ = sock.write_all(b"HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n").await;
+                    continue;
+                };
+                let result = self.parse(&query);
+                let page = match &result {
+                    Ok(_) => "<h3>Signed in. You can close this tab and go back to sqwrt.</h3>".to_owned(),
+                    Err(e) => format!("<h3>Sign-in did not finish</h3><p>{}</p>", html(&format!("{e:#}"))),
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: text/html; charset=utf-8\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{page}",
+                    page.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+                return result;
+            }
+        };
+        tokio::time::timeout(LOGIN_TIMEOUT, wait).await.context("the sign-in timed out")?
+    }
+
+    /// The URL the browser was sent to, pasted by hand when the browser runs
+    /// on another machine and cannot reach the loopback address.
+    pub fn pasted(&self, url: &str) -> Result<Callback> {
+        let query = url.split_once('?').map_or(url, |(_, q)| q);
+        self.parse(query.trim())
+    }
+
+    fn parse(&self, query: &str) -> Result<Callback> {
+        let params: HashMap<String, String> = query
+            .split('&')
+            .filter_map(|kv| kv.split_once('='))
+            .map(|(k, v)| (decode(k), decode(v)))
+            .collect();
+        if params.get("state") != Some(&self.state) {
+            bail!("the answer does not belong to this sign-in (state mismatch)");
+        }
+        if let Some(err) = params.get("error") {
+            if err == "access_denied" {
+                bail!("access was declined in the browser");
+            }
+            bail!("{err}: {}", params.get("error_description").map_or("", |d| d.as_str()));
+        }
+        let code = params.get("code").context("no authorization code in the answer")?.clone();
+        Ok(Callback { code })
+    }
+
+    /// Exchange the code, find out who signed in and which project pays.
+    pub async fn finish(self, http: &reqwest::Client, cb: Callback) -> Result<GoogleToken> {
+        let form = [
+            ("grant_type", "authorization_code"),
+            ("client_id", CLIENT_ID),
+            ("client_secret", CLIENT_SECRET),
+            ("code", &cb.code),
+            ("code_verifier", &self.verifier),
+            ("redirect_uri", &self.redirect_uri),
+        ];
+        let tokens = token_request(http, &form).await.map_err(|e| anyhow::anyhow!("{e}"))?;
+        let refresh_token = tokens.refresh_token.context("Google did not return a refresh token; sign in again")?;
+        let email = userinfo(http, &tokens.access_token).await?;
+        if self.email.as_ref().is_some_and(|e| *e != email) {
+            bail!("a different Google account signed in than the one being renewed");
+        }
+        let mut token = GoogleToken {
+            email,
+            access_token: tokens.access_token,
+            refresh_token,
+            expires_at: now() + tokens.expires_in.unwrap_or(3600),
+            project: String::new(),
+        };
+        token.project = project(http, &token).await?;
+        Ok(token)
+    }
+}
+
+#[derive(Deserialize)]
+struct Tokens {
+    access_token: String,
+    refresh_token: Option<String>,
+    expires_in: Option<u64>,
+}
+
+/// Why a token request failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TokenError {
+    /// The refresh token is gone for good: sign in again.
+    SignInAgain(String),
+    /// Network trouble or a server error; the tokens may still be fine.
+    Temporary(String),
+}
+
+impl std::fmt::Display for TokenError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            TokenError::SignInAgain(why) => write!(f, "signed out ({why}); sign in again in /providers"),
+            TokenError::Temporary(why) => f.write_str(why),
+        }
+    }
+}
+
+async fn token_request(http: &reqwest::Client, form: &[(&str, &str)]) -> Result<Tokens, TokenError> {
+    let resp = http.post(token_url()).form(form).send().await.map_err(|e| TokenError::Temporary(e.to_string()))?;
+    let status = resp.status();
+    let text = resp.text().await.map_err(|e| TokenError::Temporary(e.to_string()))?;
+    if status.is_success() {
+        return serde_json::from_str(&text).map_err(|e| TokenError::Temporary(format!("unexpected token answer: {e}")));
+    }
+    let v: Value = serde_json::from_str(&text).unwrap_or_default();
+    let code = v["error"].as_str().unwrap_or("").to_owned();
+    let detail = v["error_description"].as_str().unwrap_or(&code).to_owned();
+    let dead = ["invalid_grant", "invalid_client", "unauthorized_client"];
+    if status.is_client_error() && dead.contains(&code.as_str()) {
+        Err(TokenError::SignInAgain(code))
+    } else {
+        Err(TokenError::Temporary(format!("HTTP {status}: {}", if detail.is_empty() { text } else { detail })))
+    }
+}
+
+/// A new access token for `t`. Google keeps the refresh token.
+pub async fn refresh(http: &reqwest::Client, t: &GoogleToken) -> Result<GoogleToken, TokenError> {
+    let form = [
+        ("grant_type", "refresh_token"),
+        ("client_id", CLIENT_ID),
+        ("client_secret", CLIENT_SECRET),
+        ("refresh_token", t.refresh_token.as_str()),
+    ];
+    let tokens = token_request(http, &form).await?;
+    let mut next = t.clone();
+    next.access_token = tokens.access_token;
+    next.expires_at = now() + tokens.expires_in.unwrap_or(3600);
+    if let Some(refresh) = tokens.refresh_token {
+        next.refresh_token = refresh;
+    }
+    Ok(next)
+}
+
+/// End the session on Google's side.
+pub async fn revoke(http: &reqwest::Client, t: &GoogleToken) -> Result<()> {
+    http.post("https://oauth2.googleapis.com/revoke").form(&[("token", t.refresh_token.as_str())]).send().await?.error_for_status()?;
+    Ok(())
+}
+
+async fn userinfo(http: &reqwest::Client, access: &str) -> Result<String> {
+    let v: Value = http
+        .get("https://www.googleapis.com/oauth2/v3/userinfo")
+        .bearer_auth(access)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    Ok(v["email"].as_str().map(str::to_owned).unwrap_or_else(|| "google-account".into()))
+}
+
+/// A call to the Cloud Code Assist backend.
+async fn call(http: &reqwest::Client, base: &str, access: &str, method: &str, body: Value) -> Result<Value> {
+    let resp = http
+        .post(format!("{}/{method}", base.trim_end_matches('/')))
+        .bearer_auth(access)
+        .json(&body)
+        .send()
+        .await?;
+    let status = resp.status();
+    let text = resp.text().await?;
+    if !status.is_success() {
+        bail!("{method}: HTTP {status}: {text}");
+    }
+    Ok(serde_json::from_str(&text).unwrap_or(Value::Null))
+}
+
+/// The project an account bills against: the one it already has, or a new
+/// one made by onboarding it.
+pub async fn project(http: &reqwest::Client, t: &GoogleToken) -> Result<String> {
+    project_at(http, BASE, t).await
+}
+
+pub(crate) async fn project_at(http: &reqwest::Client, base: &str, t: &GoogleToken) -> Result<String> {
+    let v = call(http, base, &t.access_token, "v1internal:loadCodeAssist", json!({ "metadata": { "pluginType": "GEMINI" } })).await?;
+    if let Some(p) = v["cloudaicompanionProject"].as_str().filter(|p| !p.is_empty()) {
+        return Ok(p.to_owned());
+    }
+    if let Some(p) = v.pointer("/cloudaicompanionProject/id").and_then(Value::as_str) {
+        return Ok(p.to_owned());
+    }
+    let tier = v["allowedTiers"]
+        .as_array()
+        .and_then(|tiers| tiers.iter().find(|t| t["isDefault"].as_bool() == Some(true)).or_else(|| tiers.first()))
+        .and_then(|t| t["id"].as_str())
+        .unwrap_or("free-tier")
+        .to_owned();
+    let op = call(
+        http,
+        base,
+        &t.access_token,
+        "v1internal:onboardUser",
+        json!({ "tierId": tier, "metadata": { "pluginType": "GEMINI" } }),
+    )
+    .await?;
+    let project = |v: &Value| v.pointer("/response/cloudaicompanionProject/id").and_then(Value::as_str).map(str::to_owned);
+    if let Some(p) = project(&op) {
+        return Ok(p);
+    }
+    // Onboarding is a long-running operation; asking again until it is done
+    // is the whole wait. Bounded, because a stuck one is Google's problem.
+    let mut last = op;
+    for _ in 0..ONBOARD_ATTEMPTS {
+        if last["done"].as_bool() == Some(true) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        last = call(
+            http,
+            base,
+            &t.access_token,
+            "v1internal:onboardUser",
+            json!({ "tierId": tier, "metadata": { "pluginType": "GEMINI" } }),
+        )
+        .await?;
+        if let Some(p) = project(&last) {
+            return Ok(p);
+        }
+    }
+    bail!("Google did not create a Cloud Code Assist project for this account")
+}
+
+/// The models this account may use.
+pub async fn models(http: &reqwest::Client, base: &str, access: &str) -> Result<Vec<ModelInfo>, LlmError> {
+    let v = call(http, base, access, "v1internal:fetchAvailableModels", json!({}))
+        .await
+        .map_err(|e| LlmError::Transport(e.to_string()))?;
+    let mut out = Vec::new();
+    let mut push = |id: &str, m: &Value| {
+        let name = m["displayName"].as_str().filter(|n| *n != id).map(str::to_owned);
+        let context = m["maxTokens"].as_u64().or_else(|| m["maxInputTokens"].as_u64()).filter(|n| *n > 0);
+        out.push(ModelInfo { id: id.to_owned(), name, context });
+    };
+    match &v["models"] {
+        Value::Object(map) => {
+            for (id, m) in map {
+                push(id, m);
+            }
+        }
+        Value::Array(items) => {
+            for m in items {
+                if let Some(id) = m["id"].as_str().or_else(|| m["name"].as_str()) {
+                    push(id, m);
+                }
+            }
+        }
+        _ => return Err(LlmError::Decode(format!("no model list in response: {v}"))),
+    }
+    out.sort_by(|a, b| a.id.cmp(&b.id));
+    out.dedup_by(|a, b| a.id == b.id);
+    Ok(out)
+}
+
+/// Gemini's request body, wrapped for Cloud Code Assist.
+pub(crate) fn body(req: &Request, project: &str) -> Value {
+    // Gemini has no tool call ids: a result is matched to its call by name.
+    let mut names: HashMap<&str, &str> = HashMap::new();
+    for m in &req.messages {
+        for block in &m.content {
+            if let ContentBlock::ToolUse { id, name, .. } = block {
+                names.insert(id, name);
+            }
+        }
+    }
+
+    let mut contents = Vec::new();
+    for m in &req.messages {
+        let mut parts = Vec::new();
+        for block in &m.content {
+            match block {
+                ContentBlock::Text { text } => parts.push(json!({ "text": text })),
+                ContentBlock::ToolUse { name, input, .. } => {
+                    parts.push(json!({ "functionCall": { "name": name, "args": input } }));
+                }
+                ContentBlock::ToolResult { tool_use_id, content, is_error } => {
+                    let name = names.get(tool_use_id.as_str()).copied().unwrap_or("tool");
+                    let content = if *is_error { format!("[error] {content}") } else { content.clone() };
+                    parts.push(json!({ "functionResponse": { "name": name, "response": { "content": content } } }));
+                }
+            }
+        }
+        if parts.is_empty() {
+            continue;
+        }
+        contents.push(json!({
+            "role": match m.role { Role::User => "user", Role::Assistant => "model" },
+            "parts": parts,
+        }));
+    }
+
+    let mut request = json!({
+        "contents": contents,
+        "generationConfig": { "maxOutputTokens": req.max_tokens },
+    });
+    if let Some(system) = &req.system {
+        request["systemInstruction"] = json!({ "parts": [{ "text": system }] });
+    }
+    if !req.tools.is_empty() {
+        let declarations: Vec<Value> = req
+            .tools
+            .iter()
+            .map(|t| json!({ "name": t.name, "description": t.description, "parameters": t.input_schema }))
+            .collect();
+        request["tools"] = json!([{ "functionDeclarations": declarations }]);
+    }
+    json!({ "model": req.model, "project": project, "request": request })
+}
+
+/// The error a mid-stream `error` event carries.
+fn failure(err: &Value) -> LlmError {
+    let code = err["status"].as_str().or(err["code"].as_str()).unwrap_or("error");
+    let message = err["message"].as_str().unwrap_or("");
+    LlmError::Api { status: err["code"].as_u64().unwrap_or(200) as u16, body: format!("{code}: {message}") }
+}
+
+pub(crate) fn parse(resp: reqwest::Response) -> futures::stream::BoxStream<'static, Result<StreamEvent, LlmError>> {
+    use eventsource_stream::Eventsource;
+    use futures::StreamExt;
+
+    Box::pin(async_stream::try_stream! {
+        let mut events = resp.bytes_stream().eventsource();
+        let mut calls: Vec<(String, Value)> = Vec::new();
+        let mut stop = StopReason::EndTurn;
+        let mut usage: Option<(u64, u64)> = None;
+
+        while let Some(ev) = events.next().await {
+            let ev = ev.map_err(|e| LlmError::Transport(e.to_string()))?;
+            if ev.data == "[DONE]" {
+                break;
+            }
+            let v: Value = serde_json::from_str(&ev.data).map_err(|e| LlmError::Decode(e.to_string()))?;
+            if let Some(err) = v.get("error") {
+                Err::<(), _>(failure(err))?;
+            }
+            // Each event wraps the candidate in `response`; some servers send it bare.
+            let r = if v.get("response").is_some() { &v["response"] } else { &v };
+            for candidate in r["candidates"].as_array().into_iter().flatten() {
+                for part in candidate["content"]["parts"].as_array().into_iter().flatten() {
+                    if let Some(text) = part["text"].as_str().filter(|t| !t.is_empty()) {
+                        yield StreamEvent::TextDelta(text.to_owned());
+                    }
+                    if let Some(call) = part.get("functionCall") {
+                        let name = call["name"].as_str().unwrap_or("").to_owned();
+                        let args = call.get("args").cloned().unwrap_or_else(|| json!({}));
+                        calls.push((name, args));
+                    }
+                }
+                match candidate["finishReason"].as_str() {
+                    Some("MAX_TOKENS") => stop = StopReason::MaxTokens,
+                    Some("STOP") | None => {}
+                    Some(other) => stop = StopReason::Other(other.to_owned()),
+                }
+            }
+            if let Some(u) = r.get("usageMetadata").filter(|u| u.is_object()) {
+                let n = |k: &str| u[k].as_u64().unwrap_or(0);
+                usage = Some((n("promptTokenCount"), n("candidatesTokenCount")));
+            }
+        }
+
+        if let Some((input, output)) = usage {
+            yield StreamEvent::Usage { input, output };
+        }
+        let has_calls = !calls.is_empty();
+        for (index, (name, args)) in calls.into_iter().enumerate() {
+            yield finish_tool_call(String::new(), name, &args.to_string(), index as u64);
+        }
+        if has_calls && stop == StopReason::EndTurn {
+            stop = StopReason::ToolUse;
+        }
+        yield StreamEvent::Done { stop };
+    })
+}
+
+/// What a Cloud Code Assist error means for the user, when it is known.
+pub fn explain(body: &str) -> Option<String> {
+    if body.contains("RESOURCE_EXHAUSTED") {
+        return Some(format!("Google plan limit reached · see limits: {USAGE_URL}"));
+    }
+    None
+}
+
+fn encode(s: &str) -> String {
+    let mut out = String::new();
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(b as char),
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
+fn decode(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'+' => out.push(b' '),
+            b'%' if i + 2 < bytes.len() => {
+                match u8::from_str_radix(&s[i + 1..i + 3], 16) {
+                    Ok(b) => {
+                        out.push(b);
+                        i += 2;
+                    }
+                    Err(_) => out.push(b'%'),
+                }
+            }
+            b => out.push(b),
+        }
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn html(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+}
+
+#[cfg(test)]
+mod tests {
+    use sqwrt_llm::{Message, ToolSpec};
+
+    use super::*;
+
+    fn request() -> Request {
+        Request {
+            model: "gemini-3-pro".into(),
+            system: Some("be brief".into()),
+            messages: vec![
+                Message::user_text("hi"),
+                Message {
+                    role: Role::Assistant,
+                    content: vec![
+                        ContentBlock::Text { text: "looking".into() },
+                        ContentBlock::ToolUse { id: "call_1".into(), name: "bash".into(), input: json!({ "command": "ls" }) },
+                    ],
+                },
+                Message {
+                    role: Role::User,
+                    content: vec![ContentBlock::ToolResult { tool_use_id: "call_1".into(), content: "a.txt".into(), is_error: true }],
+                },
+            ],
+            tools: vec![ToolSpec { name: "bash".into(), description: "run".into(), input_schema: json!({ "type": "object" }) }],
+            max_tokens: 100,
+        }
+    }
+
+    #[test]
+    fn wraps_the_body_for_cloud_code_assist() {
+        let body = body(&request(), "proj-1");
+        assert_eq!((body["model"].as_str(), body["project"].as_str()), (Some("gemini-3-pro"), Some("proj-1")));
+        let req = &body["request"];
+        assert_eq!(req["contents"][0]["role"], "user");
+        assert_eq!(req["contents"][1]["parts"][1]["functionCall"]["name"], "bash");
+        // The tool result names its call, which is all Gemini matches on.
+        assert_eq!(req["contents"][2]["parts"][0]["functionResponse"]["name"], "bash");
+        assert!(req["contents"][2]["parts"][0]["functionResponse"]["response"]["content"].as_str().unwrap().starts_with("[error]"));
+        assert_eq!(req["systemInstruction"]["parts"][0]["text"], "be brief");
+        assert_eq!(req["tools"][0]["functionDeclarations"][0]["name"], "bash");
+        assert_eq!(req["generationConfig"]["maxOutputTokens"], 100);
+    }
+
+    #[tokio::test]
+    async fn first_sign_in_url_and_callback() {
+        let login = Login::start(None).await.unwrap();
+        let url = login.url().to_owned();
+        assert!(url.starts_with(AUTHORIZE), "{url}");
+        for part in ["client_id=681255809395", "code_challenge_method=S256", "access_type=offline", "prompt=consent"] {
+            assert!(url.contains(part), "{part} in {url}");
+        }
+        assert!(url.contains("cloud-platform"));
+
+        let state = login.state.clone();
+        assert!(login.pasted("http://127.0.0.1/x?code=c&state=nope").is_err());
+        assert_eq!(login.pasted(&format!("?code=c&state={state}")).unwrap().code, "c");
+        let denied = login.pasted(&format!("?error=access_denied&state={state}")).unwrap_err();
+        assert!(format!("{denied}").contains("declined"));
+    }
+
+    #[test]
+    fn quota_errors_are_recognised() {
+        assert!(explain(r#"{"error":{"code":429,"status":"RESOURCE_EXHAUSTED","message":"Quota exceeded"}}"#).is_some());
+        assert_eq!(explain(r#"{"error":{"code":400,"status":"INVALID_ARGUMENT"}}"#), None);
+    }
+}

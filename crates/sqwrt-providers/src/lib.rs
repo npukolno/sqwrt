@@ -8,6 +8,7 @@ mod anthropic;
 mod catalog;
 pub mod chatgpt;
 mod discover;
+pub mod google;
 mod openai;
 mod pool;
 mod responses;
@@ -31,6 +32,9 @@ pub enum Protocol {
     Anthropic,
     /// OpenAI's Responses API: OpenAI, ChatGPT plans and gateways that copy it.
     Responses,
+    /// Gemini's `contents`/`parts`, wrapped for Google's Cloud Code Assist
+    /// backend: what signed-in Gemini CLI and Antigravity accounts speak.
+    Google,
 }
 
 impl std::fmt::Display for Protocol {
@@ -39,6 +43,7 @@ impl std::fmt::Display for Protocol {
             Protocol::OpenAi => "openai-compatible",
             Protocol::Anthropic => "anthropic",
             Protocol::Responses => "openai-responses",
+            Protocol::Google => "google-code-assist",
         })
     }
 }
@@ -51,7 +56,8 @@ impl std::str::FromStr for Protocol {
             "openai" | "openai-compatible" => Ok(Protocol::OpenAi),
             "anthropic" => Ok(Protocol::Anthropic),
             "responses" | "openai-responses" => Ok(Protocol::Responses),
-            other => Err(format!("unknown protocol `{other}` (expected openai, responses or anthropic)")),
+            "google" | "google-code-assist" => Ok(Protocol::Google),
+            other => Err(format!("unknown protocol `{other}` (expected openai, responses, anthropic or google)")),
         }
     }
 }
@@ -61,8 +67,8 @@ const ANTHROPIC_VERSION: &str = "2023-06-01";
 /// Attach auth for `protocol`. An empty key (local servers) sends no auth.
 fn authorize(rb: reqwest::RequestBuilder, protocol: Protocol, key: &str) -> reqwest::RequestBuilder {
     match protocol {
-        Protocol::OpenAi | Protocol::Responses if key.is_empty() => rb,
-        Protocol::OpenAi | Protocol::Responses => rb.bearer_auth(key),
+        Protocol::OpenAi | Protocol::Responses | Protocol::Google if key.is_empty() => rb,
+        Protocol::OpenAi | Protocol::Responses | Protocol::Google => rb.bearer_auth(key),
         Protocol::Anthropic => {
             let rb = rb.header("anthropic-version", ANTHROPIC_VERSION);
             if key.is_empty() { rb } else { rb.header("x-api-key", key) }

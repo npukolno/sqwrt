@@ -161,8 +161,8 @@ pub fn set_strategy(store: &Store, id: &str, strategy: Strategy) -> Result<()> {
 }
 
 pub async fn account_add(store: &Store, provider: &str, label: Option<String>, key: Option<String>) -> Result<()> {
-    if provider == crate::signin::PROVIDER {
-        bail!("ChatGPT accounts are added by signing in: `sqwrt provider login chatgpt`");
+    if crate::signin::signs_in(provider) {
+        bail!("`{provider}` accounts are added by signing in: `sqwrt provider login {provider}`");
     }
     let config = store.load_config()?;
     let p = config.provider(provider).with_context(|| format!("no provider `{provider}`"))?;

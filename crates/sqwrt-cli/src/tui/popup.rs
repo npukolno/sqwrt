@@ -120,6 +120,7 @@ fn short_protocol(p: Protocol) -> &'static str {
         Protocol::OpenAi => "openai",
         Protocol::Anthropic => "anthropic",
         Protocol::Responses => "responses",
+        Protocol::Google => "google",
     }
 }
 
@@ -495,7 +496,23 @@ fn title(d: &Providers) -> Vec<Span<'static>> {
         View::Catalog(_) | View::AddProvider(_, None) => crumb("providers".into(), "add".into()),
         View::AddProvider(_, Some(p)) => crumb("providers".into(), p.name.into()),
         View::AddKey(id, _) => crumb(id.clone(), "add key".into()),
-        View::SignIn(_) => crumb("providers".into(), "ChatGPT".into()),
+        View::SignIn(s) => crumb("providers".into(), sign_in_as(&s.provider).into()),
+    }
+}
+
+/// How a sign-in provider is named in the UI.
+fn sign_in_as(provider: &str) -> &'static str {
+    match provider {
+        "chatgpt" => "ChatGPT",
+        _ => "Google",
+    }
+}
+
+/// Where a sign-in provider's plan limits are shown.
+fn usage_url(provider: &str) -> &'static str {
+    match provider {
+        "chatgpt" => sqwrt_providers::chatgpt::USAGE_URL,
+        _ => sqwrt_providers::google::USAGE_URL,
     }
 }
 
@@ -591,7 +608,10 @@ fn catalog(b: &mut Body, d: &Providers, query: &str) {
         let line = match presets.get(i) {
             Some(p) => {
                 let how = if p.sign_in {
-                    "Continue with ChatGPT"
+                    match p.id {
+                        "chatgpt" => "Continue with ChatGPT",
+                        _ => "sign in with Google",
+                    }
                 } else if p.local() {
                     "local, no key"
                 } else {
@@ -644,7 +664,7 @@ fn detail(b: &mut Body, d: &Providers, p: &ProviderConfig) {
     b.line(Line::from(vec![Span::raw("  "), field("url"), Span::raw(p.base_url.clone())]));
     b.line(Line::from(vec![Span::raw("  "), field("protocol"), Span::raw(p.protocol.to_string())]));
     if plan {
-        b.line(Line::from(vec![Span::raw("  "), field("usage"), Span::raw(sqwrt_providers::chatgpt::USAGE_URL)]));
+        b.line(Line::from(vec![Span::raw("  "), field("usage"), Span::raw(usage_url(&p.id))]));
     } else {
         let s = sel(&Row::Strategy);
         b.row(
@@ -679,7 +699,7 @@ fn detail(b: &mut Body, d: &Providers, p: &ProviderConfig) {
             }
             Row::AddKey => {
                 let s = sel(row);
-                let label = if plan { "+ add account · Continue with ChatGPT" } else { "+ add key" };
+                let label = if plan { format!("+ add account · Continue with {}", sign_in_as(&p.id)) } else { "+ add key".to_owned() };
                 b.row(Line::from(vec![marker(s), Span::styled(label, if s { theme::bold(ACCENT) } else { theme::fg(ACCENT) })]), Hit::Row(i));
             }
             _ => {}
@@ -708,12 +728,13 @@ fn detail(b: &mut Body, d: &Providers, p: &ProviderConfig) {
 }
 
 fn sign_in(b: &mut Body, d: &Providers, s: &dialog::SignIn, tick: usize) {
+    let who = sign_in_as(&s.provider);
     let what = match &s.again {
-        Some(label) => format!("Sign {label} in again with ChatGPT."),
-        None => "Continue with ChatGPT to use your plan in sqwrt.".to_owned(),
+        Some(label) => format!("Sign {label} in again with {who}."),
+        None => format!("Continue with {who} to use your plan in sqwrt."),
     };
     b.line(Line::from(Span::styled(what, theme::bold(TEXT))));
-    b.line(Line::from(dim("Requests then use your plan; you can limit them in ChatGPT settings.")));
+    b.line(Line::from(dim("Requests then use your plan; its limits apply.")));
     b.blank();
     match &s.url {
         None => b.line(Line::from(vec![Span::styled(format!("{} ", SPINNER[tick % SPINNER.len()]), theme::fg(ACCENT)), dim("starting…")])),

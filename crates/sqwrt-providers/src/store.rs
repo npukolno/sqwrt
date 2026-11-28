@@ -89,6 +89,10 @@ pub enum Secret {
     /// A ChatGPT account signed in with ChatGPT; its plan pays.
     #[serde(rename = "chatgpt")]
     ChatGpt(crate::chatgpt::PlanToken),
+    /// A Google account signed in through the Gemini CLI client; its plan
+    /// pays through Cloud Code Assist.
+    #[serde(rename = "google")]
+    Google(crate::google::GoogleToken),
 }
 
 impl std::fmt::Debug for Secret {
@@ -96,6 +100,7 @@ impl std::fmt::Debug for Secret {
         match self {
             Secret::ApiKey { .. } => f.write_str("ApiKey(***)"),
             Secret::ChatGpt(t) => write!(f, "ChatGpt({})", t.email),
+            Secret::Google(t) => write!(f, "Google({})", t.email),
         }
     }
 }

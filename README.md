@@ -211,20 +211,31 @@ pays. On a remote machine, open the link anywhere and paste back the address
 the browser ends up on. Sign in again to add more accounts or workspaces;
 the first one is used, enter (or `sqwrt provider account use chatgpt EMAIL`)
 switches. Tokens renew by themselves, also across several sqwrt processes.
-When a plan's usage limit is reached the request stops with a link to
-[ChatGPT usage settings](https://chatgpt.com/settings/usage) instead of
-moving to the next account, as OpenAI asks; outages and dead sign-ins do
-move on. `s` signs an account in again, `d` (or `sqwrt provider logout
-chatgpt EMAIL`) signs it out at OpenAI too.
+When a plan's usage limit is reached the request moves to the next account
+in the pool, and only the last one's limit is reported (with a link to
+[ChatGPT usage settings](https://chatgpt.com/settings/usage)); outages and
+dead sign-ins move on the same way. `s` signs an account in again, `d` (or
+`sqwrt provider logout chatgpt EMAIL`) signs it out at OpenAI too.
+
+**Google Antigravity** (`antigravity`) signs in with a Google account through
+the Gemini CLI's own OAuth client and the Cloud Code Assist backend — the
+route the Gemini CLI and Antigravity take, so the account's plan pays instead
+of an API key: `/providers` → `Google Antigravity`, or `sqwrt provider login
+antigravity`. The first sign-in also finds (or creates) the Cloud Code
+Assistant project the account bills against; it is stored with the token and
+renewed along with it. Same pool rules as ChatGPT: sign in again for more
+accounts, they rotate when one runs into Google's quota, and the account's
+limits and terms apply. Antigravity's IDE is not needed; the request shape is
+Gemini's `contents`/`parts`, wrapped for Cloud Code Assist.
 
 **Coding plans** that hand out keys for third-party tools are in the list
 too: Z.ai GLM Coding Plan, Kimi Code membership and MiniMax M Plan keys.
 
 Not supported, because the vendors do not allow it in other tools or offer
 no sign-in for them: Claude Pro/Max (Anthropic blocks subscription tokens
-outside its own apps), Google Antigravity and Gemini CLI logins, SuperGrok
-(xAI's sign-in belongs to its own CLI and partner tools) and GitHub Copilot
-(partner tools only). Their API keys work as usual.
+outside its own apps), SuperGrok (xAI's sign-in belongs to its own CLI and
+partner tools) and GitHub Copilot (partner tools only). Their API keys work
+as usual.
 
 State lives in `$SQWRT_HOME` (default `~/.config/sqwrt`): `config.toml` and
 `credentials.toml` (mode 0600). Sessions are saved like Claude Code does it:
@@ -267,7 +278,7 @@ to the same bus as their parent.
 - [x] wire protocols: OpenAI-compatible, Anthropic
 - [x] providers as data: URL + key, protocol and models auto-detected
 - [x] account pools with failover (fill-first / round-robin)
-- [x] subscription logins: Sign in with ChatGPT, several accounts
+- [x] subscription logins: Sign in with ChatGPT and Google Antigravity, several accounts that rotate past limits
 - [ ] cross-provider fallback chains (`combo`: model A → model B → …)
 - [x] wire protocol: OpenAI Responses
 - [ ] wire protocol: Gemini

@@ -63,8 +63,9 @@ enum ProviderCmd {
         #[arg(long)]
         protocol: Option<Protocol>,
     },
-    /// Sign in with a subscription account: `chatgpt` (Sign in with ChatGPT).
-    /// Run again to add more accounts.
+    /// Sign in with a subscription account: `chatgpt` (Sign in with ChatGPT)
+    /// or `antigravity` (Google, through the Gemini CLI client). Run again to
+    /// add more accounts; they rotate when one hits its limit.
     Login {
         provider: String,
         /// Sign this existing account in again instead of adding one.
@@ -136,20 +137,23 @@ async fn cli() -> anyhow::Result<()> {
         Some(Command::Use { model }) => providers::use_model(&store, &model),
         Some(Command::Provider(cmd)) => match cmd {
             ProviderCmd::Add { url, key, name, protocol } => providers::add(&store, url, key, name, protocol).await,
-            ProviderCmd::Login { provider, again } => match provider.as_str() {
-                signin::PROVIDER => signin::login_command(&store, again).await,
-                other => anyhow::bail!(
-                    "no sign-in for `{other}`. Only ChatGPT plans have an official sign-in for other tools; add others with `sqwrt provider add`"
-                ),
-            },
+            ProviderCmd::Login { provider, again } => {
+                if !signin::signs_in(&provider) {
+                    anyhow::bail!(
+                        "no sign-in for `{provider}` (available: {}). Add other providers with `sqwrt provider add`",
+                        signin::SIGN_INS.join(", ")
+                    );
+                }
+                signin::login_command(&store, &provider, again).await
+            }
             ProviderCmd::Logout { provider, label } => {
-                if provider != signin::PROVIDER {
+                if !signin::signs_in(&provider) {
                     anyhow::bail!("`{provider}` has no sign-in; remove keys with `sqwrt provider account remove`");
                 }
-                let revoked = signin::sign_out(&store, &label).await?;
+                let revoked = signin::sign_out(&store, &provider, &label).await?;
                 eprintln!(
                     "signed out {label}{}",
-                    if revoked { "" } else { " here; OpenAI did not confirm, disconnect sqwrt in ChatGPT settings to be sure" }
+                    if revoked { "" } else { " here; the vendor did not confirm, disconnect sqwrt in the account's settings to be sure" }
                 );
                 Ok(())
             }

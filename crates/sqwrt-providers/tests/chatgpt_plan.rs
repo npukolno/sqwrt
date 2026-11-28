@@ -156,14 +156,18 @@ async fn plan_accounts_renew_save_and_stop_at_the_limit() {
     assert_eq!(sent["tools"][0]["type"], "namespace");
     assert!(sent.get("max_output_tokens").is_none());
 
-    // A usage limit stops right there, even with another account ready.
+    // A usage limit rotates to the next account: that is what several
+    // accounts are for.
     let far = u64::MAX / 2;
     let (pool, _) = setup(&base, &[("limited", token("a@x", "limited", "r1", far)), ("spare", token("b@x", "fresh", "r2", far))]);
-    let err = pool.stream(request()).next().await.unwrap().unwrap_err();
-    let text = err.to_string();
-    assert!(text.contains("usage limit") && text.contains(chatgpt::USAGE_URL), "{text}");
-    let tried = seen.lock().unwrap().requests.iter().filter(|(p, a, _)| p == "/v1/responses" && a == "Bearer fresh").count();
-    assert_eq!(tried, 1, "only the first test's request used the spare token");
+    let first = pool.stream(request()).next().await.unwrap();
+    assert!(first.is_ok(), "the spare account answers: {first:?}");
+
+    // With one account there is nowhere to rotate to, so the limit comes back
+    // with its explanation and where to manage it.
+    let (pool, _) = setup(&base, &[("solo", token("s@x", "limited", "r5", far))]);
+    let err = pool.stream(request()).next().await.unwrap().unwrap_err().to_string();
+    assert!(err.contains("usage limit") && err.contains(chatgpt::USAGE_URL), "{err}");
 
     // An outage does move on to the next account.
     let (pool, _) = setup(&base, &[("down", token("c@x", "spare", "r3", far)), ("ok", token("d@x", "fresh", "r4", far))]);

@@ -55,9 +55,13 @@ pub async fn list_models(
     base_url: &str,
     key: &str,
 ) -> Result<Vec<ModelInfo>, LlmError> {
+    if protocol == Protocol::Google {
+        return crate::google::models(client, base_url, key).await;
+    }
     let url = match protocol {
         Protocol::OpenAi | Protocol::Responses => format!("{base_url}/models"),
         Protocol::Anthropic => format!("{base_url}/models?limit=1000"),
+        Protocol::Google => unreachable!("handled above"),
     };
     let resp = authorize(client.get(url), protocol, key)
         .send()

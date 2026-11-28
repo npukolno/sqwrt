@@ -80,8 +80,10 @@ pub enum View {
     SignIn(SignIn),
 }
 
-/// A ChatGPT sign-in waiting for the browser.
+/// A sign-in waiting for the browser.
 pub struct SignIn {
+    /// The provider whose accounts are signed in.
+    pub provider: String,
     /// The account being signed in again; None adds one.
     pub again: Option<String>,
     /// The browser link, once the flow has started.
@@ -92,8 +94,9 @@ pub struct SignIn {
 }
 
 impl SignIn {
-    pub fn new(again: Option<String>) -> Self {
+    pub fn new(provider: &str, again: Option<String>) -> Self {
         Self {
+            provider: provider.to_owned(),
             again,
             url: None,
             opened: false,
@@ -165,6 +168,7 @@ impl Providers {
                     Some(Secret::ApiKey { key }) => mask_key(key),
                     Some(Secret::ChatGpt(t)) if t.plan_enabled() => format!("{} · ChatGPT plan", t.email),
                     Some(Secret::ChatGpt(t)) => format!("{} · plan use not allowed", t.email),
+                    Some(Secret::Google(t)) => format!("{} · Google plan", t.email),
                     None => "no key".into(),
                 };
                 ((p, a), masked)
@@ -180,7 +184,7 @@ impl Providers {
 
     /// Accounts of this provider are signed in, not keys.
     pub fn signs_in(id: &str) -> bool {
-        id == crate::signin::PROVIDER
+        crate::signin::signs_in(id)
     }
 
     pub fn rows(&self, id: &str) -> Vec<Row> {
@@ -261,8 +265,8 @@ impl Providers {
                 let i = self.rows(id).iter().position(|r| *r == Row::AddKey);
                 Some((View::Detail(id.clone()), i.unwrap_or(0)))
             }
-            View::SignIn(_) if self.provider(crate::signin::PROVIDER).is_some() => {
-                Some((View::Detail(crate::signin::PROVIDER.into()), 0))
+            View::SignIn(s) if self.provider(&s.provider).is_some() => {
+                Some((View::Detail(s.provider.clone()), 0))
             }
             View::SignIn(_) => Some((View::Catalog(String::new()), 0)),
         };

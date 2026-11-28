@@ -4,10 +4,9 @@
 //! has started, switching accounts would duplicate output. A one-account
 //! provider is just a pool of one.
 //!
-//! API keys rotate past rate limits. Signed-in ChatGPT accounts do not:
-//! when a plan's usage limit is hit the request stops and says so, as
-//! OpenAI asks, and the user picks another account if they want. Outages
-//! and dead sign-ins still move on to the next account.
+//! Every kind of account rotates: API keys past rate limits, and signed-in
+//! ChatGPT and Google accounts past their plan's limits, which is what makes
+//! several accounts worth adding. Outages and dead sign-ins move on too.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -22,6 +21,7 @@ use reqwest::header::RETRY_AFTER;
 use sqwrt_llm::{LlmError, Provider, Request, StreamEvent};
 
 use crate::chatgpt::{self, PlanToken, TokenError};
+use crate::google::{self, GoogleToken};
 use crate::{
     Credentials, ModelInfo, Protocol, ProviderConfig, Secret, Store, Strategy, anthropic, authorize, list_models, openai,
     responses,
@@ -149,15 +149,23 @@ impl Inner {
             Secret::ApiKey { key } => Ok(key),
             Secret::ChatGpt(t) if !t.expires_soon() => Ok(t.access_token),
             Secret::ChatGpt(_) => self.renew(account, false).await,
+            Secret::Google(t) if !t.expires_soon() && !t.project.is_empty() => Ok(t.access_token),
+            Secret::Google(_) => self.renew(account, false).await,
         }
     }
 
     /// Renew a sign-in; `force` when the server already refused the token.
     async fn renew(&self, account: &Account, force: bool) -> Result<String, LlmError> {
         let _one_at_a_time = account.renewing.lock().await;
-        let Secret::ChatGpt(current) = account.secret.lock().unwrap().clone() else {
-            return Err(LlmError::Transport("not a sign-in".into()));
-        };
+        let secret = account.secret.lock().unwrap().clone();
+        match secret {
+            Secret::ApiKey { key } => Ok(key),
+            Secret::ChatGpt(current) => self.renew_chatgpt(account, current, force).await,
+            Secret::Google(current) => self.renew_google(account, current, force).await,
+        }
+    }
+
+    async fn renew_chatgpt(&self, account: &Account, current: PlanToken, force: bool) -> Result<String, LlmError> {
         // Someone renewed it while we waited.
         if !force && !current.expires_soon() {
             return Ok(current.access_token);
@@ -176,7 +184,7 @@ impl Inner {
         }
         match chatgpt::refresh(&self.client, &current).await {
             Ok(next) => {
-                self.save(&account.label, &next);
+                self.save(&account.label, Secret::ChatGpt(next.clone()));
                 let token = next.access_token.clone();
                 *account.secret.lock().unwrap() = Secret::ChatGpt(next);
                 Ok(token)
@@ -190,16 +198,57 @@ impl Inner {
         }
     }
 
-    fn save(&self, label: &str, token: &PlanToken) {
+    async fn renew_google(&self, account: &Account, current: GoogleToken, force: bool) -> Result<String, LlmError> {
+        if !force && !current.expires_soon() && !current.project.is_empty() {
+            return Ok(current.access_token);
+        }
+        // A live token only needs its project looked up, not a renewal.
+        let mut next = if force || current.expires_soon() {
+            match google::refresh(&self.client, &current).await {
+                Ok(next) => next,
+                Err(e @ google::TokenError::SignInAgain(_)) => {
+                    let why = format!("{} {e}", current.email);
+                    *account.health.lock().unwrap() = Health::Disabled(why.clone());
+                    return Err(LlmError::Api { status: 401, body: why });
+                }
+                Err(google::TokenError::Temporary(why)) => {
+                    return Err(LlmError::Transport(format!("renewing {}: {why}", current.email)));
+                }
+            }
+        } else {
+            current
+        };
+        // The project is per account and found on the first sign-in; a
+        // missing one means the account was never onboarded.
+        if next.project.is_empty() {
+            next.project = google::project_at(&self.client, &self.base_url, &next)
+                .await
+                .map_err(|e| LlmError::Transport(format!("finding a project for {}: {e:#}", next.email)))?;
+        }
+        self.save(&account.label, Secret::Google(next.clone()));
+        let token = next.access_token.clone();
+        *account.secret.lock().unwrap() = Secret::Google(next);
+        Ok(token)
+    }
+
+    fn save(&self, label: &str, secret: Secret) {
         if let Some(store) = &self.store {
             // Losing this write means signing in again later, not now.
-            let _ = store.update_credentials(|c| c.set(&self.id, label, Secret::ChatGpt(token.clone())));
+            let _ = store.update_credentials(|c| c.set(&self.id, label, secret.clone()));
         }
     }
 
     fn request(&self, account: &Account, key: &str, req: &Request) -> reqwest::RequestBuilder {
-        let plan = matches!(*account.secret.lock().unwrap(), Secret::ChatGpt(_));
+        let secret = account.secret.lock().unwrap().clone();
+        let plan = matches!(secret, Secret::ChatGpt(_));
         let (path, body) = match self.protocol {
+            Protocol::Google => {
+                let project = match &secret {
+                    Secret::Google(t) => t.project.clone(),
+                    _ => String::new(),
+                };
+                ("v1internal:streamGenerateContent?alt=sse", google::body(req, &project))
+            }
             _ if plan => ("responses", responses::body(req, true)),
             Protocol::OpenAi => ("chat/completions", openai::body(req)),
             Protocol::Anthropic => ("messages", anthropic::body(req)),
@@ -249,7 +298,8 @@ impl Inner {
     }
 
     async fn attempt(&self, account: &Account, req: &Request) -> Result<reqwest::Response, Next> {
-        let plan = matches!(*account.secret.lock().unwrap(), Secret::ChatGpt(_));
+        // A signed-in account gets one forced renewal before its token counts as dead.
+        let signed_in = matches!(*account.secret.lock().unwrap(), Secret::ChatGpt(_) | Secret::Google(_));
         let mut key = self.credential(account).await.map_err(Next::Rotate)?;
         let mut renewed = false;
         loop {
@@ -273,26 +323,29 @@ impl Inner {
             let body = resp.text().await.unwrap_or_default();
 
             // A refused sign-in gets one renewal before it counts as dead.
-            if plan && status == StatusCode::UNAUTHORIZED && !renewed {
+            if signed_in && status == StatusCode::UNAUTHORIZED && !renewed {
                 renewed = true;
                 key = self.renew(account, true).await.map_err(Next::Rotate)?;
                 continue;
             }
             let code = chatgpt::error_code(&body);
-            let text = match code.as_deref().and_then(chatgpt::explain) {
-                Some(explained) if plan => format!("[{}] {explained}", account.label),
-                _ => format!("[{}] {body}", account.label),
+            let explained = match code.as_deref().and_then(chatgpt::explain) {
+                Some(e) if signed_in => Some(e),
+                _ => google::explain(&body),
+            };
+            let text = match explained {
+                Some(explained) => format!("[{}] {explained}", account.label),
+                None => format!("[{}] {body}", account.label),
             };
             let err = LlmError::Api { status: status.as_u16(), body: text.clone() };
             return Err(match status {
-                // A plan's limit is the user's to manage, not to route around.
-                StatusCode::TOO_MANY_REQUESTS if plan => Next::Stop(err),
+                // A plan's limit is what the next account is for.
                 StatusCode::TOO_MANY_REQUESTS => {
                     account.cool_for(retry_after.unwrap_or(RATE_LIMIT_COOLDOWN));
                     Next::Rotate(err)
                 }
                 StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN | StatusCode::PAYMENT_REQUIRED => {
-                    *account.health.lock().unwrap() = Health::Disabled(if plan { text } else { format!("HTTP {status}") });
+                    *account.health.lock().unwrap() = Health::Disabled(if signed_in { text } else { format!("HTTP {status}") });
                     Next::Rotate(err)
                 }
                 s if s.is_server_error() || s.as_u16() == 529 => {
@@ -326,6 +379,7 @@ impl Provider for Pool {
                 Protocol::OpenAi => openai::parse(resp),
                 Protocol::Anthropic => anthropic::parse(resp),
                 Protocol::Responses => responses::parse(resp),
+                Protocol::Google => google::parse(resp),
             };
             while let Some(ev) = events.next().await {
                 yield ev?;

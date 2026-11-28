@@ -64,7 +64,7 @@ pub enum Bg {
     SignedIn { result: Result<crate::signin::SignedIn, String> },
     /// One account (or, for None, every account) signed out; whether
     /// OpenAI confirmed it.
-    SignedOut { label: Option<String>, result: Result<bool, String> },
+    SignedOut { provider: String, label: Option<String>, result: Result<bool, String> },
 }
 
 /// Something on screen the mouse can click, recorded by the view each frame.
@@ -674,7 +674,7 @@ impl App {
         // These change the store whether or not the dialog is still open.
         let bg = match bg {
             Bg::SignedIn { result } => return self.signed_in(result),
-            Bg::SignedOut { label, result } => return self.signed_out(label, result),
+            Bg::SignedOut { provider, label, result } => return self.signed_out(provider, label, result),
             bg => bg,
         };
         // Results for a dialog that was closed meanwhile are dropped.
@@ -756,17 +756,18 @@ impl App {
         }
     }
 
-    // ── ChatGPT sign-in ─────────────────────────────────────────────────
+    // ── subscription sign-in ────────────────────────────────────────────
 
-    /// Continue with ChatGPT: a new account, or `again` to renew one.
-    fn start_sign_in(&mut self, again: Option<String>) {
+    /// Continue with the provider's account: a new one, or `again` to renew one.
+    fn start_sign_in(&mut self, provider: String, again: Option<String>) {
         self.cancel_sign_in();
-        let previous = again.as_deref().and_then(|l| crate::signin::saved(&self.store, l));
+        let previous = again.as_deref().and_then(|l| crate::signin::saved(&self.store, &provider, l));
         let (store, tx) = (self.store.clone(), self.bg_tx.clone());
         let (paste_tx, mut pasted) = tokio::sync::mpsc::unbounded_channel::<String>();
+        let who = provider.clone();
         let task = tokio::spawn(async move {
             let run = async {
-                let login = sqwrt_providers::chatgpt::Login::start(store.dir(), previous.as_ref()).await?;
+                let login = crate::signin::Pending::start(&who, store.dir(), previous.as_ref()).await?;
                 let _ = tx.send(Bg::SignInUrl { url: login.url().to_owned() });
                 let callback = loop {
                     tokio::select! {
@@ -778,15 +779,15 @@ impl App {
                         },
                     }
                 };
-                let token = login.finish(&client(), callback).await?;
-                crate::signin::save(&store, token).await
+                let secret = login.finish(&client(), callback).await?;
+                crate::signin::save(&store, &who, secret).await
             };
             let result = run.await.map_err(|e: anyhow::Error| format!("{e:#}"));
             let _ = tx.send(Bg::SignedIn { result });
         });
         self.sign_in = Some((task, paste_tx));
         if let Some(d) = self.providers() {
-            d.go(View::SignIn(SignIn::new(again)));
+            d.go(View::SignIn(SignIn::new(&provider, again)));
         }
     }
 
@@ -798,7 +799,6 @@ impl App {
 
     fn signed_in(&mut self, result: Result<crate::signin::SignedIn, String>) {
         self.sign_in = None;
-        let provider = crate::signin::PROVIDER;
         let done = match result {
             Ok(done) => done,
             Err(e) => {
@@ -809,11 +809,12 @@ impl App {
                 return;
             }
         };
+        let provider = done.provider.as_str();
         self.has_providers = true;
         self.resolver.forget(provider);
         self.toast(format!("signed in as {} · {} models", done.label, done.models), Level::Info);
         if done.first {
-            self.notice(crate::signin::FIRST_TIME, Level::Info);
+            self.notice(crate::signin::first_time(provider), Level::Info);
         }
         if self.model.is_none() {
             self.open_models();
@@ -827,47 +828,45 @@ impl App {
             d.go(View::Detail(provider.into()));
             let row = d.rows(provider).iter().position(|r| *r == Row::Key(done.label.clone()));
             d.select(row.unwrap_or(0));
-            if done.first {
-                d.info = Some("You're using your ChatGPT plan. Manage usage at chatgpt.com/settings/usage".into());
-            }
         }
     }
 
     /// Sign out one account, or all of them when `label` is None.
-    fn sign_out(&mut self, label: Option<String>) {
+    fn sign_out(&mut self, provider: String, label: Option<String>) {
         let labels: Vec<String> = match &label {
             Some(l) => vec![l.clone()],
             None => self
                 .store
                 .load_config()
                 .ok()
-                .and_then(|c| c.provider(crate::signin::PROVIDER).map(|p| p.accounts.clone()))
+                .and_then(|c| c.provider(&provider).map(|p| p.accounts.clone()))
                 .unwrap_or_default(),
         };
         let (store, tx) = (self.store.clone(), self.bg_tx.clone());
         if let Some(d) = self.providers() {
             d.busy = Some("signing out".into());
         }
+        let provider_for_task = provider.clone();
         tokio::spawn(async move {
             let mut all = Ok(true);
             for l in &labels {
-                match crate::signin::sign_out(&store, l).await {
+                match crate::signin::sign_out(&store, &provider_for_task, l).await {
                     Ok(confirmed) => all = all.map(|a| a && confirmed),
                     Err(e) => all = Err(format!("{e:#}")),
                 }
             }
-            let _ = tx.send(Bg::SignedOut { label, result: all });
+            let _ = tx.send(Bg::SignedOut { provider, label, result: all });
         });
     }
 
-    fn signed_out(&mut self, label: Option<String>, result: Result<bool, String>) {
-        let provider = crate::signin::PROVIDER;
+    fn signed_out(&mut self, provider: String, label: Option<String>, result: Result<bool, String>) {
+        let provider = provider.as_str();
         self.resolver.forget(provider);
-        let who = label.clone().unwrap_or_else(|| "every ChatGPT account".into());
+        let who = label.clone().unwrap_or_else(|| format!("every {provider} account"));
         match result {
             Ok(true) => self.toast(format!("signed out {who}"), Level::Info),
             Ok(false) => self.toast(
-                format!("signed out {who} here; OpenAI did not confirm, disconnect sqwrt in ChatGPT settings to be sure"),
+                format!("signed out {who} here; the vendor did not confirm, disconnect sqwrt in the account's settings to be sure"),
                 Level::Error,
             ),
             Err(e) => self.toast(e, Level::Error),
@@ -888,11 +887,10 @@ impl App {
     }
 
     /// Enter on a signed-in account: it becomes the one requests use.
-    fn use_account(&mut self, label: String) {
-        let provider = crate::signin::PROVIDER;
-        match crate::providers::account_use(&self.store, provider, &label) {
+    fn use_account(&mut self, provider: String, label: String) {
+        match crate::providers::account_use(&self.store, &provider, &label) {
             Ok(()) => {
-                self.resolver.forget(provider);
+                self.resolver.forget(&provider);
                 self.toast(format!("{provider} now uses {label}"), Level::Info);
                 self.reload_providers();
                 if let Some(d) = self.providers() {
@@ -903,9 +901,9 @@ impl App {
         }
     }
 
-    /// Whether the current model is paid by a ChatGPT plan.
+    /// Whether the current model is paid by a subscription account.
     pub fn on_plan(&self) -> bool {
-        self.model.as_deref().is_some_and(|m| m.split('/').next() == Some(crate::signin::PROVIDER))
+        self.model.as_deref().and_then(|m| m.split('/').next()).is_some_and(crate::signin::signs_in)
     }
 
     // ── terminal input ──────────────────────────────────────────────────
@@ -1542,16 +1540,15 @@ impl App {
             }
             return;
         }
-        let plan = matches!(&d.view, View::Detail(id) if Providers::signs_in(id));
-        if plan {
-            let row = match &d.view {
-                View::Detail(id) => d.rows(id).get(d.selected).cloned(),
-                _ => None,
-            };
+        if let View::Detail(id) = &d.view
+            && Providers::signs_in(id)
+        {
+            let provider = id.clone();
+            let row = d.rows(&provider).get(d.selected).cloned();
             match (key.code, row) {
-                (KeyCode::Enter, Some(Row::Key(label))) => return self.use_account(label),
-                (KeyCode::Char('s'), Some(Row::Key(label))) => return self.start_sign_in(Some(label)),
-                (KeyCode::Char('a'), _) => return self.start_sign_in(None),
+                (KeyCode::Enter, Some(Row::Key(label))) => return self.use_account(provider, label),
+                (KeyCode::Char('s'), Some(Row::Key(label))) => return self.start_sign_in(provider, Some(label)),
+                (KeyCode::Char('a'), _) => return self.start_sign_in(provider, None),
                 _ => {}
             }
         }
@@ -1614,8 +1611,8 @@ impl App {
                 let id = id.clone();
                 match d.rows(&id).get(d.selected).cloned() {
                     Some(Row::Strategy) => self.toggle_strategy(),
-                    Some(Row::AddKey) if Providers::signs_in(&id) => self.start_sign_in(None),
-                    Some(Row::Key(label)) if Providers::signs_in(&id) => self.use_account(label),
+                    Some(Row::AddKey) if Providers::signs_in(&id) => self.start_sign_in(id, None),
+                    Some(Row::Key(label)) if Providers::signs_in(&id) => self.use_account(id, label),
                     Some(Row::AddKey) => d.add_key(id),
                     Some(Row::Refresh) => self.refresh_models(),
                     Some(Row::Remove) => self.remove_selected(),
@@ -1624,8 +1621,8 @@ impl App {
             }
             View::Catalog(q) => {
                 let preset = dialog::catalog(q).get(d.selected).map(|p| **p);
-                if preset.is_some_and(|p| p.sign_in) {
-                    return self.start_sign_in(None);
+                if let Some(p) = preset.filter(|p| p.sign_in) {
+                    return self.start_sign_in(p.id.to_owned(), None);
                 }
                 d.choose(preset);
             }
@@ -1668,9 +1665,9 @@ impl App {
             return;
         }
         d.confirm = None;
-        // Signed-in accounts are signed out at OpenAI too.
+        // Signed-in accounts are signed out at the vendor too.
         if Providers::signs_in(&id) {
-            return self.sign_out(account);
+            return self.sign_out(id, account);
         }
         let result = match &account {
             Some(label) => crate::providers::account_remove(&store, &id, label),
