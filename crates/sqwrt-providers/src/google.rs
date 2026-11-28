@@ -107,6 +107,10 @@ pub struct GoogleToken {
     /// on the first sign-in.
     #[serde(default)]
     pub project: String,
+    /// The plan that pays, as the backend names it ("free plan", "Google AI
+    /// Pro"). Empty until looked up; `unknown` when the backend did not say.
+    #[serde(default)]
+    pub tier: String,
 }
 
 impl std::fmt::Debug for GoogleToken {
@@ -118,6 +122,15 @@ impl std::fmt::Debug for GoogleToken {
 impl GoogleToken {
     pub fn expires_soon(&self) -> bool {
         self.expires_at <= now() + REFRESH_AHEAD
+    }
+
+    /// The subscription that pays, in words worth showing. Accounts signed in
+    /// before the plan was looked up say just that they are on a plan.
+    pub fn plan(&self) -> &str {
+        match self.tier.as_str() {
+            "" | "unknown" => "Google plan",
+            tier => tier,
+        }
     }
 }
 
@@ -268,8 +281,11 @@ impl Login {
             refresh_token,
             expires_at: now() + tokens.expires_in.unwrap_or(3600),
             project: String::new(),
+            tier: String::new(),
         };
-        token.project = project(http, &token).await?;
+        let plan = project(http, &token).await?;
+        token.project = plan.project;
+        token.tier = plan.tier;
         Ok(token)
     }
 }
@@ -390,13 +406,20 @@ async fn get(http: &reqwest::Client, base: &str, access: &str, name: &str) -> Re
     Ok(serde_json::from_str(&text).unwrap_or(Value::Null))
 }
 
+/// What an account's plan gives it: the project it bills against, and the
+/// plan's own name, for the user to see.
+pub struct Plan {
+    pub project: String,
+    pub tier: String,
+}
+
 /// The project an account bills against: the one it already has, or a new
 /// one made by onboarding it.
-pub async fn project(http: &reqwest::Client, t: &GoogleToken) -> Result<String> {
+pub async fn project(http: &reqwest::Client, t: &GoogleToken) -> Result<Plan> {
     project_at(http, BASE, t).await
 }
 
-pub(crate) async fn project_at(http: &reqwest::Client, base: &str, t: &GoogleToken) -> Result<String> {
+pub(crate) async fn project_at(http: &reqwest::Client, base: &str, t: &GoogleToken) -> Result<Plan> {
     // What the Gemini CLI identifies itself with; the backend uses it to pick
     // a tier, and an empty one gets no managed project at all.
     let metadata = json!({
@@ -406,17 +429,19 @@ pub(crate) async fn project_at(http: &reqwest::Client, base: &str, t: &GoogleTok
     });
     let access = t.access_token.as_str();
     let load = call(http, base, access, "v1internal:loadCodeAssist", json!({ "metadata": metadata })).await?;
+    let tier = tier_name(&load);
+    let plan = |project: String| Plan { project, tier: tier.clone() };
     if let Some(p) = project_of(&load) {
-        return Ok(p);
+        return Ok(plan(p));
     }
     // A project this account used before is remembered in its global setting.
     if let Ok(setting) = get(http, base, access, "v1internal:getCodeAssistGlobalUserSetting").await
         && let Some(p) = project_of(&setting)
     {
-        return Ok(p);
+        return Ok(plan(p));
     }
     // The default tier, or the legacy one that expects a user's own project.
-    let tier = load["allowedTiers"]
+    let tier_id = load["allowedTiers"]
         .as_array()
         .and_then(|tiers| tiers.iter().find(|t| t["isDefault"].as_bool() == Some(true)).or_else(|| tiers.first()))
         .and_then(|t| t["id"].as_str())
@@ -424,10 +449,10 @@ pub(crate) async fn project_at(http: &reqwest::Client, base: &str, t: &GoogleTok
         .to_owned();
     // The free tier refuses a project in the request; a paid one needs ours,
     // which is exactly what is missing here, so neither is named.
-    let mut op = call(http, base, access, "v1internal:onboardUser", json!({ "tierId": tier, "metadata": metadata })).await?;
+    let mut op = call(http, base, access, "v1internal:onboardUser", json!({ "tierId": tier_id, "metadata": metadata })).await?;
     for _ in 0..ONBOARD_POLLS {
         if let Some(p) = project_of(&op) {
-            return Ok(p);
+            return Ok(plan(p));
         }
         // Onboarding is done when the operation says so; asking the same
         // operation again is the whole wait.
@@ -437,7 +462,23 @@ pub(crate) async fn project_at(http: &reqwest::Client, base: &str, t: &GoogleTok
         tokio::time::sleep(ONBOARD_INTERVAL).await;
         op = get(http, base, access, name).await?;
     }
-    bail!("Google created no Cloud Code Assist project for this account (tier `{tier}`): loadCodeAssist {load}, onboardUser {op}")
+    bail!("Google created no Cloud Code Assist project for this account (tier `{tier_id}`): loadCodeAssist {load}, onboardUser {op}")
+}
+
+/// The plan an account is on, in words a user recognises. `loadCodeAssist`
+/// names the free one after the product itself, which says nothing, and a
+/// paid one after the subscription.
+fn tier_name(load: &Value) -> String {
+    let current = &load["currentTier"];
+    if current["id"].as_str() == Some("free-tier") {
+        return "free plan".to_owned();
+    }
+    for t in [&load["paidTier"], current] {
+        if let Some(name) = t["name"].as_str().filter(|n| !n.is_empty()) {
+            return name.to_owned();
+        }
+    }
+    "unknown".to_owned()
 }
 
 /// The project id, wherever the answer put it: a bare string, or an object
@@ -831,6 +872,18 @@ mod tests {
         assert_eq!(login.pasted(&format!("?code=c&state={state}")).unwrap().code, "c");
         let denied = login.pasted(&format!("?error=access_denied&state={state}")).unwrap_err();
         assert!(format!("{denied}").contains("declined"));
+    }
+
+    #[test]
+    fn the_plan_is_named_the_way_a_user_knows_it() {
+        let free = json!({ "currentTier": { "id": "free-tier", "name": "Antigravity" } });
+        assert_eq!(tier_name(&free), "free plan");
+        let pro = json!({ "currentTier": { "id": "standard-tier" }, "paidTier": { "id": "g1-pro-tier", "name": "Google AI Pro" } });
+        assert_eq!(tier_name(&pro), "Google AI Pro");
+        // The paid tier wins when both are named; a nameless one says so.
+        let both = json!({ "currentTier": { "id": "standard-tier", "name": "Antigravity" }, "paidTier": { "name": "Google AI Ultra" } });
+        assert_eq!(tier_name(&both), "Google AI Ultra");
+        assert_eq!(tier_name(&json!({})), "unknown");
     }
 
     #[test]

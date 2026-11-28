@@ -135,6 +135,7 @@ fn token(email: &str, access: &str, refresh: &str, expires_at: u64, project: &st
         refresh_token: refresh.into(),
         expires_at,
         project: project.into(),
+        tier: "free plan".into(),
     }
 }
 

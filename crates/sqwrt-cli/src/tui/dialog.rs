@@ -197,7 +197,7 @@ impl Providers {
                     Some(Secret::ApiKey { key }) => mask_key(key),
                     Some(Secret::ChatGpt(t)) if t.plan_enabled() => format!("{} · ChatGPT plan", t.email),
                     Some(Secret::ChatGpt(t)) => format!("{} · plan use not allowed", t.email),
-                    Some(Secret::Google(t)) => format!("{} · Google plan", t.email),
+                    Some(Secret::Google(t)) => format!("{} · {}", t.email, t.plan()),
                     None => "no key".into(),
                 };
                 ((p, a), masked)

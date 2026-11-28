@@ -203,7 +203,7 @@ impl Inner {
     }
 
     async fn renew_google(&self, account: &Account, current: GoogleToken, force: bool) -> Result<String, LlmError> {
-        if !force && !current.expires_soon() && !current.project.is_empty() {
+        if !force && !current.expires_soon() && !current.project.is_empty() && !current.tier.is_empty() {
             return Ok(current.access_token);
         }
         // A live token only needs its project looked up, not a renewal.
@@ -223,11 +223,15 @@ impl Inner {
             current
         };
         // The project is per account and found on the first sign-in; a
-        // missing one means the account was never onboarded.
-        if next.project.is_empty() {
-            next.project = google::project_at(&self.client, &self.base_url, &next)
+        // missing one means the account was never onboarded. The plan's name
+        // comes from the same lookup, and accounts signed in before it was
+        // shown have none yet.
+        if next.project.is_empty() || next.tier.is_empty() {
+            let plan = google::project_at(&self.client, &self.base_url, &next)
                 .await
                 .map_err(|e| LlmError::Transport(format!("finding a project for {}: {e:#}", next.email)))?;
+            next.project = plan.project;
+            next.tier = plan.tier;
         }
         self.save(&account.label, Secret::Google(next.clone()));
         let token = next.access_token.clone();
