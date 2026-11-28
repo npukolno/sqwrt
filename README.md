@@ -11,6 +11,32 @@ That is the idea of sqwrt: explore wide, reinforce what works, prune the rest.
 The same goes for where it gets its intelligence: any endpoint, any number of
 accounts, routed around rate limits.
 
+## Sqwrtik
+
+Sqwrtik is a pixel-art drop drawn with half blocks: every terminal cell holds
+two pixels. He greets you in the header next to the SQWRT wordmark, blinks,
+glances around while the model thinks and sways while a tool runs. He and the
+wordmark share one soft amber gradient that flows across the header on
+truecolor terminals, and fall back to your terminal's yellow elsewhere.
+
+## Usage
+
+`sqwrt` opens the TUI. Add a provider with `/providers` (URL + key), pick a
+model, and you are in. Dialogs are popups; everything can be clicked, rows
+follow the mouse and the wheel scrolls.
+
+| key                  | does                         |
+|----------------------|------------------------------|
+| enter                | send                         |
+| shift+enter · ctrl+j | newline                      |
+| esc · ctrl+c         | interrupt the agent          |
+| ctrl+p · `/model`    | pick model (keeps history)   |
+| `/providers`         | add providers, manage keys, strategy, models |
+| ctrl+o · click       | expand tool output           |
+| y · a · n            | approve / always / deny a tool |
+
+`sqwrt "prompt"` runs once with plain output, for scripts and pipes.
+
 ## Providers
 
 No per-vendor code and no config files to hand-edit. Give sqwrt a URL and a key;
@@ -72,9 +98,9 @@ to the same bus as their parent.
 - [ ] subscription logins (OAuth) as account type
 - [ ] cross-provider fallback chains (`combo`: model A → model B → …)
 - [ ] wire protocols: OpenAI Responses, Gemini
-- [ ] `/connect` flow inside the TUI
+- [x] `/providers` dialog inside the TUI (add, keys, strategy, refresh, remove)
 - [ ] built-in tools: `edit` (str_replace), `write`, `grep`, `glob`
-- [ ] TUI (ratatui)
+- [x] TUI (ratatui): streaming, tool cards, approvals, model picker
 - [ ] session persistence (SQLite), resume
 - [ ] context compaction
 - [ ] substrate: Landlock + seccomp sandbox for `bash`

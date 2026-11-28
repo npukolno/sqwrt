@@ -1,42 +1,25 @@
-//! Plain line-mode frontend: a stand-in until the TUI exists, and the
-//! headless mode afterwards.
+//! Plain line-mode frontend: used for one-shot prompts and when stdout is
+//! not a terminal.
 
 use std::io::Write;
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
-use sqwrt_core::{Agent, Policy, SessionHandle};
+use sqwrt_core::SessionHandle;
 use sqwrt_protocol::{ApprovalDecision, Event, EventKind, Op};
-use sqwrt_providers::{Pool, Store};
-use sqwrt_tools::{ToolContext, ToolRegistry};
+use sqwrt_providers::Store;
 use tokio::io::{AsyncBufReadExt, BufReader, Lines, Stdin};
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
-const MAX_TOKENS: u32 = 8192;
+use crate::agent::{self, StoreResolver};
 
 pub async fn run(store: &Store, model: Option<String>, prompt: Option<String>) -> Result<()> {
     let config = store.load_config()?;
     let model_ref = model
         .or_else(|| config.default_model.clone())
         .context("no model selected — pass `-m provider/model` or set one with `sqwrt use`")?;
-    let (provider, model) = config.resolve(&model_ref)?;
-    let pool = Pool::new(reqwest::Client::new(), provider, &store.load_credentials()?)?;
-
-    let cwd = std::env::current_dir()?;
-    let agent = Agent {
-        provider: Arc::new(pool),
-        model: model.to_owned(),
-        tools: ToolRegistry::builtins(),
-        policy: Policy::default(),
-        system: Some(format!(
-            "You are sqwrt, a coding agent working in {} on {}. Use the tools to inspect and change \
-             the project. Be concise.",
-            cwd.display(),
-            std::env::consts::OS
-        )),
-        ctx: ToolContext { cwd },
-        max_tokens: MAX_TOKENS,
-    };
+    let resolver = Arc::new(StoreResolver::new(store.clone()));
+    let agent = agent::build(resolver, &model_ref, std::env::current_dir()?)?;
     let (tx, mut events) = unbounded_channel();
     let session = agent.spawn(tx, None);
     let mut stdin = BufReader::new(tokio::io::stdin()).lines();
@@ -109,12 +92,13 @@ async fn drive(
                 eprintln!("\n[aborted: {reason}]");
                 return Ok(());
             }
-            EventKind::SessionStarted { .. } => {}
+            EventKind::Error { message } => eprintln!("\n[error: {message}]"),
+            EventKind::SessionStarted { .. } | EventKind::ModelChanged { .. } => {}
         }
     }
 }
 
-fn brief(input: &serde_json::Value) -> String {
+pub(crate) fn brief(input: &serde_json::Value) -> String {
     let s = match input.get("command").or_else(|| input.get("path")).and_then(|v| v.as_str()) {
         Some(s) => s.to_owned(),
         None => input.to_string(),

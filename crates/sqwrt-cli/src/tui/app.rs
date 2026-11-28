@@ -1,0 +1,1093 @@
+//! TUI state and everything that changes it. Rendering lives in `view`.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use crossterm::event::{
+    Event as TermEvent, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+};
+use ratatui::layout::{Position, Rect};
+use ratatui::text::Line;
+use serde_json::Value;
+use sqwrt_core::SessionHandle;
+use sqwrt_protocol::{ApprovalDecision, Event, EventKind, Op};
+use sqwrt_providers::{Discovered, ModelInfo, Store};
+use tokio::sync::mpsc::UnboundedSender;
+
+use super::dialog::{self, Picker, Providers, Row, View};
+use super::input::Input;
+use super::mascot::Mood;
+use crate::agent::{self, StoreResolver};
+use crate::providers::{
+    client, fetch_models, id_from_url, remove_provider, save_account, save_new_provider, set_strategy,
+};
+
+/// The approval panel's buttons, left to right.
+pub const APPROVAL_CHOICES: [ApprovalDecision; 3] =
+    [ApprovalDecision::Approve, ApprovalDecision::ApproveForSession, ApprovalDecision::Deny];
+
+pub const COMMANDS: [(&str, &str); 6] = [
+    ("/model", "switch model"),
+    ("/providers", "add and manage providers"),
+    ("/clear", "start a fresh session"),
+    ("/expand", "show full tool output (ctrl+o)"),
+    ("/help", "keys and commands"),
+    ("/quit", "exit"),
+];
+
+const TOAST_TTL: Duration = Duration::from_secs(4);
+/// How long Sqwrtik stays happy or sad after a turn ends.
+const MOOD_TTL: Duration = Duration::from_millis(2500);
+
+/// Results of background work started by the UI.
+pub enum Bg {
+    Probed { result: Result<Discovered, String>, key: String, name: String },
+    KeyChecked { provider: String, label: String, key: String, result: Result<(), String> },
+    Refreshed { provider: String, result: Result<Vec<ModelInfo>, String> },
+}
+
+/// Something on screen the mouse can click, recorded by the view each frame.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Hit {
+    /// A row of the open popup's list.
+    Row(usize),
+    /// A field of the open popup's form.
+    Field(usize),
+    Submit,
+    Back,
+    Close,
+    /// A row of the command suggestions.
+    Command(usize),
+    Approve(ApprovalDecision),
+    /// A tool card in the transcript, by entry index.
+    Tool(usize),
+    /// The model name in the status line.
+    Model,
+}
+
+pub struct Entry {
+    pub kind: EntryKind,
+    /// Bumped on every change; the view caches wrapped lines per revision.
+    pub rev: u64,
+}
+
+pub enum EntryKind {
+    Welcome,
+    User(String),
+    Assistant(String),
+    Tool { call_id: String, tool: String, input: Value, state: ToolState, output: String, open: bool },
+    Notice { text: String, level: Level },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ToolState {
+    AwaitingApproval,
+    Running,
+    Done { ok: bool },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Level {
+    Info,
+    Error,
+}
+
+pub struct Toast {
+    pub text: String,
+    pub level: Level,
+    pub at: Instant,
+}
+
+pub enum Overlay {
+    Models(Picker),
+    Providers(Providers),
+    /// Keys and commands; the selected command row.
+    Help(usize),
+}
+
+
+#[derive(Default)]
+pub struct Cached {
+    pub rev: u64,
+    pub width: usize,
+    pub expand: bool,
+    pub lines: Vec<Line<'static>>,
+}
+
+pub struct App {
+    pub store: Store,
+    resolver: Arc<StoreResolver>,
+    pub cwd: PathBuf,
+    pub model: Option<String>,
+    session: Option<SessionHandle>,
+    events_tx: UnboundedSender<Event>,
+    bg_tx: UnboundedSender<Bg>,
+
+    pub entries: Vec<Entry>,
+    pub cache: Vec<Cached>,
+    pub input: Input,
+    pub overlay: Option<Overlay>,
+    pub toast: Option<Toast>,
+
+    pub turns_pending: usize,
+    pub turn_started: Option<Instant>,
+    /// Happy or sad for a moment after a turn ends.
+    mood_flash: Option<(Mood, Instant)>,
+
+    /// Visual lines scrolled up from the bottom; 0 follows new output.
+    pub scroll: usize,
+    pub expand_tools: bool,
+    pub tick: usize,
+    pub quit: bool,
+
+    pub has_providers: bool,
+    /// The highlighted button of the approval panel.
+    pub approval_choice: usize,
+    /// The highlighted row of the command suggestions.
+    pub command_choice: usize,
+    /// Clickable areas of the last frame, topmost last.
+    pub hits: Vec<(Rect, Hit)>,
+    /// Where the open popup was drawn.
+    pub popup: Option<Rect>,
+}
+
+impl App {
+    pub fn new(
+        store: Store,
+        model: Option<String>,
+        events_tx: UnboundedSender<Event>,
+        bg_tx: UnboundedSender<Bg>,
+    ) -> anyhow::Result<Self> {
+        let resolver = Arc::new(StoreResolver::new(store.clone()));
+        let mut app = Self {
+            store,
+            resolver,
+            cwd: std::env::current_dir()?,
+            model: None,
+            session: None,
+            events_tx,
+            bg_tx,
+            entries: vec![Entry { kind: EntryKind::Welcome, rev: 0 }],
+            cache: Vec::new(),
+            input: Input::default(),
+            overlay: None,
+            toast: None,
+            turns_pending: 0,
+            turn_started: None,
+            mood_flash: None,
+            scroll: 0,
+            expand_tools: false,
+            tick: 0,
+            quit: false,
+            has_providers: false,
+            approval_choice: 0,
+            command_choice: 0,
+            hits: Vec::new(),
+            popup: None,
+        };
+
+        let config = app.store.load_config()?;
+        app.has_providers = !config.providers.is_empty();
+        if app.has_providers {
+            match model.or(config.default_model) {
+                Some(m) => {
+                    app.start_session(&m);
+                }
+                None => app.open_models(),
+            }
+        }
+        Ok(app)
+    }
+
+    pub fn busy(&self) -> bool {
+        self.turns_pending > 0
+    }
+
+    pub fn awaiting_approval(&self) -> Option<usize> {
+        self.entries.iter().position(|e| {
+            matches!(e.kind, EntryKind::Tool { state: ToolState::AwaitingApproval, .. })
+        })
+    }
+
+    pub fn running_tool(&self) -> Option<&str> {
+        self.entries.iter().rev().find_map(|e| match &e.kind {
+            EntryKind::Tool { tool, state: ToolState::Running, .. } => Some(tool.as_str()),
+            _ => None,
+        })
+    }
+
+    pub fn approval(&self) -> Option<(&str, &Value)> {
+        self.awaiting_approval().and_then(|i| match &self.entries[i].kind {
+            EntryKind::Tool { tool, input, .. } => Some((tool.as_str(), input)),
+            _ => None,
+        })
+    }
+
+    pub fn mood(&self) -> Mood {
+        if self.awaiting_approval().is_some() {
+            Mood::Asking
+        } else if self.running_tool().is_some() {
+            Mood::Working
+        } else if self.busy() {
+            Mood::Thinking
+        } else {
+            match self.mood_flash {
+                Some((mood, at)) if at.elapsed() < MOOD_TTL => mood,
+                _ => Mood::Idle,
+            }
+        }
+    }
+
+    fn flash(&mut self, mood: Mood) {
+        self.mood_flash = Some((mood, Instant::now()));
+    }
+
+    pub fn toast(&mut self, text: impl Into<String>, level: Level) {
+        self.toast = Some(Toast { text: text.into(), level, at: Instant::now() });
+    }
+
+    /// Sqwrtik is always alive, so every tick redraws; ratatui only sends the cells that changed.
+    pub fn on_tick(&mut self) -> bool {
+        self.tick = self.tick.wrapping_add(1);
+        if self.toast.as_ref().is_some_and(|t| t.at.elapsed() > TOAST_TTL) {
+            self.toast = None;
+        }
+        true
+    }
+
+    fn push(&mut self, kind: EntryKind) {
+        self.entries.push(Entry { kind, rev: 0 });
+    }
+
+    fn notice(&mut self, text: impl Into<String>, level: Level) {
+        self.push(EntryKind::Notice { text: text.into(), level });
+    }
+
+    /// A notice that is not repeated when it is already the last thing shown.
+    fn nudge(&mut self, text: &str) {
+        let repeated = matches!(self.entries.last(), Some(Entry { kind: EntryKind::Notice { text: t, .. }, .. }) if t == text);
+        if !repeated {
+            self.notice(text, Level::Info);
+        }
+        self.scroll = 0;
+    }
+
+    fn tool_entry(&mut self, call_id: &str) -> Option<&mut Entry> {
+        self.entries
+            .iter_mut()
+            .rev()
+            .find(|e| matches!(&e.kind, EntryKind::Tool { call_id: id, .. } if id == call_id))
+    }
+
+    // ── sessions ────────────────────────────────────────────────────────
+
+    fn start_session(&mut self, model_ref: &str) -> bool {
+        match agent::build(self.resolver.clone(), model_ref, self.cwd.clone()) {
+            Ok(agent) => {
+                self.session = Some(agent.spawn(self.events_tx.clone(), None));
+                self.model = Some(model_ref.to_owned());
+                true
+            }
+            Err(e) => {
+                self.notice(format!("{e:#}"), Level::Error);
+                false
+            }
+        }
+    }
+
+    fn new_session(&mut self) {
+        self.session = None; // dropping the handle ends the old session
+        self.entries.truncate(1);
+        self.cache.clear();
+        self.turns_pending = 0;
+        self.turn_started = None;
+        self.scroll = 0;
+        if let Some(model) = self.model.clone() {
+            self.start_session(&model);
+        }
+    }
+
+    fn send(&mut self, op: Op) {
+        if let Some(s) = &self.session {
+            let _ = s.ops.send(op);
+        }
+    }
+
+    fn select_model(&mut self, model_ref: String) {
+        if let Err(e) = self.save_default(&model_ref) {
+            self.toast(format!("could not save default model: {e:#}"), Level::Error);
+        }
+        if self.session.is_some() {
+            self.send(Op::SetModel { model: model_ref });
+        } else if self.start_session(&model_ref) {
+            self.toast(format!("model → {model_ref}"), Level::Info);
+        }
+    }
+
+    fn save_default(&self, model_ref: &str) -> anyhow::Result<()> {
+        let mut config = self.store.load_config()?;
+        config.default_model = Some(model_ref.to_owned());
+        self.store.save_config(&config)
+    }
+
+    // ── core events ─────────────────────────────────────────────────────
+
+    pub fn on_event(&mut self, ev: Event) {
+        if self.session.as_ref().map(|s| s.id) != Some(ev.session) {
+            return; // a session we already dropped
+        }
+        match ev.kind {
+            EventKind::SessionStarted { .. } => {}
+            EventKind::TextDelta { text } => match self.entries.last_mut() {
+                Some(Entry { kind: EntryKind::Assistant(buf), rev }) => {
+                    buf.push_str(&text);
+                    *rev += 1;
+                }
+                _ => self.push(EntryKind::Assistant(text)),
+            },
+            EventKind::ApprovalRequest { call_id, tool, input } => {
+                self.approval_choice = 0;
+                self.push(EntryKind::Tool {
+                    call_id,
+                    tool,
+                    input,
+                    state: ToolState::AwaitingApproval,
+                    output: String::new(),
+                    open: false,
+                })
+            }
+            EventKind::ToolCallBegin { call_id, tool, input } => match self.tool_entry(&call_id) {
+                Some(Entry { kind: EntryKind::Tool { state, .. }, rev }) => {
+                    *state = ToolState::Running;
+                    *rev += 1;
+                }
+                _ => self.push(EntryKind::Tool {
+                    call_id,
+                    tool,
+                    input,
+                    state: ToolState::Running,
+                    output: String::new(),
+                    open: false,
+                }),
+            },
+            EventKind::ToolCallEnd { call_id, output: out, is_error } => match self.tool_entry(&call_id) {
+                Some(Entry { kind: EntryKind::Tool { state, output, .. }, rev }) => {
+                    *state = ToolState::Done { ok: !is_error };
+                    *output = out;
+                    *rev += 1;
+                }
+                _ => self.push(EntryKind::Tool {
+                    call_id,
+                    tool: "tool".into(),
+                    input: Value::Null,
+                    state: ToolState::Done { ok: !is_error },
+                    output: out,
+                    open: false,
+                }),
+            },
+            EventKind::TurnComplete => {
+                self.turn_finished();
+                self.flash(Mood::Happy);
+            }
+            EventKind::TurnAborted { reason } => {
+                self.turn_finished();
+                let level = if reason == "interrupted" { Level::Info } else { Level::Error };
+                if level == Level::Error {
+                    self.flash(Mood::Sad);
+                }
+                self.notice(reason, level);
+            }
+            EventKind::ModelChanged { model } => {
+                self.toast(format!("model → {model}"), Level::Info);
+                self.model = Some(model);
+            }
+            EventKind::Error { message } => {
+                self.flash(Mood::Sad);
+                self.notice(message, Level::Error);
+            }
+        }
+    }
+
+    fn turn_finished(&mut self) {
+        self.turns_pending = self.turns_pending.saturating_sub(1);
+        self.turn_started = (self.turns_pending > 0).then(Instant::now);
+    }
+
+    pub fn on_bg(&mut self, bg: Bg) {
+        // Results for a dialog that was closed meanwhile are dropped.
+        let Some(Overlay::Providers(d)) = &mut self.overlay else { return };
+        d.busy = None;
+        match bg {
+            Bg::Probed { result, key, name } => {
+                let found = match result {
+                    Ok(found) => found,
+                    Err(e) => return d.error = Some(e),
+                };
+                let id = if name.is_empty() { id_from_url(&found.base_url) } else { name };
+                let (protocol, count) = (found.protocol, found.models.len());
+                if let Err(e) = save_new_provider(&self.store, &id, found, key) {
+                    return d.error = Some(format!("{e:#}"));
+                }
+                self.has_providers = true;
+                self.resolver.forget(&id);
+                self.toast(format!("connected {id} · {protocol} · {count} models"), Level::Info);
+                if self.model.is_none() {
+                    self.open_models();
+                    if let Some(Overlay::Models(p)) = &mut self.overlay {
+                        p.query = format!("{id}/");
+                    }
+                } else {
+                    self.reload_providers();
+                    if let Some(Overlay::Providers(d)) = &mut self.overlay {
+                        d.go(View::Detail(id));
+                    }
+                }
+            }
+            Bg::KeyChecked { provider, label, key, result } => {
+                if let Err(e) = result {
+                    return d.error = Some(e);
+                }
+                match save_account(&self.store, &provider, &label, key) {
+                    Ok(n) => {
+                        self.resolver.forget(&provider);
+                        self.toast(format!("key `{label}` added · {provider} pool has {n}"), Level::Info);
+                        self.reload_providers();
+                        if let Some(Overlay::Providers(d)) = &mut self.overlay {
+                            d.go(View::Detail(provider.clone()));
+                            let row = d.rows(&provider).iter().position(|r| *r == Row::Key(label.clone()));
+                            d.select(row.unwrap_or(0));
+                        }
+                    }
+                    Err(e) => d.error = Some(format!("{e:#}")),
+                }
+            }
+            Bg::Refreshed { provider, result } => {
+                let models = match result {
+                    Ok(m) => m,
+                    Err(e) => return d.error = Some(e),
+                };
+                let count = models.len();
+                let saved = self.store.load_config().and_then(|mut config| {
+                    if let Some(p) = config.provider_mut(&provider) {
+                        p.models = models;
+                    }
+                    self.store.save_config(&config)
+                });
+                match saved {
+                    Ok(()) => {
+                        self.resolver.forget(&provider);
+                        self.toast(format!("{provider}: {count} models"), Level::Info);
+                        self.reload_providers();
+                    }
+                    Err(e) => d.error = Some(format!("{e:#}")),
+                }
+            }
+        }
+    }
+
+    // ── terminal input ──────────────────────────────────────────────────
+
+    pub fn on_terminal(&mut self, ev: TermEvent) {
+        match ev {
+            TermEvent::Key(key) if key.kind != KeyEventKind::Release => self.on_key(key),
+            TermEvent::Paste(text) => match &mut self.overlay {
+                Some(Overlay::Providers(Providers { view: View::AddProvider(f) | View::AddKey(_, f), .. })) => {
+                    f.paste(&text)
+                }
+                Some(Overlay::Providers(_)) => {}
+                Some(Overlay::Models(p)) => {
+                    p.query.push_str(text.trim());
+                    p.selected = 0;
+                }
+                _ => self.input.insert_str(&text),
+            },
+            TermEvent::Mouse(m) => self.on_mouse(m),
+            _ => {}
+        }
+    }
+
+    fn on_key(&mut self, key: KeyEvent) {
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+
+        if ctrl && key.code == KeyCode::Char('c') {
+            if self.overlay.is_some() {
+                self.overlay = None;
+            } else if self.busy() {
+                self.send(Op::Interrupt);
+            } else if !self.input.is_empty() {
+                self.input.clear();
+            } else {
+                self.quit = true;
+            }
+            return;
+        }
+
+        if self.overlay.is_some() {
+            self.on_overlay_key(key);
+            return;
+        }
+
+        if self.awaiting_approval().is_some() {
+            let n = APPROVAL_CHOICES.len();
+            let decision = match key.code {
+                KeyCode::Left | KeyCode::BackTab => return self.approval_choice = (self.approval_choice + n - 1) % n,
+                KeyCode::Right | KeyCode::Tab => return self.approval_choice = (self.approval_choice + 1) % n,
+                KeyCode::Enter => APPROVAL_CHOICES[self.approval_choice.min(n - 1)],
+                KeyCode::Char('y') => ApprovalDecision::Approve,
+                KeyCode::Char('a') => ApprovalDecision::ApproveForSession,
+                KeyCode::Char('n') | KeyCode::Esc => ApprovalDecision::Deny,
+                _ => return,
+            };
+            return self.decide(decision);
+        }
+
+        let shift_or_alt = key.modifiers.intersects(KeyModifiers::SHIFT | KeyModifiers::ALT);
+        // While typing a command, the arrows walk the suggestions and enter runs one.
+        let suggestions = self.suggestions().len();
+        if suggestions > 0 && !shift_or_alt {
+            let choice = self.command_choice.min(suggestions - 1);
+            match key.code {
+                KeyCode::Up => return self.command_choice = (choice + suggestions - 1) % suggestions,
+                KeyCode::Down => return self.command_choice = (choice + 1) % suggestions,
+                KeyCode::Enter => return self.run_suggestion(choice),
+                _ => {}
+            }
+        }
+        match key.code {
+            KeyCode::Esc if self.busy() => self.send(Op::Interrupt),
+            KeyCode::Enter if shift_or_alt => self.input.newline(),
+            KeyCode::Char('j') if ctrl => self.input.newline(),
+            KeyCode::Enter => self.submit(),
+            KeyCode::Tab => {
+                if let Some((cmd, _)) = self.suggestions().get(self.command_choice).copied() {
+                    self.input.set(format!("{cmd} "));
+                }
+            }
+            KeyCode::Char('p') if ctrl => self.open_models(),
+            KeyCode::Char('o') if ctrl => self.expand_tools = !self.expand_tools,
+            KeyCode::Char('d') if ctrl && self.input.is_empty() => self.quit = true,
+            KeyCode::PageUp => self.scroll += 10,
+            KeyCode::PageDown => self.scroll = self.scroll.saturating_sub(10),
+            _ => {
+                if self.input.handle(key) {
+                    self.command_choice = 0;
+                }
+            }
+        }
+    }
+
+    fn run_suggestion(&mut self, i: usize) {
+        if let Some((cmd, _)) = self.suggestions().get(i).copied() {
+            self.input.submit();
+            self.command(cmd);
+        }
+    }
+
+    fn decide(&mut self, decision: ApprovalDecision) {
+        let Some(i) = self.awaiting_approval() else { return };
+        let entry = &mut self.entries[i];
+        if let EntryKind::Tool { call_id, state, .. } = &mut entry.kind {
+            *state = match decision {
+                ApprovalDecision::Deny => ToolState::Done { ok: false },
+                _ => ToolState::Running,
+            };
+            entry.rev += 1;
+            let call_id = call_id.clone();
+            self.send(Op::Approval { call_id, decision });
+        }
+    }
+
+    /// Commands matching what is typed, while typing the command word.
+    pub fn suggestions(&self) -> Vec<(&'static str, &'static str)> {
+        let text = self.input.text();
+        if !text.starts_with('/') || text.contains(char::is_whitespace) || self.overlay.is_some() {
+            return Vec::new();
+        }
+        COMMANDS.iter().copied().filter(|(c, _)| c.starts_with(text)).collect()
+    }
+
+    fn submit(&mut self) {
+        let text = self.input.text().trim().to_owned();
+        if text.is_empty() {
+            return;
+        }
+        if text.starts_with('/') {
+            self.input.submit();
+            self.command(&text);
+            return;
+        }
+        if self.session.is_none() {
+            // Keep what was typed; it can be sent once a model is there.
+            if self.has_providers {
+                self.nudge("pick a model first — /model");
+                self.open_models();
+            } else {
+                self.nudge("add a provider first — /providers");
+            }
+            return;
+        }
+        let text = self.input.submit();
+        self.push(EntryKind::User(text.clone()));
+        self.send(Op::UserInput { text });
+        self.turns_pending += 1;
+        self.turn_started.get_or_insert_with(Instant::now);
+        self.scroll = 0;
+    }
+
+    fn command(&mut self, line: &str) {
+        let (cmd, arg) = line.split_once(' ').map_or((line, ""), |(c, a)| (c, a.trim()));
+        // Accept unique prefixes: `/mo` → `/model`.
+        let matches: Vec<_> = COMMANDS.iter().filter(|(c, _)| c.starts_with(cmd)).collect();
+        let cmd = match matches.as_slice() {
+            [(c, _)] => *c,
+            _ if COMMANDS.iter().any(|(c, _)| *c == cmd) => cmd,
+            _ => {
+                self.toast(format!("unknown command {cmd} — /help"), Level::Error);
+                return;
+            }
+        };
+        match cmd {
+            "/model" if !arg.is_empty() => self.select_model(arg.to_owned()),
+            "/model" => self.open_models(),
+            "/providers" => self.open_providers(),
+            "/clear" => self.new_session(),
+            "/expand" => self.expand_tools = !self.expand_tools,
+            "/help" => self.overlay = Some(Overlay::Help(0)),
+            "/quit" => self.quit = true,
+            _ => {}
+        }
+    }
+
+    // ── models ──────────────────────────────────────────────────────────
+
+    fn open_models(&mut self) {
+        let config = match self.store.load_config() {
+            Ok(c) => c,
+            Err(e) => return self.toast(format!("{e:#}"), Level::Error),
+        };
+        let items: Vec<_> = config
+            .providers
+            .iter()
+            .flat_map(|p| p.models.iter().map(move |m| (format!("{}/{}", p.id, m.id), m.name.clone())))
+            .collect();
+        if items.is_empty() {
+            let text = if config.providers.is_empty() { "add a provider first — /providers" } else { "no models yet — refresh them in /providers" };
+            return self.toast(text, Level::Error);
+        }
+        let selected = self.model.as_ref().and_then(|m| items.iter().position(|(id, _)| id == m)).unwrap_or(0);
+        self.overlay = Some(Overlay::Models(Picker { query: String::new(), items, selected }));
+    }
+
+    fn pick_model(&mut self) {
+        let Some(Overlay::Models(p)) = &self.overlay else { return };
+        let choice = p.filtered().get(p.selected).map(|(id, _)| id.clone());
+        if let Some(model) = choice {
+            self.overlay = None;
+            self.select_model(model);
+        }
+    }
+
+    fn on_models_key(&mut self, key: KeyEvent) {
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let Some(Overlay::Models(p)) = &mut self.overlay else { return };
+        let count = p.filtered().len();
+        match key.code {
+            KeyCode::Esc => self.overlay = None,
+            KeyCode::Enter => self.pick_model(),
+            KeyCode::Up => p.selected = p.selected.saturating_sub(1),
+            KeyCode::Char('p') if ctrl => p.selected = p.selected.saturating_sub(1),
+            KeyCode::Down => p.selected += 1,
+            KeyCode::Char('n') if ctrl => p.selected += 1,
+            KeyCode::PageUp => p.selected = p.selected.saturating_sub(10),
+            KeyCode::PageDown => p.selected += 10,
+            KeyCode::Char('u') if ctrl => {
+                p.query.clear();
+                p.selected = 0;
+            }
+            KeyCode::Backspace => {
+                p.query.pop();
+                p.selected = 0;
+            }
+            KeyCode::Char(c) if !ctrl => {
+                p.query.push(c);
+                p.selected = 0;
+            }
+            _ => {}
+        }
+        if let Some(Overlay::Models(p)) = &mut self.overlay {
+            let count = if matches!(key.code, KeyCode::Backspace | KeyCode::Char(_)) { p.filtered().len() } else { count };
+            p.selected = p.selected.min(count.saturating_sub(1));
+        }
+    }
+
+    // ── providers ───────────────────────────────────────────────────────
+
+    fn open_providers(&mut self) {
+        match Providers::open(&self.store) {
+            Ok(mut d) => {
+                if d.list.is_empty() {
+                    d.add_provider();
+                }
+                self.overlay = Some(Overlay::Providers(d));
+            }
+            Err(e) => self.toast(format!("{e:#}"), Level::Error),
+        }
+    }
+
+    fn providers(&mut self) -> Option<&mut Providers> {
+        match &mut self.overlay {
+            Some(Overlay::Providers(d)) => Some(d),
+            _ => None,
+        }
+    }
+
+    fn reload_providers(&mut self) {
+        let store = self.store.clone();
+        if let Some(d) = self.providers()
+            && let Err(e) = d.reload(&store)
+        {
+            d.error = Some(format!("{e:#}"));
+        }
+    }
+
+    fn on_providers_key(&mut self, key: KeyEvent) {
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let Some(d) = self.providers() else { return };
+        if key.code == KeyCode::Esc {
+            if !d.back() {
+                self.overlay = None;
+            }
+            return;
+        }
+        if d.busy.is_some() {
+            return;
+        }
+        if let View::AddProvider(form) | View::AddKey(_, form) = &mut d.view {
+            if key.code == KeyCode::Enter {
+                self.submit_form();
+            } else {
+                form.handle(key);
+            }
+            return;
+        }
+        let detail = matches!(d.view, View::Detail(_));
+        match key.code {
+            KeyCode::Up => d.select(d.selected.saturating_sub(1)),
+            KeyCode::Char('p') if ctrl => d.select(d.selected.saturating_sub(1)),
+            KeyCode::Down => d.select(d.selected + 1),
+            KeyCode::Char('n') if ctrl => d.select(d.selected + 1),
+            KeyCode::Enter => self.activate_row(),
+            KeyCode::Left | KeyCode::Right if detail && d.selected == 0 => self.toggle_strategy(),
+            KeyCode::Char('a') if detail => {
+                if let View::Detail(id) = &d.view {
+                    let id = id.clone();
+                    d.add_key(id);
+                }
+            }
+            KeyCode::Char('a') => d.add_provider(),
+            KeyCode::Char('r') if detail => self.refresh_models(),
+            KeyCode::Char('d') | KeyCode::Delete => self.remove_selected(),
+            _ => {}
+        }
+    }
+
+    /// Enter (or a click) on the selected row.
+    fn activate_row(&mut self) {
+        let Some(d) = self.providers() else { return };
+        match &d.view {
+            View::List => match d.list.get(d.selected) {
+                Some(p) => {
+                    let id = p.id.clone();
+                    d.go(View::Detail(id));
+                }
+                None => d.add_provider(),
+            },
+            View::Detail(id) => {
+                let id = id.clone();
+                match d.rows(&id).get(d.selected) {
+                    Some(Row::Strategy) => self.toggle_strategy(),
+                    Some(Row::AddKey) => d.add_key(id),
+                    Some(Row::Refresh) => self.refresh_models(),
+                    Some(Row::Remove) => self.remove_selected(),
+                    Some(Row::Key(_)) | None => {}
+                }
+            }
+            View::AddProvider(_) | View::AddKey(..) => self.submit_form(),
+        }
+    }
+
+    fn toggle_strategy(&mut self) {
+        let store = self.store.clone();
+        let Some(d) = self.providers() else { return };
+        let View::Detail(id) = &d.view else { return };
+        let Some(p) = d.provider(id) else { return };
+        let (id, next) = (p.id.clone(), dialog::other_strategy(p.strategy));
+        match set_strategy(&store, &id, next) {
+            Ok(()) => {
+                self.resolver.forget(&id);
+                self.reload_providers();
+            }
+            Err(e) => d.error = Some(format!("{e:#}")),
+        }
+    }
+
+    /// `d` on a provider or a key, and the remove button: asks once, then removes.
+    fn remove_selected(&mut self) {
+        let store = self.store.clone();
+        let Some(d) = self.providers() else { return };
+        let target = match &d.view {
+            View::List => d.list.get(d.selected).map(|p| (p.id.clone(), None)),
+            View::Detail(id) => match d.rows(id).get(d.selected) {
+                Some(Row::Key(label)) => Some((id.clone(), Some(label.clone()))),
+                Some(Row::Remove) => Some((id.clone(), None)),
+                _ => None,
+            },
+            _ => None,
+        };
+        let Some((id, account)) = target else { return };
+        if d.confirm != Some(d.selected) {
+            d.confirm = Some(d.selected);
+            return;
+        }
+        d.confirm = None;
+        let result = match &account {
+            Some(label) => crate::providers::account_remove(&store, &id, label),
+            None => remove_provider(&store, &id),
+        };
+        if let Err(e) = result {
+            d.error = Some(format!("{e:#}"));
+            return;
+        }
+        if account.is_none() && matches!(d.view, View::Detail(_)) {
+            d.back();
+        }
+        self.resolver.forget(&id);
+        self.reload_providers();
+        match account {
+            Some(label) => self.toast(format!("removed key `{label}` from {id}"), Level::Info),
+            None => {
+                self.toast(format!("removed {id}"), Level::Info);
+                self.has_providers = self.providers().is_some_and(|d| !d.list.is_empty());
+                if self.model.as_deref().is_some_and(|m| m.split('/').next() == Some(id.as_str())) {
+                    self.session = None;
+                    self.model = None;
+                }
+            }
+        }
+    }
+
+    fn refresh_models(&mut self) {
+        let creds = match self.store.load_credentials() {
+            Ok(c) => c,
+            Err(e) => return self.toast(format!("{e:#}"), Level::Error),
+        };
+        let tx = self.bg_tx.clone();
+        let Some(d) = self.providers() else { return };
+        let View::Detail(id) = &d.view else { return };
+        let Some(p) = d.provider(id).cloned() else { return };
+        d.busy = Some("fetching models".into());
+        d.error = None;
+        tokio::spawn(async move {
+            let result = fetch_models(&p, &creds).await.map_err(|e| format!("{e:#}"));
+            let _ = tx.send(Bg::Refreshed { provider: p.id, result });
+        });
+    }
+
+    fn submit_form(&mut self) {
+        let tx = self.bg_tx.clone();
+        let Some(d) = self.providers() else { return };
+        match &mut d.view {
+            View::AddProvider(form) => {
+                let (url, key, name) = (form.value(0), form.value(1), form.value(2));
+                if url.is_empty() {
+                    form.focus = 0;
+                    d.error = Some("endpoint URL is required".into());
+                    return;
+                }
+                d.busy = Some("probing the endpoint, fetching models".into());
+                d.error = None;
+                tokio::spawn(async move {
+                    let result = sqwrt_providers::discover(&client(), &url, &key, None).await.map_err(|e| format!("{e:#}"));
+                    let _ = tx.send(Bg::Probed { result, key, name });
+                });
+            }
+            View::AddKey(id, form) => {
+                let key = form.value(0);
+                let label = Some(form.value(1)).filter(|l| !l.is_empty()).unwrap_or_else(|| form.fields[1].placeholder.clone());
+                let Some(p) = d.list.iter().find(|p| &p.id == id) else { return };
+                let error = if key.is_empty() {
+                    Some("paste a key".to_owned())
+                } else if p.accounts.contains(&label) {
+                    Some(format!("`{id}` already has a key `{label}`"))
+                } else {
+                    None
+                };
+                if let Some(e) = error {
+                    d.error = Some(e);
+                    return;
+                }
+                let (protocol, base_url, provider) = (p.protocol, p.base_url.clone(), id.clone());
+                d.busy = Some("checking the key".into());
+                d.error = None;
+                tokio::spawn(async move {
+                    let result = sqwrt_providers::list_models(&client(), protocol, &base_url, &key)
+                        .await
+                        .map(|_| ())
+                        .map_err(|e| format!("key rejected: {e}"));
+                    let _ = tx.send(Bg::KeyChecked { provider, label, key, result });
+                });
+            }
+            _ => {}
+        }
+    }
+
+    fn on_overlay_key(&mut self, key: KeyEvent) {
+        match &self.overlay {
+            Some(Overlay::Help(_)) => self.on_help_key(key),
+            Some(Overlay::Models(_)) => self.on_models_key(key),
+            Some(Overlay::Providers(_)) => self.on_providers_key(key),
+            None => {}
+        }
+    }
+
+    fn on_help_key(&mut self, key: KeyEvent) {
+        let Some(Overlay::Help(sel)) = &mut self.overlay else { return };
+        let n = COMMANDS.len();
+        match key.code {
+            KeyCode::Up => *sel = (*sel + n - 1) % n,
+            KeyCode::Down | KeyCode::Tab => *sel = (*sel + 1) % n,
+            KeyCode::Enter => {
+                let i = *sel;
+                self.help_run(i);
+            }
+            _ => self.overlay = None,
+        }
+    }
+
+    fn help_run(&mut self, i: usize) {
+        self.overlay = None;
+        if let Some((cmd, _)) = COMMANDS.get(i) {
+            self.command(cmd);
+        }
+    }
+
+    // ── mouse ───────────────────────────────────────────────────────────
+
+    fn hit_at(&self, x: u16, y: u16) -> Option<Hit> {
+        self.hits.iter().rev().find(|(r, _)| r.contains(Position { x, y })).map(|(_, h)| *h)
+    }
+
+    fn on_mouse(&mut self, m: MouseEvent) {
+        let in_popup = self.popup.is_some_and(|r| r.contains(Position { x: m.column, y: m.row }));
+        let popup_open = self.overlay.is_some();
+        // Under a popup only the popup itself is live.
+        let hit = self.hit_at(m.column, m.row).filter(|_| in_popup || !popup_open);
+        let scroll = match m.kind {
+            MouseEventKind::ScrollUp => -1,
+            MouseEventKind::ScrollDown => 1,
+            _ => 0,
+        };
+        if scroll != 0 {
+            match &mut self.overlay {
+                Some(Overlay::Models(p)) => {
+                    let n = p.filtered().len();
+                    p.selected = p.selected.saturating_add_signed(scroll).min(n.saturating_sub(1));
+                }
+                Some(Overlay::Providers(d)) => d.select(d.selected.saturating_add_signed(scroll)),
+                Some(Overlay::Help(sel)) => {
+                    *sel = sel.saturating_add_signed(scroll).min(COMMANDS.len() - 1);
+                }
+                None if matches!(hit, Some(Hit::Command(_))) => {
+                    let n = self.suggestions().len();
+                    self.command_choice = self.command_choice.min(n.saturating_sub(1)).saturating_add_signed(scroll).min(n.saturating_sub(1));
+                }
+                None => self.scroll = self.scroll.saturating_add_signed(-scroll * 3),
+            }
+            return;
+        }
+        match m.kind {
+            // Hovering a row selects it, like a menu.
+            MouseEventKind::Moved => {
+                if let Some(Hit::Command(i)) = hit {
+                    self.command_choice = i;
+                }
+                if let Some(Hit::Approve(d)) = hit {
+                    self.approval_choice = APPROVAL_CHOICES.iter().position(|c| *c == d).unwrap_or(0);
+                }
+                if let Some(Hit::Row(i)) = hit {
+                    match &mut self.overlay {
+                        Some(Overlay::Models(p)) => p.selected = i,
+                        Some(Overlay::Providers(d)) if d.selected != i => d.select(i),
+                        Some(Overlay::Help(sel)) => *sel = i,
+                        _ => {}
+                    }
+                }
+            }
+            MouseEventKind::Down(MouseButton::Left) => {
+                if popup_open && !in_popup {
+                    self.overlay = None;
+                    return;
+                }
+                if let Some(hit) = hit {
+                    self.click(hit);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn click(&mut self, hit: Hit) {
+        match hit {
+            Hit::Row(i) => match &mut self.overlay {
+                Some(Overlay::Help(_)) => self.help_run(i),
+                Some(Overlay::Models(p)) => {
+                    p.selected = i;
+                    self.pick_model();
+                }
+                Some(Overlay::Providers(d)) => {
+                    if d.busy.is_some() {
+                        return;
+                    }
+                    // Keep a pending confirmation when the same row is clicked again.
+                    if d.selected != i {
+                        d.select(i);
+                    }
+                    self.activate_row();
+                }
+                _ => {}
+            },
+            Hit::Field(i) => {
+                if let Some(Providers { view: View::AddProvider(f) | View::AddKey(_, f), .. }) = self.providers() {
+                    f.focus = i;
+                }
+            }
+            Hit::Submit => {
+                if self.providers().is_some_and(|d| d.busy.is_none()) {
+                    self.submit_form();
+                }
+            }
+            Hit::Back => {
+                if let Some(d) = self.providers() {
+                    d.back();
+                }
+            }
+            Hit::Close => self.overlay = None,
+            Hit::Command(i) => self.run_suggestion(i),
+            Hit::Approve(decision) => self.decide(decision),
+            Hit::Tool(i) => {
+                if let Some(Entry { kind: EntryKind::Tool { open, .. }, rev }) = self.entries.get_mut(i) {
+                    *open = !*open;
+                    *rev += 1;
+                }
+            }
+            Hit::Model => {
+                if self.has_providers {
+                    self.open_models();
+                } else {
+                    self.open_providers();
+                }
+            }
+        }
+    }
+}

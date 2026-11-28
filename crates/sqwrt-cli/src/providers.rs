@@ -1,8 +1,10 @@
 use anyhow::{Context, Result, bail};
 use dialoguer::{Input, Password};
-use sqwrt_providers::{Protocol, ProviderConfig, Secret, Store, Strategy, discover, list_models};
+use sqwrt_providers::{
+    Credentials, Discovered, ModelInfo, Protocol, ProviderConfig, Secret, Store, Strategy, discover, list_models,
+};
 
-fn client() -> reqwest::Client {
+pub(crate) fn client() -> reqwest::Client {
     reqwest::Client::builder()
         .user_agent(concat!("sqwrt/", env!("CARGO_PKG_VERSION")))
         .build()
@@ -17,8 +19,11 @@ fn prompt_key(what: &str) -> Result<String> {
 }
 
 /// `https://api.openai.com/v1` → `openai`, `http://localhost:11434` → `localhost`.
-fn id_from_url(url: &str) -> String {
+pub(crate) fn id_from_url(url: &str) -> String {
     let host = url.split("://").nth(1).unwrap_or(url).split(['/', ':']).next().unwrap_or("provider");
+    if host == "localhost" || host.parse::<std::net::Ipv4Addr>().is_ok() {
+        return "local".into();
+    }
     let labels: Vec<&str> = host.split('.').filter(|l| !matches!(*l, "api" | "www")).collect();
     let id = match labels.as_slice() {
         [] => "provider",
@@ -35,9 +40,6 @@ pub async fn add(
     name: Option<String>,
     protocol: Option<Protocol>,
 ) -> Result<()> {
-    let mut config = store.load_config()?;
-    let mut creds = store.load_credentials()?;
-
     let url = match url {
         Some(u) => u,
         None => Input::new().with_prompt("Endpoint URL").interact_text()?,
@@ -55,27 +57,33 @@ pub async fn add(
         Some(n) => n,
         None => Input::new().with_prompt("Name").default(id_from_url(&found.base_url)).interact_text()?,
     };
-    if id.contains('/') || id.is_empty() {
+    save_new_provider(store, &id, found, key)?;
+
+    eprintln!("added `{id}`. See models with `sqwrt models {id}`, pick one with `sqwrt use {id}/<model>`");
+    Ok(())
+}
+
+/// Persist a freshly discovered provider with one `default` account.
+pub(crate) fn save_new_provider(store: &Store, id: &str, found: Discovered, key: String) -> Result<()> {
+    if id.contains('/') || id.trim().is_empty() {
         bail!("provider name must be non-empty and contain no `/`");
     }
-    if config.provider(&id).is_some() {
+    let mut config = store.load_config()?;
+    if config.provider(id).is_some() {
         bail!("provider `{id}` already exists — add more keys with `sqwrt provider account add {id}`");
     }
-
+    let mut creds = store.load_credentials()?;
     config.providers.push(ProviderConfig {
-        id: id.clone(),
+        id: id.to_owned(),
         protocol: found.protocol,
         base_url: found.base_url,
         strategy: Strategy::default(),
         accounts: vec!["default".into()],
         models: found.models,
     });
-    creds.set(&id, "default", Secret::ApiKey { key });
+    creds.set(id, "default", Secret::ApiKey { key });
     store.save_credentials(&creds)?;
-    store.save_config(&config)?;
-
-    eprintln!("added `{id}`. See models with `sqwrt models {id}`, pick one with `sqwrt use {id}/<model>`");
-    Ok(())
+    store.save_config(&config)
 }
 
 pub fn list(store: &Store) -> Result<()> {
@@ -104,6 +112,12 @@ pub fn list(store: &Store) -> Result<()> {
 }
 
 pub fn remove(store: &Store, id: &str) -> Result<()> {
+    remove_provider(store, id)?;
+    eprintln!("removed `{id}`");
+    Ok(())
+}
+
+pub(crate) fn remove_provider(store: &Store, id: &str) -> Result<()> {
     let mut config = store.load_config()?;
     let before = config.providers.len();
     config.providers.retain(|p| p.id != id);
@@ -116,39 +130,22 @@ pub fn remove(store: &Store, id: &str) -> Result<()> {
     let mut creds = store.load_credentials()?;
     creds.remove_provider(id);
     store.save_config(&config)?;
-    store.save_credentials(&creds)?;
-    eprintln!("removed `{id}`");
-    Ok(())
+    store.save_credentials(&creds)
 }
 
 pub async fn refresh(store: &Store, only: Option<&str>) -> Result<()> {
     let mut config = store.load_config()?;
     let creds = store.load_credentials()?;
-    let client = client();
     let mut touched = false;
 
     for p in config.providers.iter_mut().filter(|p| only.is_none_or(|id| p.id == id)) {
         touched = true;
-        // Any account in the pool can list models; take the first that works.
-        let mut last_err = None;
-        let mut fetched = None;
-        for label in &p.accounts {
-            let Some(Secret::ApiKey { key }) = creds.get(&p.id, label) else { continue };
-            match list_models(&client, p.protocol, &p.base_url, key).await {
-                Ok(models) => {
-                    fetched = Some(models);
-                    break;
-                }
-                Err(e) => last_err = Some(e),
-            }
-        }
-        match (fetched, last_err) {
-            (Some(models), _) => {
+        match fetch_models(p, &creds).await {
+            Ok(models) => {
                 eprintln!("{}: {} models", p.id, models.len());
                 p.models = models;
             }
-            (None, Some(e)) => eprintln!("{}: failed — {e}", p.id),
-            (None, None) => eprintln!("{}: no accounts", p.id),
+            Err(e) => eprintln!("{}: failed — {e:#}", p.id),
         }
     }
     if !touched {
@@ -164,9 +161,8 @@ pub fn set_strategy(store: &Store, id: &str, strategy: Strategy) -> Result<()> {
 }
 
 pub async fn account_add(store: &Store, provider: &str, label: Option<String>, key: Option<String>) -> Result<()> {
-    let mut config = store.load_config()?;
-    let mut creds = store.load_credentials()?;
-    let p = config.provider_mut(provider).with_context(|| format!("no provider `{provider}`"))?;
+    let config = store.load_config()?;
+    let p = config.provider(provider).with_context(|| format!("no provider `{provider}`"))?;
 
     let label = match label {
         Some(l) => l,
@@ -187,13 +183,49 @@ pub async fn account_add(store: &Store, provider: &str, label: Option<String>, k
         .await
         .with_context(|| format!("key rejected by {}", p.base_url))?;
 
-    p.accounts.push(label.clone());
-    let pool_size = p.accounts.len();
-    creds.set(provider, &label, Secret::ApiKey { key });
-    store.save_credentials(&creds)?;
-    store.save_config(&config)?;
+    let pool_size = save_account(store, provider, &label, key)?;
     eprintln!("✓ `{label}` added to `{provider}` — pool now has {pool_size} accounts");
     Ok(())
+}
+
+/// Add an already checked key to a provider's pool; returns the pool size.
+pub(crate) fn save_account(store: &Store, provider: &str, label: &str, key: String) -> Result<usize> {
+    let mut config = store.load_config()?;
+    let mut creds = store.load_credentials()?;
+    let p = config.provider_mut(provider).with_context(|| format!("no provider `{provider}`"))?;
+    if p.accounts.iter().any(|a| a == label) {
+        bail!("`{provider}` already has an account `{label}`");
+    }
+    p.accounts.push(label.to_owned());
+    let pool_size = p.accounts.len();
+    creds.set(provider, label, Secret::ApiKey { key });
+    store.save_credentials(&creds)?;
+    store.save_config(&config)?;
+    Ok(pool_size)
+}
+
+/// Fetch a provider's model list with the first account that works.
+pub(crate) async fn fetch_models(p: &ProviderConfig, creds: &Credentials) -> Result<Vec<ModelInfo>> {
+    let client = client();
+    let mut last_err = None;
+    for label in &p.accounts {
+        let Some(Secret::ApiKey { key }) = creds.get(&p.id, label) else { continue };
+        match list_models(&client, p.protocol, &p.base_url, key).await {
+            Ok(models) => return Ok(models),
+            Err(e) => last_err = Some(anyhow::Error::from(e)),
+        }
+    }
+    Err(last_err.unwrap_or_else(|| anyhow::anyhow!("`{}` has no accounts with keys", p.id)))
+}
+
+/// `sk-or-v1-abcdef…1234` → `sk-or…1234`; short keys are fully hidden.
+pub(crate) fn mask_key(key: &str) -> String {
+    let chars: Vec<char> = key.chars().collect();
+    match chars.len() {
+        0 => "no key".into(),
+        n if n < 12 => "•".repeat(n.min(8)),
+        n => format!("{}…{}", chars[..5].iter().collect::<String>(), chars[n - 4..].iter().collect::<String>()),
+    }
 }
 
 pub fn account_remove(store: &Store, provider: &str, label: &str) -> Result<()> {
@@ -243,14 +275,22 @@ pub fn use_model(store: &Store, model_ref: &str) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::id_from_url;
+    use super::{id_from_url, mask_key};
+
+    #[test]
+    fn masks_keys() {
+        assert_eq!(mask_key("sk-or-v1-0123456789abcdef"), "sk-or…cdef");
+        assert_eq!(mask_key("short"), "•••••");
+        assert_eq!(mask_key(""), "no key");
+    }
 
     #[test]
     fn derives_ids() {
         assert_eq!(id_from_url("https://api.openai.com/v1"), "openai");
         assert_eq!(id_from_url("https://openrouter.ai/api/v1"), "openrouter");
         assert_eq!(id_from_url("https://api.anthropic.com/v1"), "anthropic");
-        assert_eq!(id_from_url("http://localhost:11434/v1"), "localhost");
+        assert_eq!(id_from_url("http://localhost:11434/v1"), "local");
+        assert_eq!(id_from_url("http://127.0.0.1:8080"), "local");
         assert_eq!(id_from_url("https://llm.corp.example.com/v1"), "example");
     }
 }

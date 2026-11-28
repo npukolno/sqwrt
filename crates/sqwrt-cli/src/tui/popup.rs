@@ -1,0 +1,370 @@
+//! Centered popup dialogs drawn over everything else: the model picker and
+//! the provider manager. Every row and button records where it landed so
+//! the mouse can use it.
+
+use ratatui::Frame;
+use ratatui::layout::{Margin, Rect};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, BorderType, Clear, Paragraph};
+use sqwrt_providers::{Protocol, ProviderConfig};
+use unicode_width::UnicodeWidthStr;
+
+use super::app::{App, COMMANDS, Hit, Overlay};
+use super::dialog::{self, Form, Picker, Providers, Row, View};
+use super::mascot::SPINNER;
+use super::theme::{self, *};
+
+const WIDTH: u16 = 72;
+const MODEL_ROWS: usize = 14;
+/// Form labels are padded to this many cells.
+const LABEL: usize = 7;
+
+type Hits = Vec<(Rect, Hit)>;
+
+/// Draws the open popup, if any, and returns where it is.
+pub fn draw(f: &mut Frame, app: &App, area: Rect, hits: &mut Hits) -> Option<Rect> {
+    let (title, body) = match app.overlay.as_ref()? {
+        Overlay::Models(p) => (vec![Span::styled(" model ", theme::bold(TEXT))], models(p, app)),
+        Overlay::Providers(d) => (title(d), providers(d, app.tick)),
+        Overlay::Help(sel) => (vec![Span::styled(" help ", theme::bold(TEXT))], help(*sel)),
+    };
+
+    let w = WIDTH.min(area.width.saturating_sub(4));
+    let h = (body.lines.len() as u16 + 4).min(area.height.saturating_sub(2));
+    let rect = Rect { x: area.x + (area.width - w) / 2, y: area.y + (area.height - h) / 2, width: w, height: h };
+
+    let esc = " esc ";
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(theme::fg(MUTED))
+        .title(Line::from(title.clone()))
+        .title(Line::from(Span::styled(esc, theme::fg(MUTED))).right_aligned());
+    let inner = block.inner(rect).inner(Margin { horizontal: 2, vertical: 1 });
+    f.render_widget(Clear, rect);
+    f.render_widget(block, rect);
+    f.render_widget(Paragraph::new(body.lines), inner);
+
+    // Titles start one cell in; "providers" in a breadcrumb leads back.
+    if title.len() > 1 {
+        let back = title[0].content.width() as u16;
+        hits.push((Rect { x: rect.x + 1, y: rect.y, width: back, height: 1 }, Hit::Back));
+    }
+    let esc_w = esc.width() as u16;
+    hits.push((Rect { x: rect.right().saturating_sub(esc_w + 1), y: rect.y, width: esc_w, height: 1 }, Hit::Close));
+    for (line, x, width, hit) in body.hits {
+        if line < inner.height && x < inner.width {
+            let width = width.min(inner.width - x);
+            hits.push((Rect { x: inner.x + x, y: inner.y + line, width, height: 1 }, hit));
+        }
+    }
+    if let Some((x, y)) = body.cursor
+        && y < inner.height
+    {
+        f.set_cursor_position((inner.x + x.min(inner.width), inner.y + y));
+    }
+    Some(rect)
+}
+
+/// Popup content with its clickable spots, in content coordinates.
+#[derive(Default)]
+struct Body {
+    lines: Vec<Line<'static>>,
+    /// line, x, width, what
+    hits: Vec<(u16, u16, u16, Hit)>,
+    cursor: Option<(u16, u16)>,
+}
+
+impl Body {
+    fn line(&mut self, line: Line<'static>) {
+        self.lines.push(line);
+    }
+
+    /// A line that is clickable across the popup's whole width.
+    fn row(&mut self, line: Line<'static>, hit: Hit) {
+        self.hits.push((self.lines.len() as u16, 0, u16::MAX, hit));
+        self.lines.push(line);
+    }
+
+    fn blank(&mut self) {
+        self.lines.push(Line::default());
+    }
+
+    fn y(&self) -> u16 {
+        self.lines.len() as u16
+    }
+}
+
+fn marker(selected: bool) -> Span<'static> {
+    Span::styled(if selected { "› " } else { "  " }, theme::fg(ACCENT))
+}
+
+fn item(text: impl Into<String>, selected: bool) -> Span<'static> {
+    Span::styled(text.into(), if selected { theme::bold(TEXT) } else { theme::fg(TEXT) })
+}
+
+fn dim(text: impl Into<String>) -> Span<'static> {
+    Span::styled(text.into(), theme::fg(MUTED))
+}
+
+fn short_protocol(p: Protocol) -> &'static str {
+    match p {
+        Protocol::OpenAi => "openai",
+        Protocol::Anthropic => "anthropic",
+    }
+}
+
+// ── models ──────────────────────────────────────────────────────────────
+
+fn models(p: &Picker, app: &App) -> Body {
+    let mut b = Body::default();
+    let query = if p.query.is_empty() { dim("search…") } else { Span::raw(p.query.clone()) };
+    b.line(Line::from(query));
+    b.cursor = Some((p.query.width() as u16, 0));
+    b.blank();
+
+    // Rows with provider headers between groups; the item index for selectable ones.
+    let mut rows: Vec<(Line<'static>, Option<usize>)> = Vec::new();
+    let mut group = "";
+    let items = p.filtered();
+    for (i, (id, name)) in items.iter().enumerate() {
+        let (provider, model) = id.split_once('/').unwrap_or(("", id));
+        if provider != group {
+            group = provider;
+            rows.push((Line::from(dim(provider.to_owned())), None));
+        }
+        let sel = i == p.selected;
+        let mut spans = vec![marker(sel), item(model.to_owned(), sel)];
+        if let Some(name) = name.as_ref().filter(|n| n.as_str() != model) {
+            spans.push(dim(format!("  {name}")));
+        }
+        if app.model.as_deref() == Some(id.as_str()) {
+            spans.push(Span::styled("  ●", theme::fg(ACCENT)));
+        }
+        rows.push((Line::from(spans), Some(i)));
+    }
+    if rows.is_empty() {
+        b.line(Line::from(dim("nothing matches")));
+        return b;
+    }
+
+    let at = rows.iter().position(|(_, i)| *i == Some(p.selected)).unwrap_or(0);
+    let visible = MODEL_ROWS.min(rows.len());
+    // Keep the selection in view, and its group header when it is the first item.
+    let mut first = at.saturating_sub(visible - 1);
+    if at > 0 && first == at && rows[at - 1].1.is_none() {
+        first -= 1;
+    }
+    let first = first.min(rows.len() - visible);
+    for (line, i) in rows.into_iter().skip(first).take(visible) {
+        match i {
+            Some(i) => b.row(line, Hit::Row(i)),
+            None => b.line(line),
+        }
+    }
+    b
+}
+
+// ── help ────────────────────────────────────────────────────────────────
+
+const KEYS: [(&str, &str); 10] = [
+    ("enter", "send"),
+    ("shift+enter", "newline"),
+    ("esc", "stop the agent"),
+    ("ctrl+c", "clear · quit"),
+    ("ctrl+p", "switch model"),
+    ("ctrl+o", "all tool output"),
+    ("↑ ↓", "history"),
+    ("pgup pgdn", "scroll"),
+    ("click", "open one tool"),
+    ("shift+drag", "select text"),
+];
+
+fn help(sel: usize) -> Body {
+    let mut b = Body::default();
+    b.line(Line::from(vec![Span::raw("  "), dim("commands")]));
+    for (i, (cmd, desc)) in COMMANDS.iter().enumerate() {
+        let s = i == sel;
+        b.row(Line::from(vec![marker(s), item(format!("{cmd:<12}"), s), dim(*desc)]), Hit::Row(i));
+    }
+    b.blank();
+    b.line(Line::from(vec![Span::raw("  "), dim("keys")]));
+    // Two columns of keys.
+    let half = KEYS.len().div_ceil(2);
+    for r in 0..half {
+        let mut spans = vec![Span::raw("  ")];
+        for (k, d) in [KEYS.get(r), KEYS.get(r + half)].into_iter().flatten() {
+            spans.push(Span::raw(format!("{k:<12}")));
+            spans.push(dim(format!("{d:<20}")));
+            spans.push(Span::raw("  "));
+        }
+        b.line(Line::from(spans));
+    }
+    b.blank();
+    b.line(Line::from(dim("↑↓ choose · enter run · esc close")));
+    b
+}
+
+// ── providers ───────────────────────────────────────────────────────────
+
+fn title(d: &Providers) -> Vec<Span<'static>> {
+    let crumb = |a: String, b: String| vec![Span::styled(format!(" {a}"), theme::fg(MUTED)), Span::styled(format!(" › {b} "), theme::bold(TEXT))];
+    match &d.view {
+        View::List => vec![Span::styled(" providers ", theme::bold(TEXT))],
+        View::Detail(id) => crumb("providers".into(), id.clone()),
+        View::AddProvider(_) => crumb("providers".into(), "add".into()),
+        View::AddKey(id, _) => crumb(id.clone(), "add key".into()),
+    }
+}
+
+fn providers(d: &Providers, tick: usize) -> Body {
+    let mut b = Body::default();
+    match &d.view {
+        View::List => list(&mut b, d),
+        View::Detail(id) => match d.provider(id) {
+            Some(p) => detail(&mut b, d, p),
+            None => b.line(Line::from(dim(format!("`{id}` is gone")))),
+        },
+        View::AddProvider(form) => {
+            fields(&mut b, form);
+            b.blank();
+            footer(&mut b, d, tick, "OpenAI-compatible or Anthropic · models are fetched automatically");
+            b.blank();
+            button(&mut b, "connect", "tab next · enter connect · esc back");
+        }
+        View::AddKey(_, form) => {
+            fields(&mut b, form);
+            b.blank();
+            footer(&mut b, d, tick, "the key joins the pool; requests fail over between keys");
+            b.blank();
+            button(&mut b, "add key", "tab next · enter add · esc back");
+        }
+    }
+    if matches!(d.view, View::List | View::Detail(_)) {
+        b.blank();
+        let hint = match &d.view {
+            View::Detail(id) => match d.rows(id).get(d.selected) {
+                Some(Row::Strategy) => "enter switch · esc back",
+                Some(Row::Key(_)) => "d remove key · a add key · esc back",
+                _ => "enter select · esc back",
+            },
+            _ => "enter open · a add · d remove",
+        };
+        footer(&mut b, d, tick, hint);
+    }
+    b
+}
+
+/// Spinner, error, pending confirmation or a hint: one place at the bottom.
+fn footer(b: &mut Body, d: &Providers, tick: usize, hint: &str) {
+    if let Some(busy) = &d.busy {
+        b.line(Line::from(vec![
+            Span::styled(format!("{} ", SPINNER[tick % SPINNER.len()]), theme::fg(ACCENT)),
+            dim(busy.clone()),
+        ]));
+    } else if let Some(err) = &d.error {
+        for l in err.lines() {
+            b.line(Line::from(Span::styled(l.to_owned(), theme::fg(ERR))));
+        }
+    } else if d.confirm.is_some() {
+        b.line(Line::from(Span::styled("press again to remove", theme::fg(ERR))));
+    } else {
+        b.line(Line::from(dim(hint.to_owned())));
+    }
+}
+
+fn list(b: &mut Body, d: &Providers) {
+    let w = d.list.iter().map(|p| p.id.width()).max().unwrap_or(0).max(8);
+    for (i, p) in d.list.iter().enumerate() {
+        let sel = i == d.selected;
+        let local = p.accounts.iter().all(|a| d.keys.get(&(p.id.clone(), a.clone())).is_none_or(|k| k == "no key"));
+        let keys = match p.accounts.len() {
+            _ if local => "local".to_owned(),
+            1 => "1 key".to_owned(),
+            n => format!("{n} keys"),
+        };
+        let models = match p.models.len() {
+            1 => "1 model".to_owned(),
+            n => format!("{n} models"),
+        };
+        let info = format!("{} · {keys} · {models}", short_protocol(p.protocol));
+        b.row(Line::from(vec![marker(sel), item(format!("{:<w$}  ", p.id), sel), dim(info)]), Hit::Row(i));
+    }
+    let i = d.list.len();
+    let sel = d.selected == i;
+    b.row(Line::from(vec![marker(sel), Span::styled("+ add provider", if sel { theme::bold(ACCENT) } else { theme::fg(ACCENT) })]), Hit::Row(i));
+}
+
+fn detail(b: &mut Body, d: &Providers, p: &ProviderConfig) {
+    let rows = d.rows(&p.id);
+    let sel = |r: &Row| rows.get(d.selected) == Some(r);
+    let field = |k: &str| dim(format!("{k:<10}"));
+
+    b.line(Line::from(vec![Span::raw("  "), field("url"), Span::raw(p.base_url.clone())]));
+    b.line(Line::from(vec![Span::raw("  "), field("protocol"), Span::raw(p.protocol.to_string())]));
+    let s = sel(&Row::Strategy);
+    b.row(
+        Line::from(vec![
+            marker(s),
+            field("strategy"),
+            dim("‹ "),
+            item(dialog::strategy_name(p.strategy), s),
+            dim(" ›"),
+        ]),
+        Hit::Row(0),
+    );
+    b.blank();
+    b.line(Line::from(vec![Span::raw("  "), dim("keys")]));
+    let w = p.accounts.iter().map(|a| a.width()).max().unwrap_or(0).max(8);
+    for (i, row) in rows.iter().enumerate() {
+        match row {
+            Row::Key(label) => {
+                let s = sel(row);
+                let masked = d.keys.get(&(p.id.clone(), label.clone())).cloned().unwrap_or_default();
+                b.row(Line::from(vec![marker(s), item(format!("{label:<w$}  "), s), dim(masked)]), Hit::Row(i));
+            }
+            Row::AddKey => {
+                let s = sel(row);
+                b.row(Line::from(vec![marker(s), Span::styled("+ add key", if s { theme::bold(ACCENT) } else { theme::fg(ACCENT) })]), Hit::Row(i));
+            }
+            _ => {}
+        }
+    }
+    b.blank();
+
+    // Two buttons on one line.
+    let refresh_i = rows.iter().position(|r| *r == Row::Refresh).unwrap_or(0);
+    let remove_i = rows.iter().position(|r| *r == Row::Remove).unwrap_or(0);
+    let (rs, xs) = (sel(&Row::Refresh), sel(&Row::Remove));
+    let refresh = format!("↻ refresh models ({})", p.models.len());
+    let remove = "✕ remove provider";
+    let y = b.y();
+    let gap = "    ";
+    let refresh_w = 2 + refresh.width() as u16;
+    b.hits.push((y, 0, refresh_w, Hit::Row(refresh_i)));
+    b.hits.push((y, refresh_w + gap.len() as u16, 2 + remove.width() as u16, Hit::Row(remove_i)));
+    b.line(Line::from(vec![
+        marker(rs),
+        item(refresh, rs),
+        Span::raw(gap),
+        marker(xs),
+        Span::styled(remove, if xs { theme::bold(ERR) } else { theme::fg(ERR) }),
+    ]));
+}
+
+fn fields(b: &mut Body, form: &Form) {
+    for (i, f) in form.fields.iter().enumerate() {
+        let focused = i == form.focus;
+        let value = if f.value.is_empty() { dim(f.placeholder.clone()) } else { Span::raw(f.shown()) };
+        if focused {
+            b.cursor = Some((2 + LABEL as u16 + f.shown().width() as u16, b.y()));
+        }
+        let label = Span::styled(format!("{:<LABEL$}", f.label), if focused { theme::bold(TEXT) } else { theme::fg(MUTED) });
+        b.row(Line::from(vec![marker(focused), label, value]), Hit::Field(i));
+    }
+}
+
+fn button(b: &mut Body, label: &str, hint: &str) {
+    let text = format!("[ {label} ]");
+    b.hits.push((b.y(), 0, text.width() as u16, Hit::Submit));
+    b.line(Line::from(vec![Span::styled(text, theme::bold(ACCENT)), dim(format!("   {hint}"))]));
+}

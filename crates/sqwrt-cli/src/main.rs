@@ -1,5 +1,9 @@
+mod agent;
 mod providers;
 mod run;
+mod tui;
+
+use std::io::IsTerminal;
 
 use clap::{Parser, Subcommand};
 use sqwrt_providers::{Protocol, Store, Strategy};
@@ -11,7 +15,7 @@ struct Cli {
     #[command(subcommand)]
     command: Option<Command>,
 
-    /// Run this prompt and exit. Without it, start an interactive session.
+    /// Run this prompt and exit (plain output). Without it, open the TUI.
     prompt: Option<String>,
 
     /// Model as `provider/model`. Defaults to the one set with `sqwrt use`.
@@ -92,6 +96,9 @@ async fn main() -> anyhow::Result<()> {
     let store = Store::open()?;
 
     match cli.command {
+        None if cli.prompt.is_none() && std::io::stdout().is_terminal() && std::io::stdin().is_terminal() => {
+            tui::run(store, cli.model).await
+        }
         None => run::run(&store, cli.model, cli.prompt).await,
         Some(Command::Models { provider }) => providers::models(&store, provider.as_deref()),
         Some(Command::Use { model }) => providers::use_model(&store, &model),

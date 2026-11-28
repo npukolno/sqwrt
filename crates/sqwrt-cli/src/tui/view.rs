@@ -1,0 +1,362 @@
+//! Inline layout: transcript, an optional panel that drops in above the
+//! prompt (approval, commands, help), the prompt box, and one status line.
+//! Dialogs are centered popups on top (see `popup`). Every clickable spot is
+//! recorded in `app.hits` for the mouse.
+
+use ratatui::Frame;
+use ratatui::layout::{Constraint, Layout, Margin, Rect};
+use ratatui::style::Modifier;
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, BorderType, Paragraph};
+use serde_json::Value;
+use unicode_width::UnicodeWidthStr;
+
+use super::app::{APPROVAL_CHOICES, App, Cached, EntryKind, Hit, Level, ToolState};
+use super::mascot::{self, Mood, SPINNER};
+use super::theme::{self, *};
+use super::{markdown, popup, wrap::wrap};
+use crate::run::brief;
+
+/// Lines of a failed tool's output shown without expanding.
+const ERROR_PREVIEW_LINES: usize = 3;
+
+type Hits = Vec<(Rect, Hit)>;
+
+enum Panel<'a> {
+    Approval { tool: &'a str, input: &'a Value, choice: usize },
+    Commands { cmds: Vec<(&'static str, &'static str)>, choice: usize },
+}
+
+pub fn draw(f: &mut Frame, app: &mut App) {
+    let area = f.area().inner(Margin { horizontal: 1, vertical: 0 });
+    // Inside the prompt box: border, a space, `› `, text.
+    let text_width = area.width.saturating_sub(6) as usize;
+    let input_rows = app.input.layout(text_width).0.len().clamp(1, 8) as u16;
+    let panel_height = panel(app).map_or(0, |p| panel_height(&p, area.width));
+
+    let [transcript, panel_area, input, status] = Layout::vertical([
+        Constraint::Min(1),
+        Constraint::Length(panel_height),
+        Constraint::Length(input_rows + 2),
+        Constraint::Length(1),
+    ])
+    .areas(area);
+
+    let mut hits = Hits::new();
+    draw_transcript(f, app, transcript, &mut hits);
+    let panel = panel(app);
+    if let Some(p) = &panel {
+        draw_panel(f, p, panel_area, &mut hits);
+    }
+    let input_has_cursor = app.overlay.is_none() && !matches!(panel, Some(Panel::Approval { .. }));
+    draw_input(f, app, input, input_has_cursor);
+    draw_status(f, app, status, &mut hits);
+    let popup = popup::draw(f, app, f.area(), &mut hits);
+    app.hits = hits;
+    app.popup = popup;
+}
+
+fn panel(app: &App) -> Option<Panel<'_>> {
+    if app.overlay.is_some() {
+        return None;
+    }
+    if let Some((tool, input)) = app.approval() {
+        return Some(Panel::Approval { tool, input, choice: app.approval_choice });
+    }
+    let cmds = app.suggestions();
+    let choice = app.command_choice.min(cmds.len().saturating_sub(1));
+    (!cmds.is_empty()).then_some(Panel::Commands { cmds, choice })
+}
+
+// ── transcript ──────────────────────────────────────────────────────────
+
+fn draw_transcript(f: &mut Frame, app: &mut App, area: Rect, hits: &mut Hits) {
+    let width = area.width as usize;
+    let height = area.height as usize;
+
+    let mut cache = std::mem::take(&mut app.cache);
+    cache.resize_with(app.entries.len(), Cached::default);
+    for (i, entry) in app.entries.iter().enumerate() {
+        let animated = matches!(entry.kind, EntryKind::Welcome | EntryKind::Tool { state: ToolState::Running, .. });
+        let c = &mut cache[i];
+        if animated || c.rev != entry.rev || c.width != width || c.expand != app.expand_tools || c.lines.is_empty() {
+            *c = Cached { rev: entry.rev, width, expand: app.expand_tools, lines: entry_lines(&entry.kind, app, width) };
+        }
+    }
+    app.cache = cache;
+
+    // One blank line after each entry.
+    let total: usize = app.cache.iter().map(|c| c.lines.len() + 1).sum();
+    app.scroll = app.scroll.min(total.saturating_sub(height));
+    let top = total.saturating_sub(height + app.scroll);
+
+    let blank = Line::default();
+    let visible: Vec<(usize, &Line)> = app
+        .cache
+        .iter()
+        .enumerate()
+        .flat_map(|(i, c)| c.lines.iter().map(move |l| (i, l)).chain(std::iter::once((usize::MAX, &blank))))
+        .skip(top)
+        .take(height)
+        .collect();
+    // Tool cards open and close on click.
+    for (y, (i, _)) in visible.iter().enumerate() {
+        if matches!(app.entries.get(*i).map(|e| &e.kind), Some(EntryKind::Tool { .. })) {
+            hits.push((Rect { x: area.x, y: area.y + y as u16, width: area.width, height: 1 }, Hit::Tool(*i)));
+        }
+    }
+    let lines: Vec<Line> = visible.into_iter().map(|(_, l)| l.clone()).collect();
+    f.render_widget(Paragraph::new(lines), area);
+
+    if app.scroll > 0 {
+        let label = format!(" ↓ {} ", app.scroll);
+        let w = label.width() as u16;
+        let r = Rect { x: area.right().saturating_sub(w), y: area.bottom().saturating_sub(1), width: w, height: 1 };
+        f.render_widget(Paragraph::new(Span::styled(label, theme::fg(MUTED).add_modifier(Modifier::REVERSED))), r);
+    }
+}
+
+fn entry_lines(kind: &EntryKind, app: &App, width: usize) -> Vec<Line<'static>> {
+    let mut out = Vec::new();
+    let mut add = |line: Line<'static>, indent: usize| out.extend(wrap(line, width, indent));
+
+    match kind {
+        EntryKind::Welcome => {
+            let model = app.model.as_deref().unwrap_or("no model");
+            add(Line::default(), 0);
+            // The wordmark only fits next to the mascot on a wide enough terminal;
+            // the version sits small at its baseline.
+            let version = format!("v{}", env!("CARGO_PKG_VERSION"));
+            let mark_width = 1 + mascot::WIDTH + mascot::GAP + mascot::wordmark_width();
+            let show_mark = width >= mark_width;
+            let show_version = width >= mark_width + 2 + version.len();
+            let marks = mascot::wordmark(app.tick);
+            let rows = mascot::header(app.mood(), app.tick);
+            let last = rows.len() - 1;
+            for (i, row) in rows.into_iter().enumerate() {
+                let mut spans = vec![Span::raw(" ")];
+                spans.extend(row.spans);
+                if show_mark {
+                    spans.push(Span::raw(" ".repeat(mascot::GAP)));
+                    spans.extend(marks[i].spans.clone());
+                    if show_version && i == last {
+                        spans.push(Span::styled(format!("  {version}"), theme::fg(MUTED)));
+                    }
+                }
+                add(Line::from(spans), 0);
+            }
+            add(Line::default(), 0);
+            let model = if app.has_providers { model.to_owned() } else { "no provider yet — /providers".to_owned() };
+            add(Line::from(Span::styled(format!(" {model} · {}", home_relative(&app.cwd)), theme::fg(MUTED))), 1);
+            add(Line::from(Span::styled(" /help for commands", theme::fg(MUTED))), 1);
+        }
+        EntryKind::User(text) => {
+            for (i, l) in text.lines().enumerate() {
+                let prefix = if i == 0 { " › " } else { "   " };
+                add(Line::from(vec![Span::styled(prefix, theme::fg(MUTED)), Span::styled(l.to_owned(), theme::bold(TEXT))]), 3);
+            }
+        }
+        EntryKind::Assistant(text) => {
+            for l in markdown::render(text) {
+                let mut spans = vec![Span::raw("   ")];
+                spans.extend(l.spans);
+                add(Line::from(spans), 3);
+            }
+        }
+        EntryKind::Tool { tool, input, state, output, open, .. } => {
+            let expanded = app.expand_tools || *open;
+            let failed = matches!(state, ToolState::Done { ok: false });
+            let done = matches!(state, ToolState::Done { .. });
+            let (icon, icon_style) = match state {
+                ToolState::AwaitingApproval => ("?", theme::fg(ACCENT)),
+                ToolState::Running => (SPINNER[app.tick % SPINNER.len()], theme::fg(ACCENT)),
+                ToolState::Done { ok: true } => ("✓", theme::fg(MUTED)),
+                ToolState::Done { ok: false } => ("✗", theme::fg(ERR)),
+            };
+            let mut header = vec![
+                Span::styled(format!("   {icon} "), icon_style),
+                Span::styled(tool.clone(), if done { theme::fg(MUTED) } else { theme::bold(TEXT) }),
+                Span::styled(format!("  {}", brief(input)), theme::fg(MUTED)),
+            ];
+            let line_count = output.lines().count();
+            if done && !failed && line_count > 0 && !expanded {
+                let s = if line_count == 1 { "" } else { "s" };
+                header.push(Span::styled(format!("  {line_count} line{s}"), theme::fg(MUTED)));
+            }
+            add(Line::from(header), 7);
+
+            let shown = match (expanded, failed) {
+                (true, _) => line_count,
+                (false, true) => line_count.min(ERROR_PREVIEW_LINES),
+                (false, false) => 0,
+            };
+            let style = theme::fg(if failed { ERR } else { MUTED });
+            for l in output.lines().take(shown) {
+                add(Line::from(vec![Span::styled("     │ ", theme::fg(MUTED)), Span::styled(l.to_owned(), style)]), 7);
+            }
+            if failed && shown < line_count {
+                add(Line::from(Span::styled(format!("     │ … {} more", line_count - shown), theme::fg(MUTED))), 7);
+            }
+        }
+        EntryKind::Notice { text, level } => {
+            let style = theme::fg(if *level == Level::Error { ERR } else { MUTED });
+            add(Line::from(Span::styled(format!("   {text}"), style)), 3);
+        }
+    }
+    out
+}
+
+fn home_relative(path: &std::path::Path) -> String {
+    match std::env::var_os("HOME").map(std::path::PathBuf::from) {
+        Some(home) if path.starts_with(&home) => {
+            let rest = path.strip_prefix(&home).unwrap_or(path);
+            if rest.as_os_str().is_empty() { "~".into() } else { format!("~/{}", rest.display()) }
+        }
+        _ => path.display().to_string(),
+    }
+}
+
+// ── prompt and status ───────────────────────────────────────────────────
+
+fn draw_input(f: &mut Frame, app: &App, area: Rect, show_cursor: bool) {
+    let block = Block::bordered().border_type(BorderType::Rounded).border_style(theme::fg(MUTED));
+    let inner = block.inner(area).inner(Margin { horizontal: 1, vertical: 0 });
+    f.render_widget(block, area);
+
+    let ready = !app.busy() && app.approval().is_none();
+    let [gutter, text_area] = Layout::horizontal([Constraint::Length(2), Constraint::Min(1)]).areas(inner);
+    f.render_widget(Paragraph::new(Span::styled("›", theme::bold(if ready { ACCENT } else { MUTED }))), gutter);
+
+    if app.input.is_empty() {
+        let hint = if app.busy() { "queue a follow-up" } else { "ask anything  ·  / for commands" };
+        f.render_widget(Paragraph::new(Span::styled(hint, theme::fg(MUTED))), text_area);
+    }
+    let (rows, (crow, ccol)) = app.input.layout(text_area.width as usize);
+    let visible = text_area.height as usize;
+    let first = crow.saturating_sub(visible.saturating_sub(1));
+    if !app.input.is_empty() {
+        let lines: Vec<Line> = rows[first..].iter().take(visible).map(|r| Line::raw(r.clone())).collect();
+        f.render_widget(Paragraph::new(lines), text_area);
+    }
+    if show_cursor {
+        f.set_cursor_position((text_area.x + ccol as u16, text_area.y + (crow - first) as u16));
+    }
+}
+
+fn draw_status(f: &mut Frame, app: &App, area: Rect, hits: &mut Hits) {
+    let area = area.inner(Margin { horizontal: 1, vertical: 0 });
+    let elapsed = app.turn_started.map(|t| t.elapsed().as_secs()).unwrap_or(0);
+    let spin = Span::styled(format!("{} ", SPINNER[app.tick % SPINNER.len()]), theme::fg(ACCENT));
+    let dim = |s: String| Span::styled(s, theme::fg(MUTED));
+
+    let left: Vec<Span> = match app.mood() {
+        Mood::Asking => vec![Span::styled("● ", theme::fg(ACCENT)), dim("waiting for you".into())],
+        Mood::Working => vec![
+            spin,
+            Span::raw(format!("running {}", app.running_tool().unwrap_or("tool"))),
+            dim(format!(" {elapsed}s · esc to stop")),
+        ],
+        Mood::Thinking => {
+            let queued = if app.turns_pending > 1 { format!(" · {} queued", app.turns_pending - 1) } else { String::new() };
+            vec![spin, Span::raw("thinking"), dim(format!(" {elapsed}s{queued} · esc to stop"))]
+        }
+        Mood::Idle | Mood::Happy | Mood::Sad => match &app.toast {
+            Some(t) => vec![Span::styled(t.text.clone(), theme::fg(if t.level == Level::Error { ERR } else { MUTED }))],
+            None => vec![dim("/help".into())],
+        },
+    };
+    let model = app.model.as_deref().unwrap_or("no model").to_owned();
+    let w = (model.width() as u16).min(area.width);
+    hits.push((Rect { x: area.right() - w, y: area.y, width: w, height: 1 }, Hit::Model));
+    f.render_widget(Paragraph::new(Line::from(left)), area);
+    f.render_widget(Paragraph::new(Line::from(dim(model)).right_aligned()), area);
+}
+
+// ── panels ──────────────────────────────────────────────────────────────
+
+fn panel_height(panel: &Panel, width: u16) -> u16 {
+    let body = match panel {
+        Panel::Approval { input, .. } => command_lines(input, width).len() + 2,
+        Panel::Commands { cmds, .. } => cmds.len(),
+    };
+    body as u16 + 2
+}
+
+fn frame(title: &str, accent: bool) -> Block<'_> {
+    let color = if accent { ACCENT } else { MUTED };
+    Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(theme::fg(color))
+        .title(Span::styled(format!(" {title} "), if accent { theme::bold(ACCENT) } else { theme::fg(TEXT) }))
+}
+
+fn hint(text: &str) -> Line<'_> {
+    Line::from(Span::styled(format!(" {text} "), theme::fg(MUTED))).right_aligned()
+}
+
+fn draw_panel(f: &mut Frame, panel: &Panel, area: Rect, hits: &mut Hits) {
+    match panel {
+        Panel::Approval { tool, input, choice } => {
+            let title = format!("allow {tool}?");
+            let block = frame(&title, true).title_bottom(hint("← → choose · enter"));
+            let inner = block.inner(area).inner(Margin { horizontal: 1, vertical: 0 });
+            f.render_widget(block, area);
+            let mut lines: Vec<Line> = command_lines(input, area.width).into_iter().map(Line::raw).collect();
+            lines.push(Line::default());
+            // Filled buttons, the highlighted one in the accent; y / a / n still work.
+            let y = inner.y + lines.len() as u16;
+            let mut spans = Vec::new();
+            let mut x = inner.x;
+            let labels = [" Allow ".to_owned(), format!(" Always allow {tool} "), " Deny ".to_owned()];
+            for (i, (label, decision)) in labels.iter().zip(APPROVAL_CHOICES).enumerate() {
+                let w = label.width() as u16;
+                hits.push((Rect { x, y, width: w.min(inner.right().saturating_sub(x)), height: 1 }, Hit::Approve(decision)));
+                spans.extend([Span::styled(label.clone(), theme::button(i == *choice)), Span::raw("  ")]);
+                x += w + 2;
+            }
+            lines.push(Line::from(spans));
+            f.render_widget(Paragraph::new(lines), inner);
+        }
+        Panel::Commands { cmds, choice } => {
+            let block = frame("commands", false).title_bottom(hint("↑↓ choose · enter run · tab complete"));
+            let inner = block.inner(area).inner(Margin { horizontal: 1, vertical: 0 });
+            f.render_widget(block, area);
+            for i in 0..cmds.len().min(inner.height as usize) {
+                hits.push((Rect { y: inner.y + i as u16, height: 1, ..inner }, Hit::Command(i)));
+            }
+            let lines: Vec<Line> = cmds
+                .iter()
+                .enumerate()
+                .map(|(i, (cmd, desc))| {
+                    let (mark, style) = if i == *choice { ("› ", theme::bold(TEXT)) } else { ("  ", theme::fg(TEXT)) };
+                    Line::from(vec![
+                        Span::styled(mark, theme::fg(ACCENT)),
+                        Span::styled(format!("{cmd:<12}"), style),
+                        Span::styled(*desc, theme::fg(MUTED)),
+                    ])
+                })
+                .collect();
+            f.render_widget(Paragraph::new(lines), inner);
+        }
+    }
+}
+
+/// What the approval panel shows: the command, the path, or the input as JSON.
+fn command_lines(input: &Value, width: u16) -> Vec<String> {
+    let text = match input.get("command").or_else(|| input.get("path")).and_then(|v| v.as_str()) {
+        Some(s) => s.to_owned(),
+        None => serde_json::to_string_pretty(input).unwrap_or_default(),
+    };
+    let max = width.saturating_sub(6) as usize;
+    let mut lines: Vec<String> = text
+        .lines()
+        .flat_map(|l| wrap(Line::raw(l.to_owned()), max, 0))
+        .map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect())
+        .collect();
+    if lines.len() > 8 {
+        let more = lines.len() - 7;
+        lines.truncate(7);
+        lines.push(format!("… {more} more lines"));
+    }
+    lines
+}

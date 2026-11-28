@@ -1,0 +1,282 @@
+//! State of the popup dialogs: the model picker and the provider manager.
+//! Rendering lives in `popup`, the actions that touch the store in `app`.
+
+use std::collections::BTreeMap;
+
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use sqwrt_providers::{ProviderConfig, Secret, Store, Strategy};
+
+use crate::providers::mask_key;
+
+// ── forms ───────────────────────────────────────────────────────────────
+
+pub struct Field {
+    pub label: &'static str,
+    pub value: String,
+    pub placeholder: String,
+    pub secret: bool,
+}
+
+impl Field {
+    fn new(label: &'static str, placeholder: impl Into<String>, secret: bool) -> Self {
+        Self { label, value: String::new(), placeholder: placeholder.into(), secret }
+    }
+
+    /// What the field shows: dots for secrets.
+    pub fn shown(&self) -> String {
+        if self.secret { "•".repeat(self.value.chars().count()) } else { self.value.clone() }
+    }
+}
+
+pub struct Form {
+    pub fields: Vec<Field>,
+    pub focus: usize,
+}
+
+impl Form {
+    pub fn value(&self, i: usize) -> String {
+        self.fields[i].value.trim().to_owned()
+    }
+
+    pub fn paste(&mut self, text: &str) {
+        self.fields[self.focus].value.push_str(text.trim());
+    }
+
+    /// Editing and focus keys; false for anything else.
+    pub fn handle(&mut self, key: KeyEvent) -> bool {
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let n = self.fields.len();
+        match key.code {
+            KeyCode::Tab | KeyCode::Down => self.focus = (self.focus + 1) % n,
+            KeyCode::BackTab | KeyCode::Up => self.focus = (self.focus + n - 1) % n,
+            KeyCode::Char('u') if ctrl => self.fields[self.focus].value.clear(),
+            KeyCode::Backspace => {
+                self.fields[self.focus].value.pop();
+            }
+            KeyCode::Char(c) if !ctrl => self.fields[self.focus].value.push(c),
+            _ => return false,
+        }
+        true
+    }
+}
+
+// ── providers ───────────────────────────────────────────────────────────
+
+pub enum View {
+    List,
+    Detail(String),
+    AddProvider(Form),
+    AddKey(String, Form),
+}
+
+/// Selectable rows of a provider's page, top to bottom.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Row {
+    Strategy,
+    Key(String),
+    AddKey,
+    Refresh,
+    Remove,
+}
+
+pub struct Providers {
+    pub view: View,
+    pub selected: usize,
+    /// Snapshot of the store, reloaded after every change.
+    pub list: Vec<ProviderConfig>,
+    /// (provider, account) → masked key.
+    pub keys: BTreeMap<(String, String), String>,
+    /// Background work in flight, shown with a spinner; blocks input.
+    pub busy: Option<String>,
+    pub error: Option<String>,
+    /// The selected row asked "press again to confirm".
+    pub confirm: Option<usize>,
+}
+
+impl Providers {
+    pub fn open(store: &Store) -> anyhow::Result<Self> {
+        let mut d = Self {
+            view: View::List,
+            selected: 0,
+            list: Vec::new(),
+            keys: BTreeMap::new(),
+            busy: None,
+            error: None,
+            confirm: None,
+        };
+        d.reload(store)?;
+        Ok(d)
+    }
+
+    pub fn reload(&mut self, store: &Store) -> anyhow::Result<()> {
+        self.list = store.load_config()?.providers;
+        let creds = store.load_credentials()?;
+        self.keys = self
+            .list
+            .iter()
+            .flat_map(|p| p.accounts.iter().map(move |a| (p.id.clone(), a.clone())))
+            .map(|(p, a)| {
+                let masked = match creds.get(&p, &a) {
+                    Some(Secret::ApiKey { key }) => mask_key(key),
+                    None => "no key".into(),
+                };
+                ((p, a), masked)
+            })
+            .collect();
+        self.selected = self.selected.min(self.row_count().saturating_sub(1));
+        Ok(())
+    }
+
+    pub fn provider(&self, id: &str) -> Option<&ProviderConfig> {
+        self.list.iter().find(|p| p.id == id)
+    }
+
+    pub fn rows(&self, id: &str) -> Vec<Row> {
+        let mut rows = vec![Row::Strategy];
+        if let Some(p) = self.provider(id) {
+            rows.extend(p.accounts.iter().cloned().map(Row::Key));
+        }
+        rows.extend([Row::AddKey, Row::Refresh, Row::Remove]);
+        rows
+    }
+
+    /// Selectable rows in the current view (the list has "+ add provider" last).
+    pub fn row_count(&self) -> usize {
+        match &self.view {
+            View::List => self.list.len() + 1,
+            View::Detail(id) => self.rows(id).len(),
+            View::AddProvider(_) | View::AddKey(..) => 0,
+        }
+    }
+
+    pub fn select(&mut self, i: usize) {
+        self.selected = i.min(self.row_count().saturating_sub(1));
+        self.confirm = None;
+    }
+
+    pub fn go(&mut self, view: View) {
+        self.view = view;
+        self.selected = 0;
+        self.error = None;
+        self.confirm = None;
+    }
+
+    pub fn add_provider(&mut self) {
+        self.go(View::AddProvider(Form {
+            fields: vec![
+                Field::new("url", "https://openrouter.ai/api, http://localhost:11434, …", false),
+                Field::new("key", "empty for local servers", true),
+                Field::new("name", "from the url", false),
+            ],
+            focus: 0,
+        }));
+    }
+
+    pub fn add_key(&mut self, provider: String) {
+        let n = self.provider(&provider).map_or(0, |p| p.accounts.len());
+        self.go(View::AddKey(
+            provider,
+            Form {
+                fields: vec![Field::new("key", "", true), Field::new("label", format!("account-{}", n + 1), false)],
+                focus: 0,
+            },
+        ));
+    }
+
+    /// Where esc leads: a sub-page goes back, the list closes.
+    pub fn back(&mut self) -> bool {
+        let to = match &self.view {
+            View::List => return false,
+            View::Detail(id) => self.list.iter().position(|p| &p.id == id).map(|i| (View::List, i)),
+            View::AddProvider(_) => Some((View::List, self.list.len())),
+            View::AddKey(id, _) => {
+                let i = self.rows(id).iter().position(|r| *r == Row::AddKey);
+                Some((View::Detail(id.clone()), i.unwrap_or(0)))
+            }
+        };
+        let (view, selected) = to.unwrap_or((View::List, 0));
+        self.go(view);
+        self.select(selected);
+        true
+    }
+}
+
+pub fn strategy_name(s: Strategy) -> &'static str {
+    match s {
+        Strategy::FillFirst => "fill-first",
+        Strategy::RoundRobin => "round-robin",
+    }
+}
+
+pub fn other_strategy(s: Strategy) -> Strategy {
+    match s {
+        Strategy::FillFirst => Strategy::RoundRobin,
+        Strategy::RoundRobin => Strategy::FillFirst,
+    }
+}
+
+// ── models ──────────────────────────────────────────────────────────────
+
+pub struct Picker {
+    pub query: String,
+    /// `provider/model` and its display name, grouped by provider.
+    pub items: Vec<(String, Option<String>)>,
+    pub selected: usize,
+}
+
+impl Picker {
+    pub fn filtered(&self) -> Vec<&(String, Option<String>)> {
+        let terms: Vec<String> = self.query.to_lowercase().split_whitespace().map(str::to_owned).collect();
+        self.items
+            .iter()
+            .filter(|(id, name)| {
+                let hay = format!("{id} {}", name.as_deref().unwrap_or_default()).to_lowercase();
+                terms.iter().all(|t| hay.contains(t.as_str()))
+            })
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dialog() -> Providers {
+        let p = |id: &str, accounts: &[&str]| ProviderConfig {
+            id: id.into(),
+            protocol: sqwrt_providers::Protocol::OpenAi,
+            base_url: format!("https://{id}"),
+            strategy: Strategy::default(),
+            accounts: accounts.iter().map(|a| a.to_string()).collect(),
+            models: Vec::new(),
+        };
+        Providers {
+            view: View::List,
+            selected: 0,
+            list: vec![p("a", &["default"]), p("b", &["one", "two"])],
+            keys: BTreeMap::new(),
+            busy: None,
+            error: None,
+            confirm: None,
+        }
+    }
+
+    #[test]
+    fn rows_and_back_navigation() {
+        let mut d = dialog();
+        assert_eq!(d.row_count(), 3);
+        d.go(View::Detail("b".into()));
+        assert_eq!(
+            d.rows("b"),
+            [Row::Strategy, Row::Key("one".into()), Row::Key("two".into()), Row::AddKey, Row::Refresh, Row::Remove]
+        );
+        d.add_key("b".into());
+        assert!(d.back());
+        assert!(matches!(&d.view, View::Detail(id) if id == "b"));
+        assert_eq!(d.selected, 3);
+        assert!(d.back());
+        assert!(matches!(d.view, View::List));
+        assert_eq!(d.selected, 1);
+        assert!(!d.back());
+    }
+}

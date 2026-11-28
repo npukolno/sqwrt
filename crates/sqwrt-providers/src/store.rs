@@ -112,6 +112,7 @@ impl Credentials {
     }
 }
 
+#[derive(Debug, Clone)]
 pub struct Store {
     dir: PathBuf,
 }

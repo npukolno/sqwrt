@@ -37,6 +37,8 @@ pub enum Op {
     UserInput { text: String },
     Approval { call_id: String, decision: ApprovalDecision },
     Interrupt,
+    /// Switch to another `provider/model`. History is kept; it is provider-agnostic.
+    SetModel { model: String },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -83,5 +85,12 @@ pub enum EventKind {
     TurnComplete,
     TurnAborted {
         reason: String,
+    },
+    ModelChanged {
+        model: String,
+    },
+    /// Something went wrong outside a turn (e.g. an unknown model).
+    Error {
+        message: String,
     },
 }

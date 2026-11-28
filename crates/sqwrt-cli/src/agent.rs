@@ -1,0 +1,75 @@
+//! Building agents from the on-disk store.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+use anyhow::Result;
+use sqwrt_core::{Agent, ModelResolver, Policy};
+use sqwrt_llm::Provider;
+use sqwrt_providers::{Pool, Store};
+use sqwrt_tools::{ToolContext, ToolRegistry};
+
+const MAX_TOKENS: u32 = 8192;
+
+/// Resolves `provider/model` against the store, re-reading it every time so
+/// providers added mid-session work. Pools are cached so account health
+/// (cooldowns, dead keys) survives model switches.
+pub struct StoreResolver {
+    store: Store,
+    client: reqwest::Client,
+    pools: Mutex<HashMap<String, Pool>>,
+}
+
+impl StoreResolver {
+    pub fn new(store: Store) -> Self {
+        Self { store, client: reqwest::Client::new(), pools: Mutex::default() }
+    }
+
+    /// Drop the cached pool, e.g. after its accounts changed.
+    pub fn forget(&self, provider: &str) {
+        self.pools.lock().unwrap().remove(provider);
+    }
+}
+
+impl ModelResolver for StoreResolver {
+    fn resolve(&self, model_ref: &str) -> Result<(Arc<dyn Provider>, String), String> {
+        let config = self.store.load_config().map_err(|e| e.to_string())?;
+        let (provider, model) = config.resolve(model_ref).map_err(|e| e.to_string())?;
+
+        let mut pools = self.pools.lock().unwrap();
+        let pool = match pools.get(&provider.id) {
+            Some(pool) => pool.clone(),
+            None => {
+                let creds = self.store.load_credentials().map_err(|e| e.to_string())?;
+                let pool = Pool::new(self.client.clone(), provider, &creds).map_err(|e| e.to_string())?;
+                pools.insert(provider.id.clone(), pool.clone());
+                pool
+            }
+        };
+        Ok((Arc::new(pool), model.to_owned()))
+    }
+}
+
+pub fn build(resolver: Arc<StoreResolver>, model_ref: &str, cwd: PathBuf) -> Result<Agent> {
+    let (provider, model) = resolver.resolve(model_ref).map_err(anyhow::Error::msg)?;
+    Ok(Agent {
+        provider,
+        model,
+        resolver: Some(resolver),
+        tools: ToolRegistry::builtins(),
+        policy: Policy::default(),
+        system: Some(system_prompt(&cwd)),
+        ctx: ToolContext { cwd },
+        max_tokens: MAX_TOKENS,
+    })
+}
+
+fn system_prompt(cwd: &std::path::Path) -> String {
+    format!(
+        "You are sqwrt, a coding agent working in {} on {}. Use the tools to inspect and change \
+         the project. Be concise.",
+        cwd.display(),
+        std::env::consts::OS
+    )
+}

@@ -1,0 +1,200 @@
+//! Whole-screen checks: drive the app with real terminal events and look at
+//! what the view draws.
+
+use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+use ratatui::Terminal;
+use ratatui::backend::TestBackend;
+use sqwrt_providers::{Config, Credentials, ModelInfo, Protocol, ProviderConfig, Secret, Store, Strategy};
+use tokio::sync::mpsc::unbounded_channel;
+
+use super::app::{App, Entry, EntryKind, Hit, ToolState};
+use super::view;
+
+fn store(providers: &[(&str, &[&str], &[&str])]) -> Store {
+    let dir = std::env::temp_dir().join(format!("sqwrt-tui-test-{}-{}", std::process::id(), rand_suffix()));
+    let store = Store::at(dir);
+    let mut creds = Credentials::default();
+    let config = Config {
+        default_model: None,
+        providers: providers
+            .iter()
+            .map(|(id, accounts, models)| {
+                for a in *accounts {
+                    creds.set(id, a, Secret::ApiKey { key: format!("sk-test-{a}-0123456789abcd") });
+                }
+                ProviderConfig {
+                    id: id.to_string(),
+                    protocol: Protocol::OpenAi,
+                    base_url: format!("https://{id}.example/v1"),
+                    strategy: Strategy::FillFirst,
+                    accounts: accounts.iter().map(|a| a.to_string()).collect(),
+                    models: models.iter().map(|m| ModelInfo { id: m.to_string(), name: None }).collect(),
+                }
+            })
+            .collect(),
+    };
+    store.save_config(&config).unwrap();
+    store.save_credentials(&creds).unwrap();
+    store
+}
+
+fn rand_suffix() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static N: AtomicU64 = AtomicU64::new(0);
+    N.fetch_add(1, Ordering::Relaxed)
+}
+
+fn app(store: Store) -> App {
+    let (tx, _rx) = unbounded_channel();
+    let (bg, _bg_rx) = unbounded_channel();
+    std::mem::forget((_rx, _bg_rx));
+    App::new(store, None, tx, bg).unwrap()
+}
+
+fn key(app: &mut App, code: KeyCode) {
+    app.on_terminal(Event::Key(KeyEvent::new(code, KeyModifiers::NONE)));
+}
+
+fn typed(app: &mut App, text: &str) {
+    text.chars().for_each(|c| key(app, KeyCode::Char(c)));
+}
+
+fn click(app: &mut App, x: u16, y: u16) {
+    let m = MouseEvent { kind: MouseEventKind::Down(MouseButton::Left), column: x, row: y, modifiers: KeyModifiers::NONE };
+    app.on_terminal(Event::Mouse(m));
+}
+
+fn screen(app: &mut App) -> String {
+    let mut term = Terminal::new(TestBackend::new(90, 30)).unwrap();
+    term.draw(|f| view::draw(f, app)).unwrap();
+    let buf = term.backend().buffer().clone();
+    (0..buf.area.height)
+        .map(|y| (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect::<String>().trim_end().to_owned())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn hit_spot(app: &App, want: Hit) -> (u16, u16) {
+    let (r, _) = app.hits.iter().rev().find(|(_, h)| *h == want).expect("hit drawn");
+    (r.x, r.y)
+}
+
+#[tokio::test]
+async fn no_provider_nudges_instead_of_sending() {
+    let mut app = app(store(&[]));
+    assert!(app.overlay.is_none(), "nothing pops up on start");
+    typed(&mut app, "hello");
+    key(&mut app, KeyCode::Enter);
+    let s = screen(&mut app);
+    println!("{s}");
+    assert!(s.contains("add a provider first — /providers"));
+    assert!(s.contains("hello"), "what was typed stays in the prompt");
+}
+
+#[tokio::test]
+async fn providers_popup_list_detail_and_mouse() {
+    let mut app = app(store(&[("openrouter", &["default", "work"], &["claude", "gpt"]), ("local", &[], &["qwen"])]));
+    app.overlay = None; // no default model opens the model picker on start
+    typed(&mut app, "/providers");
+    key(&mut app, KeyCode::Enter);
+    let s = screen(&mut app);
+    println!("{s}");
+    assert!(s.contains("openrouter") && s.contains("2 keys") && s.contains("+ add provider"));
+
+    // Click the first provider: its page opens.
+    let (x, y) = hit_spot(&app, Hit::Row(0));
+    click(&mut app, x, y);
+    let s = screen(&mut app);
+    println!("{s}");
+    assert!(s.contains("providers › openrouter") && s.contains("sk-te…abcd") && s.contains("refresh models (2)"));
+
+    // Clicking the breadcrumb goes back, clicking outside closes.
+    let (x, y) = hit_spot(&app, Hit::Back);
+    click(&mut app, x, y);
+    assert!(screen(&mut app).contains("+ add provider"));
+    click(&mut app, 0, 0);
+    assert!(app.overlay.is_none());
+}
+
+#[tokio::test]
+async fn add_provider_form_and_model_popup() {
+    let mut app = app(store(&[]));
+    typed(&mut app, "/prov");
+    key(&mut app, KeyCode::Enter);
+    typed(&mut app, "http://localhost:1");
+    key(&mut app, KeyCode::Tab);
+    typed(&mut app, "secret");
+    let s = screen(&mut app);
+    println!("{s}");
+    assert!(s.contains("providers › add") && s.contains("••••••") && s.contains("[ connect ]"));
+
+    let mut app2 = self::app(store(&[("openrouter", &["default"], &["claude", "gpt"]), ("ollama", &[], &["qwen"])]));
+    let s = screen(&mut app2);
+    println!("{s}");
+    assert!(s.contains(" model ") && s.contains("ollama") && s.contains("qwen"));
+    let (x, y) = hit_spot(&app2, Hit::Row(1));
+    click(&mut app2, x, y);
+    assert!(app2.overlay.is_none());
+    assert_eq!(app2.model.as_deref(), Some("openrouter/gpt"));
+}
+
+#[tokio::test]
+async fn approval_buttons_by_keys_and_mouse() {
+    let mut app = app(store(&[]));
+    app.entries.push(Entry {
+        kind: EntryKind::Tool {
+            call_id: "c1".into(),
+            tool: "bash".into(),
+            input: serde_json::json!({ "command": "pwd && ls -la" }),
+            state: ToolState::AwaitingApproval,
+            output: String::new(),
+            open: false,
+        },
+        rev: 0,
+    });
+    let s = screen(&mut app);
+    println!("{s}");
+    assert!(s.contains(" Allow    Always allow bash    Deny "));
+    key(&mut app, KeyCode::Right);
+    assert_eq!(app.approval_choice, 1);
+    key(&mut app, KeyCode::Left);
+    key(&mut app, KeyCode::Left);
+    assert_eq!(app.approval_choice, 2);
+
+    screen(&mut app);
+    let (x, y) = hit_spot(&app, Hit::Approve(sqwrt_protocol::ApprovalDecision::Approve));
+    click(&mut app, x, y);
+    assert!(matches!(app.entries.last().unwrap().kind, EntryKind::Tool { state: ToolState::Running, .. }));
+}
+
+#[tokio::test]
+async fn command_suggestions_follow_arrows_and_mouse() {
+    let mut app = app(store(&[]));
+    typed(&mut app, "/");
+    key(&mut app, KeyCode::Down);
+    key(&mut app, KeyCode::Down);
+    let s = screen(&mut app);
+    println!("{s}");
+    assert!(s.contains("› /clear"));
+    key(&mut app, KeyCode::Up);
+    assert!(screen(&mut app).contains("› /providers"));
+
+    // Hover picks a row, scrolling over the list moves it, a click runs it.
+    let (x, y) = hit_spot(&app, Hit::Command(4));
+    let at = |kind| MouseEvent { kind, column: x, row: y, modifiers: KeyModifiers::NONE };
+    app.on_terminal(Event::Mouse(at(MouseEventKind::Moved)));
+    assert_eq!(app.command_choice, 4);
+    app.on_terminal(Event::Mouse(at(MouseEventKind::ScrollDown)));
+    assert_eq!(app.command_choice, 5);
+    app.on_terminal(Event::Mouse(at(MouseEventKind::ScrollUp)));
+    click(&mut app, x, y);
+    assert!(matches!(app.overlay, Some(super::app::Overlay::Help(0))), "/help opened");
+    assert!(app.input.is_empty());
+
+    let s = screen(&mut app);
+    println!("{s}");
+    assert!(s.contains(" help ") && s.contains("› /model") && s.contains("shift+enter"));
+    key(&mut app, KeyCode::Down);
+    key(&mut app, KeyCode::Enter);
+    assert!(matches!(app.overlay, Some(super::app::Overlay::Providers(_))), "help runs /providers");
+}

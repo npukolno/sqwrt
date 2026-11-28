@@ -51,6 +51,7 @@ fn start(
             requests: requests.clone(),
         }),
         model: "test-model".into(),
+        resolver: None,
         tools: ToolRegistry::builtins(),
         policy: Policy::default(),
         system: None,

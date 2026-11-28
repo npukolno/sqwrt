@@ -11,10 +11,17 @@ use tokio::task::JoinHandle;
 
 use crate::policy::{Policy, Verdict};
 
+/// Turns a `provider/model` reference into something that can serve it.
+pub trait ModelResolver: Send + Sync {
+    fn resolve(&self, model_ref: &str) -> Result<(Arc<dyn Provider>, String), String>;
+}
+
 /// Everything needed to start a session.
 pub struct Agent {
     pub provider: Arc<dyn Provider>,
     pub model: String,
+    /// Enables [`Op::SetModel`]. Without it model switches are rejected.
+    pub resolver: Option<Arc<dyn ModelResolver>>,
     pub tools: ToolRegistry,
     pub policy: Policy,
     pub system: Option<String>,
@@ -92,8 +99,15 @@ impl Session {
                     None => break,
                 },
             };
-            // Approvals and interrupts outside a turn are stale; drop them.
-            let Op::UserInput { text } = op else { continue };
+            let text = match op {
+                Op::UserInput { text } => text,
+                Op::SetModel { model } => {
+                    self.set_model(model);
+                    continue;
+                }
+                // Approvals and interrupts outside a turn are stale.
+                Op::Approval { .. } | Op::Interrupt => continue,
+            };
 
             self.history.push(Message::user_text(text));
             match self.turn(&mut ops).await {
@@ -103,6 +117,21 @@ impl Session {
                 }
                 Err(TurnError::Llm(e)) => self.emit(EventKind::TurnAborted { reason: e.to_string() }),
             }
+        }
+    }
+
+    fn set_model(&mut self, model_ref: String) {
+        let resolved = match &self.agent.resolver {
+            Some(r) => r.resolve(&model_ref),
+            None => Err("this session cannot switch models".into()),
+        };
+        match resolved {
+            Ok((provider, model)) => {
+                self.agent.provider = provider;
+                self.agent.model = model;
+                self.emit(EventKind::ModelChanged { model: model_ref });
+            }
+            Err(message) => self.emit(EventKind::Error { message }),
         }
     }
 
@@ -273,7 +302,7 @@ impl Session {
 fn on_midturn(op: Option<Op>, queued: &mut VecDeque<Op>) -> Result<(), TurnError> {
     match op {
         None | Some(Op::Interrupt) => Err(TurnError::Interrupted),
-        Some(op @ Op::UserInput { .. }) => {
+        Some(op @ (Op::UserInput { .. } | Op::SetModel { .. })) => {
             queued.push_back(op);
             Ok(())
         }
