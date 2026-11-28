@@ -754,82 +754,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "myxo-cli"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "clap",
- "dialoguer",
- "myxo-core",
- "myxo-llm",
- "myxo-protocol",
- "myxo-providers",
- "myxo-tools",
- "reqwest",
- "serde_json",
- "tokio",
-]
-
-[[package]]
-name = "myxo-core"
-version = "0.1.0"
-dependencies = [
- "futures",
- "myxo-llm",
- "myxo-protocol",
- "myxo-tools",
- "serde_json",
- "tokio",
-]
-
-[[package]]
-name = "myxo-llm"
-version = "0.1.0"
-dependencies = [
- "futures",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "myxo-protocol"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_json",
- "uuid",
-]
-
-[[package]]
-name = "myxo-providers"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "async-stream",
- "dirs",
- "eventsource-stream",
- "futures",
- "myxo-llm",
- "reqwest",
- "serde",
- "serde_json",
- "tokio",
- "toml",
-]
-
-[[package]]
-name = "myxo-tools"
-version = "0.1.0"
-dependencies = [
- "futures",
- "myxo-llm",
- "serde",
- "serde_json",
- "tokio",
-]
-
-[[package]]
 name = "nom"
 version = "7.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1259,6 +1183,82 @@ checksum = "c3d1e2c7f27f8d4cb10542a02c49005dbd6e93095799d6f3be745fae9f8fedd4"
 dependencies = [
  "libc",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "sqwrt-cli"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "dialoguer",
+ "reqwest",
+ "serde_json",
+ "sqwrt-core",
+ "sqwrt-llm",
+ "sqwrt-protocol",
+ "sqwrt-providers",
+ "sqwrt-tools",
+ "tokio",
+]
+
+[[package]]
+name = "sqwrt-core"
+version = "0.1.0"
+dependencies = [
+ "futures",
+ "serde_json",
+ "sqwrt-llm",
+ "sqwrt-protocol",
+ "sqwrt-tools",
+ "tokio",
+]
+
+[[package]]
+name = "sqwrt-llm"
+version = "0.1.0"
+dependencies = [
+ "futures",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "sqwrt-protocol"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "uuid",
+]
+
+[[package]]
+name = "sqwrt-providers"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-stream",
+ "dirs",
+ "eventsource-stream",
+ "futures",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sqwrt-llm",
+ "tokio",
+ "toml",
+]
+
+[[package]]
+name = "sqwrt-tools"
+version = "0.1.0"
+dependencies = [
+ "futures",
+ "serde",
+ "serde_json",
+ "sqwrt-llm",
+ "tokio",
 ]
 
 [[package]]

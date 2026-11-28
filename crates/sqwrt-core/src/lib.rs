@@ -1,0 +1,11 @@
+//! The sqwrt core: agent loop, sessions and approval policy.
+//!
+//! A session is a task that owns a conversation and talks to the outside world
+//! only through [`Op`](sqwrt_protocol::Op)s in and [`Event`](sqwrt_protocol::Event)s
+//! out. Subagents are just more sessions with a parent and a narrower policy.
+
+mod policy;
+mod session;
+
+pub use policy::{Policy, Verdict};
+pub use session::{Agent, SessionHandle};

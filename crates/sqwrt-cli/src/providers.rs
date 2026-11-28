@@ -1,0 +1,256 @@
+use anyhow::{Context, Result, bail};
+use dialoguer::{Input, Password};
+use sqwrt_providers::{Protocol, ProviderConfig, Secret, Store, Strategy, discover, list_models};
+
+fn client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .user_agent(concat!("sqwrt/", env!("CARGO_PKG_VERSION")))
+        .build()
+        .expect("http client")
+}
+
+fn prompt_key(what: &str) -> Result<String> {
+    Ok(Password::new()
+        .with_prompt(format!("{what} (empty for none)"))
+        .allow_empty_password(true)
+        .interact()?)
+}
+
+/// `https://api.openai.com/v1` → `openai`, `http://localhost:11434` → `localhost`.
+fn id_from_url(url: &str) -> String {
+    let host = url.split("://").nth(1).unwrap_or(url).split(['/', ':']).next().unwrap_or("provider");
+    let labels: Vec<&str> = host.split('.').filter(|l| !matches!(*l, "api" | "www")).collect();
+    let id = match labels.as_slice() {
+        [] => "provider",
+        [one] => one,
+        [.., name, _tld] => name,
+    };
+    id.to_ascii_lowercase()
+}
+
+pub async fn add(
+    store: &Store,
+    url: Option<String>,
+    key: Option<String>,
+    name: Option<String>,
+    protocol: Option<Protocol>,
+) -> Result<()> {
+    let mut config = store.load_config()?;
+    let mut creds = store.load_credentials()?;
+
+    let url = match url {
+        Some(u) => u,
+        None => Input::new().with_prompt("Endpoint URL").interact_text()?,
+    };
+    let key = match key {
+        Some(k) => k,
+        None => prompt_key("API key")?,
+    };
+
+    eprintln!("probing {url} …");
+    let found = discover(&client(), &url, &key, protocol).await?;
+    eprintln!("✓ {} at {} — {} models", found.protocol, found.base_url, found.models.len());
+
+    let id = match name {
+        Some(n) => n,
+        None => Input::new().with_prompt("Name").default(id_from_url(&found.base_url)).interact_text()?,
+    };
+    if id.contains('/') || id.is_empty() {
+        bail!("provider name must be non-empty and contain no `/`");
+    }
+    if config.provider(&id).is_some() {
+        bail!("provider `{id}` already exists — add more keys with `sqwrt provider account add {id}`");
+    }
+
+    config.providers.push(ProviderConfig {
+        id: id.clone(),
+        protocol: found.protocol,
+        base_url: found.base_url,
+        strategy: Strategy::default(),
+        accounts: vec!["default".into()],
+        models: found.models,
+    });
+    creds.set(&id, "default", Secret::ApiKey { key });
+    store.save_credentials(&creds)?;
+    store.save_config(&config)?;
+
+    eprintln!("added `{id}`. See models with `sqwrt models {id}`, pick one with `sqwrt use {id}/<model>`");
+    Ok(())
+}
+
+pub fn list(store: &Store) -> Result<()> {
+    let config = store.load_config()?;
+    if config.providers.is_empty() {
+        println!("no providers yet — `sqwrt provider add`");
+        return Ok(());
+    }
+    for p in &config.providers {
+        println!(
+            "{}  {}  {}  {} models  {:?}",
+            p.id,
+            p.protocol,
+            p.base_url,
+            p.models.len(),
+            p.strategy
+        );
+        for a in &p.accounts {
+            println!("    · {a}");
+        }
+    }
+    if let Some(m) = &config.default_model {
+        println!("\ndefault model: {m}");
+    }
+    Ok(())
+}
+
+pub fn remove(store: &Store, id: &str) -> Result<()> {
+    let mut config = store.load_config()?;
+    let before = config.providers.len();
+    config.providers.retain(|p| p.id != id);
+    if config.providers.len() == before {
+        bail!("no provider `{id}`");
+    }
+    if config.default_model.as_deref().is_some_and(|m| m.split('/').next() == Some(id)) {
+        config.default_model = None;
+    }
+    let mut creds = store.load_credentials()?;
+    creds.remove_provider(id);
+    store.save_config(&config)?;
+    store.save_credentials(&creds)?;
+    eprintln!("removed `{id}`");
+    Ok(())
+}
+
+pub async fn refresh(store: &Store, only: Option<&str>) -> Result<()> {
+    let mut config = store.load_config()?;
+    let creds = store.load_credentials()?;
+    let client = client();
+    let mut touched = false;
+
+    for p in config.providers.iter_mut().filter(|p| only.is_none_or(|id| p.id == id)) {
+        touched = true;
+        // Any account in the pool can list models; take the first that works.
+        let mut last_err = None;
+        let mut fetched = None;
+        for label in &p.accounts {
+            let Some(Secret::ApiKey { key }) = creds.get(&p.id, label) else { continue };
+            match list_models(&client, p.protocol, &p.base_url, key).await {
+                Ok(models) => {
+                    fetched = Some(models);
+                    break;
+                }
+                Err(e) => last_err = Some(e),
+            }
+        }
+        match (fetched, last_err) {
+            (Some(models), _) => {
+                eprintln!("{}: {} models", p.id, models.len());
+                p.models = models;
+            }
+            (None, Some(e)) => eprintln!("{}: failed — {e}", p.id),
+            (None, None) => eprintln!("{}: no accounts", p.id),
+        }
+    }
+    if !touched {
+        bail!("no provider `{}`", only.unwrap_or_default());
+    }
+    store.save_config(&config)
+}
+
+pub fn set_strategy(store: &Store, id: &str, strategy: Strategy) -> Result<()> {
+    let mut config = store.load_config()?;
+    config.provider_mut(id).with_context(|| format!("no provider `{id}`"))?.strategy = strategy;
+    store.save_config(&config)
+}
+
+pub async fn account_add(store: &Store, provider: &str, label: Option<String>, key: Option<String>) -> Result<()> {
+    let mut config = store.load_config()?;
+    let mut creds = store.load_credentials()?;
+    let p = config.provider_mut(provider).with_context(|| format!("no provider `{provider}`"))?;
+
+    let label = match label {
+        Some(l) => l,
+        None => Input::new()
+            .with_prompt("Account label")
+            .default(format!("account-{}", p.accounts.len() + 1))
+            .interact_text()?,
+    };
+    if p.accounts.contains(&label) {
+        bail!("`{provider}` already has an account `{label}`");
+    }
+    let key = match key {
+        Some(k) => k,
+        None => prompt_key("API key")?,
+    };
+
+    list_models(&client(), p.protocol, &p.base_url, &key)
+        .await
+        .with_context(|| format!("key rejected by {}", p.base_url))?;
+
+    p.accounts.push(label.clone());
+    let pool_size = p.accounts.len();
+    creds.set(provider, &label, Secret::ApiKey { key });
+    store.save_credentials(&creds)?;
+    store.save_config(&config)?;
+    eprintln!("✓ `{label}` added to `{provider}` — pool now has {pool_size} accounts");
+    Ok(())
+}
+
+pub fn account_remove(store: &Store, provider: &str, label: &str) -> Result<()> {
+    let mut config = store.load_config()?;
+    let p = config.provider_mut(provider).with_context(|| format!("no provider `{provider}`"))?;
+    let before = p.accounts.len();
+    p.accounts.retain(|a| a != label);
+    if p.accounts.len() == before {
+        bail!("`{provider}` has no account `{label}`");
+    }
+    let mut creds = store.load_credentials()?;
+    creds.remove_account(provider, label);
+    store.save_config(&config)?;
+    store.save_credentials(&creds)?;
+    Ok(())
+}
+
+pub fn models(store: &Store, provider: Option<&str>) -> Result<()> {
+    let config = store.load_config()?;
+    let mut any = false;
+    for p in config.providers.iter().filter(|p| provider.is_none_or(|id| p.id == id)) {
+        any = true;
+        for m in &p.models {
+            match &m.name {
+                Some(name) => println!("{}/{}  {name}", p.id, m.id),
+                None => println!("{}/{}", p.id, m.id),
+            }
+        }
+    }
+    if !any {
+        bail!("no matching providers — `sqwrt provider add`");
+    }
+    Ok(())
+}
+
+pub fn use_model(store: &Store, model_ref: &str) -> Result<()> {
+    let mut config = store.load_config()?;
+    let (p, model) = config.resolve(model_ref)?;
+    if !p.models.is_empty() && !p.models.iter().any(|m| m.id == model) {
+        eprintln!("warning: `{model}` is not in `{}`'s model list (try `sqwrt provider refresh {}`)", p.id, p.id);
+    }
+    config.default_model = Some(model_ref.to_owned());
+    store.save_config(&config)?;
+    eprintln!("default model: {model_ref}");
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::id_from_url;
+
+    #[test]
+    fn derives_ids() {
+        assert_eq!(id_from_url("https://api.openai.com/v1"), "openai");
+        assert_eq!(id_from_url("https://openrouter.ai/api/v1"), "openrouter");
+        assert_eq!(id_from_url("https://api.anthropic.com/v1"), "anthropic");
+        assert_eq!(id_from_url("http://localhost:11434/v1"), "localhost");
+        assert_eq!(id_from_url("https://llm.corp.example.com/v1"), "example");
+    }
+}

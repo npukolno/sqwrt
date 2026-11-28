@@ -1,0 +1,194 @@
+use std::collections::VecDeque;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use futures::stream::{self, BoxStream, StreamExt};
+use sqwrt_core::{Agent, Policy, SessionHandle};
+use sqwrt_llm::{ContentBlock, LlmError, Provider, Request, Role, StopReason, StreamEvent};
+use sqwrt_protocol::{ApprovalDecision, Event, EventKind, Op};
+use sqwrt_tools::{ToolContext, ToolRegistry};
+use serde_json::json;
+use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
+
+/// Replays one scripted response per request and records every request it saw.
+struct Scripted {
+    responses: Mutex<VecDeque<Vec<StreamEvent>>>,
+    requests: Arc<Mutex<Vec<Request>>>,
+}
+
+impl Provider for Scripted {
+    fn name(&self) -> &str {
+        "scripted"
+    }
+
+    fn stream(&self, request: Request) -> BoxStream<'static, Result<StreamEvent, LlmError>> {
+        self.requests.lock().unwrap().push(request);
+        let events = self.responses.lock().unwrap().pop_front().expect("unexpected request");
+        stream::iter(events.into_iter().map(Ok)).boxed()
+    }
+}
+
+fn text(t: &str) -> StreamEvent {
+    StreamEvent::TextDelta(t.into())
+}
+
+fn done(stop: StopReason) -> StreamEvent {
+    StreamEvent::Done { stop }
+}
+
+fn tool_use(id: &str, name: &str, input: serde_json::Value) -> StreamEvent {
+    StreamEvent::ToolUse { id: id.into(), name: name.into(), input }
+}
+
+fn start(
+    responses: Vec<Vec<StreamEvent>>,
+) -> (SessionHandle, UnboundedReceiver<Event>, Arc<Mutex<Vec<Request>>>) {
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let agent = Agent {
+        provider: Arc::new(Scripted {
+            responses: Mutex::new(responses.into()),
+            requests: requests.clone(),
+        }),
+        model: "test-model".into(),
+        tools: ToolRegistry::builtins(),
+        policy: Policy::default(),
+        system: None,
+        ctx: ToolContext { cwd: PathBuf::from(env!("CARGO_MANIFEST_DIR")) },
+        max_tokens: 1024,
+    };
+    let (tx, rx) = unbounded_channel();
+    (agent.spawn(tx, None), rx, requests)
+}
+
+async fn next(rx: &mut UnboundedReceiver<Event>) -> EventKind {
+    tokio::time::timeout(Duration::from_secs(5), rx.recv())
+        .await
+        .expect("timed out waiting for event")
+        .expect("event bus closed")
+        .kind
+}
+
+/// Collect events until the turn ends.
+async fn until_turn_end(rx: &mut UnboundedReceiver<Event>) -> Vec<EventKind> {
+    let mut out = Vec::new();
+    loop {
+        let ev = next(rx).await;
+        let end = matches!(ev, EventKind::TurnComplete | EventKind::TurnAborted { .. });
+        out.push(ev);
+        if end {
+            return out;
+        }
+    }
+}
+
+#[tokio::test]
+async fn text_only_turn() {
+    let (s, mut rx, _) = start(vec![vec![text("hel"), text("lo"), done(StopReason::EndTurn)]]);
+    assert_eq!(next(&mut rx).await, EventKind::SessionStarted { parent: None });
+
+    s.ops.send(Op::UserInput { text: "hi".into() }).unwrap();
+    assert_eq!(
+        until_turn_end(&mut rx).await,
+        vec![
+            EventKind::TextDelta { text: "hel".into() },
+            EventKind::TextDelta { text: "lo".into() },
+            EventKind::TurnComplete,
+        ]
+    );
+}
+
+#[tokio::test]
+async fn read_only_tool_runs_without_approval_and_result_is_fed_back() {
+    let (s, mut rx, requests) = start(vec![
+        vec![tool_use("c1", "read_file", json!({ "path": "Cargo.toml", "limit": 2 })), done(StopReason::ToolUse)],
+        vec![text("done"), done(StopReason::EndTurn)],
+    ]);
+    next(&mut rx).await;
+    s.ops.send(Op::UserInput { text: "read it".into() }).unwrap();
+
+    let events = until_turn_end(&mut rx).await;
+    assert!(matches!(&events[0], EventKind::ToolCallBegin { tool, .. } if tool == "read_file"));
+    assert!(
+        matches!(&events[1], EventKind::ToolCallEnd { output, is_error: false, .. } if output.contains("[package]"))
+    );
+    assert_eq!(events[2..], [EventKind::TextDelta { text: "done".into() }, EventKind::TurnComplete]);
+
+    let requests = requests.lock().unwrap();
+    let last = requests[1].messages.last().unwrap();
+    assert_eq!(last.role, Role::User);
+    assert!(matches!(&last.content[0], ContentBlock::ToolResult { tool_use_id, is_error: false, .. } if tool_use_id == "c1"));
+}
+
+#[tokio::test]
+async fn exec_tool_asks_and_denial_is_reported_to_model() {
+    let (s, mut rx, requests) = start(vec![
+        vec![tool_use("c1", "bash", json!({ "command": "echo nope" })), done(StopReason::ToolUse)],
+        vec![text("ok"), done(StopReason::EndTurn)],
+    ]);
+    next(&mut rx).await;
+    s.ops.send(Op::UserInput { text: "run".into() }).unwrap();
+
+    assert!(matches!(next(&mut rx).await, EventKind::ApprovalRequest { call_id, .. } if call_id == "c1"));
+    s.ops
+        .send(Op::Approval { call_id: "c1".into(), decision: ApprovalDecision::Deny })
+        .unwrap();
+
+    let events = until_turn_end(&mut rx).await;
+    assert!(matches!(&events[0], EventKind::ToolCallEnd { is_error: true, output, .. } if output == "denied by user"));
+    assert_eq!(events.last(), Some(&EventKind::TurnComplete));
+    assert_eq!(requests.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn approve_for_session_skips_later_prompts() {
+    let (s, mut rx, _) = start(vec![
+        vec![tool_use("c1", "bash", json!({ "command": "echo one" })), done(StopReason::ToolUse)],
+        vec![tool_use("c2", "bash", json!({ "command": "echo two" })), done(StopReason::ToolUse)],
+        vec![done(StopReason::EndTurn)],
+    ]);
+    next(&mut rx).await;
+    s.ops.send(Op::UserInput { text: "go".into() }).unwrap();
+
+    assert!(matches!(next(&mut rx).await, EventKind::ApprovalRequest { .. }));
+    s.ops
+        .send(Op::Approval { call_id: "c1".into(), decision: ApprovalDecision::ApproveForSession })
+        .unwrap();
+
+    let events = until_turn_end(&mut rx).await;
+    assert!(!events.iter().any(|e| matches!(e, EventKind::ApprovalRequest { .. })));
+    let outputs: Vec<_> = events
+        .iter()
+        .filter_map(|e| match e {
+            EventKind::ToolCallEnd { output, .. } => Some(output.trim()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(outputs, ["one", "two"]);
+}
+
+#[tokio::test]
+async fn interrupt_while_awaiting_approval_aborts_turn_and_keeps_history_valid() {
+    let (s, mut rx, requests) = start(vec![
+        vec![
+            tool_use("c1", "bash", json!({ "command": "true" })),
+            tool_use("c2", "bash", json!({ "command": "true" })),
+            done(StopReason::ToolUse),
+        ],
+        vec![text("again"), done(StopReason::EndTurn)],
+    ]);
+    next(&mut rx).await;
+    s.ops.send(Op::UserInput { text: "go".into() }).unwrap();
+    assert!(matches!(next(&mut rx).await, EventKind::ApprovalRequest { .. }));
+
+    s.ops.send(Op::Interrupt).unwrap();
+    assert_eq!(until_turn_end(&mut rx).await.last(), Some(&EventKind::TurnAborted { reason: "interrupted".into() }));
+
+    // Next turn must carry a tool_result for every tool_use.
+    s.ops.send(Op::UserInput { text: "continue".into() }).unwrap();
+    until_turn_end(&mut rx).await;
+    let requests = requests.lock().unwrap();
+    let results = &requests[1].messages[2];
+    assert_eq!(results.role, Role::User);
+    assert_eq!(results.content.len(), 2);
+}

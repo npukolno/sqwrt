@@ -9,11 +9,11 @@ license = "MIT OR Apache-2.0"
 rust-version = "1.85"
 
 [workspace.dependencies]
-myxo-protocol = { path = "crates/myxo-protocol" }
-myxo-llm = { path = "crates/myxo-llm" }
-myxo-tools = { path = "crates/myxo-tools" }
-myxo-core = { path = "crates/myxo-core" }
-myxo-providers = { path = "crates/myxo-providers" }
+sqwrt-protocol = { path = "crates/sqwrt-protocol" }
+sqwrt-llm = { path = "crates/sqwrt-llm" }
+sqwrt-tools = { path = "crates/sqwrt-tools" }
+sqwrt-core = { path = "crates/sqwrt-core" }
+sqwrt-providers = { path = "crates/sqwrt-providers" }
 
 anyhow = "1"
 async-stream = "0.3"

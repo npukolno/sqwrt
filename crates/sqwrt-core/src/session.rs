@@ -1,0 +1,287 @@
+use std::collections::{HashSet, VecDeque};
+use std::sync::Arc;
+
+use futures::StreamExt;
+use sqwrt_llm::{ContentBlock, LlmError, Message, Provider, Request, Role, StreamEvent};
+use sqwrt_protocol::{ApprovalDecision, Event, EventKind, Op, SessionId};
+use sqwrt_tools::{ToolContext, ToolRegistry};
+use serde_json::Value;
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+use tokio::task::JoinHandle;
+
+use crate::policy::{Policy, Verdict};
+
+/// Everything needed to start a session.
+pub struct Agent {
+    pub provider: Arc<dyn Provider>,
+    pub model: String,
+    pub tools: ToolRegistry,
+    pub policy: Policy,
+    pub system: Option<String>,
+    pub ctx: ToolContext,
+    pub max_tokens: u32,
+}
+
+pub struct SessionHandle {
+    pub id: SessionId,
+    pub ops: UnboundedSender<Op>,
+    pub task: JoinHandle<()>,
+}
+
+impl Agent {
+    /// Spawn a session task. Events go to `events`, which may be shared by
+    /// many sessions (a parent and its subagents).
+    pub fn spawn(self, events: UnboundedSender<Event>, parent: Option<SessionId>) -> SessionHandle {
+        let id = SessionId::new();
+        let (ops_tx, ops_rx) = unbounded_channel();
+        let session = Session {
+            id,
+            agent: self,
+            events,
+            history: Vec::new(),
+            approved_tools: HashSet::new(),
+            queued: VecDeque::new(),
+        };
+        let task = tokio::spawn(session.run(parent, ops_rx));
+        SessionHandle { id, ops: ops_tx, task }
+    }
+}
+
+#[derive(Debug)]
+enum TurnError {
+    Interrupted,
+    Llm(LlmError),
+}
+
+impl From<LlmError> for TurnError {
+    fn from(e: LlmError) -> Self {
+        Self::Llm(e)
+    }
+}
+
+struct ToolCall {
+    id: String,
+    name: String,
+    input: Value,
+}
+
+struct Session {
+    id: SessionId,
+    agent: Agent,
+    events: UnboundedSender<Event>,
+    history: Vec<Message>,
+    approved_tools: HashSet<String>,
+    /// Ops that arrived mid-turn and wait for the turn to finish.
+    queued: VecDeque<Op>,
+}
+
+impl Session {
+    fn emit(&self, kind: EventKind) {
+        // A closed bus means nobody is listening; the session just keeps going
+        // until its op channel closes.
+        let _ = self.events.send(Event { session: self.id, kind });
+    }
+
+    async fn run(mut self, parent: Option<SessionId>, mut ops: UnboundedReceiver<Op>) {
+        self.emit(EventKind::SessionStarted { parent });
+        loop {
+            let op = match self.queued.pop_front() {
+                Some(op) => op,
+                None => match ops.recv().await {
+                    Some(op) => op,
+                    None => break,
+                },
+            };
+            // Approvals and interrupts outside a turn are stale; drop them.
+            let Op::UserInput { text } = op else { continue };
+
+            self.history.push(Message::user_text(text));
+            match self.turn(&mut ops).await {
+                Ok(()) => self.emit(EventKind::TurnComplete),
+                Err(TurnError::Interrupted) => {
+                    self.emit(EventKind::TurnAborted { reason: "interrupted".into() })
+                }
+                Err(TurnError::Llm(e)) => self.emit(EventKind::TurnAborted { reason: e.to_string() }),
+            }
+        }
+    }
+
+    /// Sample, run tools, feed results back, repeat until the model stops calling tools.
+    async fn turn(&mut self, ops: &mut UnboundedReceiver<Op>) -> Result<(), TurnError> {
+        loop {
+            let request = Request {
+                model: self.agent.model.clone(),
+                system: self.agent.system.clone(),
+                messages: self.history.clone(),
+                tools: self.agent.tools.specs(),
+                max_tokens: self.agent.max_tokens,
+            };
+            let mut stream = self.agent.provider.stream(request);
+            let mut text = String::new();
+            let mut calls = Vec::new();
+
+            loop {
+                tokio::select! {
+                    ev = stream.next() => match ev {
+                        None | Some(Ok(StreamEvent::Done { .. })) => break,
+                        Some(Ok(StreamEvent::TextDelta(delta))) => {
+                            self.emit(EventKind::TextDelta { text: delta.clone() });
+                            text.push_str(&delta);
+                        }
+                        Some(Ok(StreamEvent::ToolUse { id, name, input })) => {
+                            calls.push(ToolCall { id, name, input });
+                        }
+                        Some(Err(e)) => return Err(e.into()),
+                    },
+                    op = ops.recv() => {
+                        if let Err(e) = on_midturn(op, &mut self.queued) {
+                            // Keep what the model already said; drop half-formed tool calls.
+                            if !text.is_empty() {
+                                self.history.push(Message {
+                                    role: Role::Assistant,
+                                    content: vec![ContentBlock::Text { text }],
+                                });
+                            }
+                            return Err(e);
+                        }
+                    }
+                }
+            }
+
+            let mut content = Vec::new();
+            if !text.is_empty() {
+                content.push(ContentBlock::Text { text });
+            }
+            content.extend(calls.iter().map(|c| ContentBlock::ToolUse {
+                id: c.id.clone(),
+                name: c.name.clone(),
+                input: c.input.clone(),
+            }));
+            // APIs reject empty messages; a silent reply leaves no trace.
+            if !content.is_empty() {
+                self.history.push(Message { role: Role::Assistant, content });
+            }
+
+            if calls.is_empty() {
+                return Ok(());
+            }
+
+            // Every tool_use needs a tool_result, even when interrupted,
+            // or the next request is malformed.
+            let mut results = Vec::with_capacity(calls.len());
+            let mut interrupted = false;
+            for call in calls {
+                if interrupted {
+                    results.push(tool_result(call.id, "interrupted".into(), true));
+                    continue;
+                }
+                let id = call.id.clone();
+                match self.execute(call, ops).await {
+                    Ok(block) => results.push(block),
+                    Err(TurnError::Interrupted) => {
+                        interrupted = true;
+                        results.push(tool_result(id, "interrupted".into(), true));
+                    }
+                    Err(e) => return Err(e),
+                }
+            }
+            self.history.push(Message { role: Role::User, content: results });
+            if interrupted {
+                return Err(TurnError::Interrupted);
+            }
+        }
+    }
+
+    async fn execute(
+        &mut self,
+        call: ToolCall,
+        ops: &mut UnboundedReceiver<Op>,
+    ) -> Result<ContentBlock, TurnError> {
+        let Some(tool) = self.agent.tools.get(&call.name) else {
+            let msg = format!("unknown tool `{}`", call.name);
+            return Ok(self.finish(call.id, msg, true));
+        };
+
+        let verdict = if self.approved_tools.contains(&call.name) {
+            Verdict::Allow
+        } else {
+            self.agent.policy.check(tool.as_ref())
+        };
+        match verdict {
+            Verdict::Allow => {}
+            Verdict::Deny => return Ok(self.finish(call.id, "denied by policy".into(), true)),
+            Verdict::Ask => {
+                self.emit(EventKind::ApprovalRequest {
+                    call_id: call.id.clone(),
+                    tool: call.name.clone(),
+                    input: call.input.clone(),
+                });
+                match self.await_approval(&call.id, ops).await? {
+                    ApprovalDecision::Approve => {}
+                    ApprovalDecision::ApproveForSession => {
+                        self.approved_tools.insert(call.name.clone());
+                    }
+                    ApprovalDecision::Deny => {
+                        return Ok(self.finish(call.id, "denied by user".into(), true));
+                    }
+                }
+            }
+        }
+
+        self.emit(EventKind::ToolCallBegin {
+            call_id: call.id.clone(),
+            tool: call.name.clone(),
+            input: call.input.clone(),
+        });
+        let out = {
+            let fut = tool.run(call.input, &self.agent.ctx);
+            tokio::pin!(fut);
+            loop {
+                tokio::select! {
+                    out = &mut fut => break out,
+                    op = ops.recv() => on_midturn(op, &mut self.queued)?,
+                }
+            }
+        };
+        Ok(self.finish(call.id, out.content, out.is_error))
+    }
+
+    async fn await_approval(
+        &mut self,
+        call_id: &str,
+        ops: &mut UnboundedReceiver<Op>,
+    ) -> Result<ApprovalDecision, TurnError> {
+        loop {
+            match ops.recv().await {
+                Some(Op::Approval { call_id: id, decision }) if id == call_id => return Ok(decision),
+                op => on_midturn(op, &mut self.queued)?,
+            }
+        }
+    }
+
+    fn finish(&self, call_id: String, output: String, is_error: bool) -> ContentBlock {
+        self.emit(EventKind::ToolCallEnd {
+            call_id: call_id.clone(),
+            output: output.clone(),
+            is_error,
+        });
+        tool_result(call_id, output, is_error)
+    }
+}
+
+/// Handle an op that arrives while a turn is running.
+fn on_midturn(op: Option<Op>, queued: &mut VecDeque<Op>) -> Result<(), TurnError> {
+    match op {
+        None | Some(Op::Interrupt) => Err(TurnError::Interrupted),
+        Some(op @ Op::UserInput { .. }) => {
+            queued.push_back(op);
+            Ok(())
+        }
+        // Approval for a call we are not waiting on.
+        Some(Op::Approval { .. }) => Ok(()),
+    }
+}
+
+fn tool_result(tool_use_id: String, content: String, is_error: bool) -> ContentBlock {
+    ContentBlock::ToolResult { tool_use_id, content, is_error }
+}

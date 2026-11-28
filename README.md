@@ -1,4 +1,4 @@
-# myxo
+# sqwrt
 
 A coding agent harness in Rust.
 
@@ -7,23 +7,23 @@ spreads into every corridor, thickens the tubes that lead to food and lets the
 dead ends wither. Put oat flakes where Tokyo's suburbs are and it grows a
 network close to the real rail map.
 
-That is the idea of myxo: explore wide, reinforce what works, prune the rest.
+That is the idea of sqwrt: explore wide, reinforce what works, prune the rest.
 The same goes for where it gets its intelligence: any endpoint, any number of
 accounts, routed around rate limits.
 
 ## Providers
 
-No per-vendor code and no config files to hand-edit. Give myxo a URL and a key;
+No per-vendor code and no config files to hand-edit. Give sqwrt a URL and a key;
 it finds the API base, detects the protocol and pulls the model list.
 
 ```sh
-myxo provider add --url https://openrouter.ai/api      # prompts for the key
-myxo provider add --url http://localhost:11434          # ollama, no key
-myxo provider account add openrouter                    # second key → pool
-myxo provider strategy openrouter round-robin
-myxo models openrouter
-myxo use openrouter/anthropic/claude-sonnet-4.5
-myxo "explain this repo"
+sqwrt provider add --url https://openrouter.ai/api      # prompts for the key
+sqwrt provider add --url http://localhost:11434          # ollama, no key
+sqwrt provider account add openrouter                    # second key → pool
+sqwrt provider strategy openrouter round-robin
+sqwrt models openrouter
+sqwrt use openrouter/anthropic/claude-sonnet-4.5
+sqwrt "explain this repo"
 ```
 
 A provider holds a **pool** of accounts. A rate-limited account (429) cools
@@ -31,12 +31,12 @@ down for `retry-after`; a rejected one (401/403/402) is set aside; the request
 moves to the next account before any output is streamed. Strategies:
 `fill-first` (default) and `round-robin`.
 
-State lives in `$MYXO_HOME` (default `~/.config/myxo`): `config.toml` and
+State lives in `$SQWRT_HOME` (default `~/.config/sqwrt`): `config.toml` and
 `credentials.toml` (mode 0600).
 
 ## Glossary
 
-| myxo           | means                                                    |
+| sqwrt           | means                                                    |
 |----------------|----------------------------------------------------------|
 | plasmodium     | the main agent session                                   |
 | hyphae         | subagents: child sessions with their own context and policy |
@@ -48,12 +48,12 @@ State lives in `$MYXO_HOME` (default `~/.config/myxo`): `config.toml` and
 
 ```
 crates/
-  myxo-protocol   Op (client → core) / Event (core → client), tagged by SessionId
-  myxo-llm        Provider trait and provider-agnostic message types
-  myxo-tools      Tool trait, registry, built-in tools
-  myxo-providers  wire adapters, discovery, account pools, store
-  myxo-core       agent loop, sessions, approval policy
-  myxo-cli        the `myxo` binary
+  sqwrt-protocol   Op (client → core) / Event (core → client), tagged by SessionId
+  sqwrt-llm        Provider trait and provider-agnostic message types
+  sqwrt-tools      Tool trait, registry, built-in tools
+  sqwrt-providers  wire adapters, discovery, account pools, store
+  sqwrt-core       agent loop, sessions, approval policy
+  sqwrt-cli        the `sqwrt` binary
 ```
 
 The core never talks to a terminal. It takes `Op`s and emits `Event`s, so the
