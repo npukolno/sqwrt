@@ -40,12 +40,16 @@ fn token_url() -> String {
     format!("{}{TOKEN_PATH}", AUTH_BASE.get().map_or("https://oauth2.googleapis.com", |b| b.as_str()))
 }
 
-/// The OAuth client Gemini CLI is registered with. Google treats it as an
-/// installed app, so the secret is public by design.
-const CLIENT_ID: &str = "681255809395-oo8ft2oprdrnp9e3aqf6av3hmdib135j.apps.googleusercontent.com";
+/// The OAuth client the Antigravity app itself is registered with. Google
+/// gates the Cloud Code backend on it: a token minted by any other client is
+/// answered 403 `PERMISSION_DENIED`. Like every installed app's secret, this
+/// one is public by design and ships inside the binary.
+const CLIENT_ID: &str = "1071006060591-tmhssin2h21lcre235vtolojh4g403ep.apps.googleusercontent.com";
 const CLIENT_SECRET: &str = "REDACTED";
 const SCOPES: &str = "openid \
                       https://www.googleapis.com/auth/cloud-platform \
+                      https://www.googleapis.com/auth/cclog \
+                      https://www.googleapis.com/auth/experimentsandconfigs \
                       https://www.googleapis.com/auth/userinfo.email \
                       https://www.googleapis.com/auth/userinfo.profile";
 const CALLBACK: &str = "/oauth2callback";
@@ -697,7 +701,7 @@ mod tests {
         let login = Login::start(None).await.unwrap();
         let url = login.url().to_owned();
         assert!(url.starts_with(AUTHORIZE), "{url}");
-        for part in ["client_id=681255809395", "code_challenge_method=S256", "access_type=offline", "prompt=consent"] {
+        for part in ["client_id=1071006060591", "code_challenge_method=S256", "access_type=offline", "prompt=consent"] {
             assert!(url.contains(part), "{part} in {url}");
         }
         assert!(url.contains("cloud-platform"));
