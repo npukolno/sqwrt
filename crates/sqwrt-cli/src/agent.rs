@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 
 use anyhow::Result;
 use sqwrt_core::{Agent, ModelResolver, Policy};
+use sqwrt_mcp::Mcp;
 use sqwrt_protocol::Mode;
 use sqwrt_llm::Provider;
 use sqwrt_providers::{Pool, Store};
@@ -60,12 +61,18 @@ pub fn sessions(store: &Store, cwd: &std::path::Path) -> Sessions {
     Sessions::for_dir(store.dir(), cwd)
 }
 
-pub fn build(resolver: Arc<StoreResolver>, model_ref: &str, cwd: PathBuf) -> Result<Agent> {
+/// Connect to the MCP servers configured for `cwd`, in the background.
+pub fn mcp(store: &Store, cwd: &std::path::Path) -> Arc<Mcp> {
+    Mcp::start(store.dir(), cwd)
+}
+
+pub fn build(resolver: Arc<StoreResolver>, mcp: &Arc<Mcp>, model_ref: &str, cwd: PathBuf) -> Result<Agent> {
     let (provider, model) = resolver.resolve(model_ref).map_err(anyhow::Error::msg)?;
     let journal = Arc::new(sessions(&resolver.store, &cwd));
     let context = Arc::new(Context::new(resolver.store.dir(), &cwd));
     let mut tools = ToolRegistry::builtins();
     tools.register(Arc::new(Remember(context.clone())));
+    tools.add_source(mcp.clone());
     let skills = crate::skills::discover(resolver.store.dir(), &cwd);
     let skill_list = crate::skills::render(&skills);
     if !skills.is_empty() {

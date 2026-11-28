@@ -12,6 +12,7 @@ use ratatui::text::Line;
 use serde_json::Value;
 use sqwrt_core::SessionHandle;
 use sqwrt_llm::{ContentBlock, Message, Role};
+use sqwrt_mcp::{Mcp, Status};
 use sqwrt_protocol::{ApprovalDecision, Event, EventKind, Mode, Op, SessionId};
 use sqwrt_providers::{Discovered, ModelInfo, Store};
 use tokio::sync::mpsc::UnboundedSender;
@@ -30,7 +31,7 @@ use crate::providers::{
 pub const APPROVAL_CHOICES: [ApprovalDecision; 3] =
     [ApprovalDecision::Approve, ApprovalDecision::ApproveForSession, ApprovalDecision::Deny];
 
-pub const COMMANDS: [(&str, &str); 9] = [
+pub const COMMANDS: [(&str, &str); 10] = [
     ("/model", "switch model"),
     ("/providers", "add and manage providers"),
     ("/resume", "pick up a past session from this folder"),
@@ -39,6 +40,7 @@ pub const COMMANDS: [(&str, &str); 9] = [
     ("/help", "keys and commands"),
     ("/memory", "instructions and remembered facts"),
     ("/skills", "skills this folder can use"),
+    ("/mcp", "MCP servers and their tools"),
     ("/quit", "exit"),
 ];
 
@@ -117,6 +119,8 @@ pub enum Overlay {
     Memory { selected: usize, confirm: bool },
     /// The skills list; the selected row.
     Skills(usize),
+    /// MCP servers; the selected row.
+    Mcp(usize),
     /// Keys and commands; the selected command row.
     Help(usize),
 }
@@ -163,6 +167,10 @@ pub struct App {
     pub has_providers: bool,
     /// Skills visible from this folder, for `/name` and the skills popup.
     pub skills: Vec<Skill>,
+    /// MCP servers of this folder, shared by every session.
+    pub mcp: Arc<Mcp>,
+    /// Failed servers already reported, so each failure is told once.
+    mcp_failed: Vec<String>,
     /// How tool calls get permission; shift+tab cycles it.
     pub mode: Mode,
     /// Started with --yolo, so bypass is one of the modes.
@@ -188,10 +196,12 @@ impl App {
         bg_tx: UnboundedSender<Bg>,
     ) -> anyhow::Result<Self> {
         let resolver = Arc::new(StoreResolver::new(store.clone()));
+        let cwd = std::env::current_dir()?;
+        let mcp = agent::mcp(&store, &cwd);
         let mut app = Self {
             store,
             resolver,
-            cwd: std::env::current_dir()?,
+            cwd,
             model: None,
             session: None,
             events_tx,
@@ -212,6 +222,8 @@ impl App {
             quit: false,
             has_providers: false,
             skills: Vec::new(),
+            mcp,
+            mcp_failed: Vec::new(),
             mode: if yolo { Mode::Bypass } else { Mode::Default },
             yolo,
             approval_reason: None,
@@ -301,6 +313,7 @@ impl App {
         if self.toast.as_ref().is_some_and(|t| t.at.elapsed() > TOAST_TTL) {
             self.toast = None;
         }
+        self.report_mcp_failures();
         true
     }
 
@@ -331,7 +344,7 @@ impl App {
     // ── sessions ────────────────────────────────────────────────────────
 
     fn start_session(&mut self, model_ref: &str) -> bool {
-        match agent::build(self.resolver.clone(), model_ref, self.cwd.clone()) {
+        match agent::build(self.resolver.clone(), &self.mcp, model_ref, self.cwd.clone()) {
             Ok(mut agent) => {
                 agent.mode = self.mode;
                 self.session = Some(agent.spawn(self.events_tx.clone(), None));
@@ -781,6 +794,7 @@ impl App {
             "/help" => self.overlay = Some(Overlay::Help(0)),
             "/memory" => self.open_memory(),
             "/skills" => self.open_skills(),
+            "/mcp" => self.open_mcp(),
             "/quit" => self.quit = true,
             _ => {}
         }
@@ -938,6 +952,49 @@ impl App {
         self.send_input(line.to_owned(), text);
     }
 
+    // ── mcp ─────────────────────────────────────────────────────────────
+
+    fn open_mcp(&mut self) {
+        if self.mcp.servers().is_empty() && self.mcp.config_errors().is_empty() {
+            return self.toast("no MCP servers — add them to .mcp.json or ~/.config/sqwrt/mcp.json", Level::Info);
+        }
+        self.overlay = Some(Overlay::Mcp(0));
+    }
+
+    fn on_mcp_key(&mut self, key: KeyEvent) {
+        let n = self.mcp.servers().len();
+        let Some(Overlay::Mcp(sel)) = &mut self.overlay else { return };
+        match key.code {
+            KeyCode::Esc => self.overlay = None,
+            KeyCode::Up => *sel = sel.saturating_sub(1),
+            KeyCode::Down => *sel = (*sel + 1).min(n.saturating_sub(1)),
+            KeyCode::Enter | KeyCode::Char('r') => {
+                let i = *sel;
+                self.reconnect_mcp(i);
+            }
+            _ => {}
+        }
+    }
+
+    fn reconnect_mcp(&mut self, i: usize) {
+        if let Some(s) = self.mcp.servers().get(i) {
+            self.mcp_failed.retain(|n| *n != s.name);
+            self.mcp.reconnect(&s.name);
+        }
+    }
+
+    /// A toast the first time a server fails; /mcp has the details.
+    fn report_mcp_failures(&mut self) {
+        let failed: Vec<String> =
+            self.mcp.servers().into_iter().filter(|s| matches!(s.status, Status::Failed(_))).map(|s| s.name).collect();
+        let new: Vec<&String> = failed.iter().filter(|n| !self.mcp_failed.contains(n)).collect();
+        if !new.is_empty() {
+            let names = new.iter().map(|n| n.as_str()).collect::<Vec<_>>().join(", ");
+            self.toast(format!("MCP server {names} failed · /mcp"), Level::Error);
+        }
+        self.mcp_failed = failed;
+    }
+
     // ── sessions ────────────────────────────────────────────────────────
 
     fn open_sessions(&mut self) {
@@ -983,7 +1040,7 @@ impl App {
             Ok(h) => h,
             Err(e) => return self.toast(format!("{e:#}"), Level::Error),
         };
-        let mut agent = match agent::build(self.resolver.clone(), &model, self.cwd.clone()) {
+        let mut agent = match agent::build(self.resolver.clone(), &self.mcp, &model, self.cwd.clone()) {
             Ok(a) => a,
             Err(e) => return self.toast(format!("{e:#}"), Level::Error),
         };
@@ -1266,6 +1323,7 @@ impl App {
             Some(Overlay::Sessions(_)) => self.on_sessions_key(key),
             Some(Overlay::Memory { .. }) => self.on_memory_key(key),
             Some(Overlay::Skills(_)) => self.on_skills_key(key),
+            Some(Overlay::Mcp(_)) => self.on_mcp_key(key),
             None => {}
         }
     }
@@ -1320,6 +1378,9 @@ impl App {
                 Some(Overlay::Skills(sel)) => {
                     *sel = sel.saturating_add_signed(scroll).min(self.skills.len().saturating_sub(1));
                 }
+                Some(Overlay::Mcp(sel)) => {
+                    *sel = sel.saturating_add_signed(scroll).min(self.mcp.servers().len().saturating_sub(1));
+                }
                 Some(Overlay::Sessions(p)) => {
                     let n = p.filtered().len();
                     p.selected = p.selected.saturating_add_signed(scroll).min(n.saturating_sub(1));
@@ -1351,7 +1412,7 @@ impl App {
                     match &mut self.overlay {
                         Some(Overlay::Models(p)) => p.selected = i,
                         Some(Overlay::Providers(d)) if d.selected != i => d.select(i),
-                        Some(Overlay::Help(sel)) | Some(Overlay::Skills(sel)) => *sel = i,
+                        Some(Overlay::Help(sel)) | Some(Overlay::Skills(sel)) | Some(Overlay::Mcp(sel)) => *sel = i,
                         Some(Overlay::Sessions(p)) => p.selected = i,
                         Some(Overlay::Memory { selected, confirm }) if *selected != i => (*selected, *confirm) = (i, false),
                         _ => {}
@@ -1376,6 +1437,7 @@ impl App {
             Hit::Row(i) => match &mut self.overlay {
                 Some(Overlay::Help(_)) => self.help_run(i),
                 Some(Overlay::Skills(_)) => self.pick_skill(i),
+                Some(Overlay::Mcp(_)) => self.reconnect_mcp(i),
                 Some(Overlay::Sessions(p)) => {
                     p.selected = i;
                     self.pick_session();

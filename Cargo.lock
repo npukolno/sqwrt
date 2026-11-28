@@ -2197,6 +2197,7 @@ dependencies = [
  "serde_json",
  "sqwrt-core",
  "sqwrt-llm",
+ "sqwrt-mcp",
  "sqwrt-protocol",
  "sqwrt-providers",
  "sqwrt-tools",
@@ -2224,6 +2225,20 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "sqwrt-mcp"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "eventsource-stream",
+ "futures",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sqwrt-tools",
+ "tokio",
 ]
 
 [[package]]

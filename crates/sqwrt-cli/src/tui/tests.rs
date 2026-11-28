@@ -49,8 +49,9 @@ fn app(store: Store) -> App {
     let (bg, _bg_rx) = unbounded_channel();
     std::mem::forget((_rx, _bg_rx));
     let mut app = App::new(store, None, false, tx, bg).unwrap();
-    // Keep tests independent of the skills installed on this machine.
+    // Keep tests independent of the skills and MCP servers on this machine.
     app.skills.clear();
+    app.mcp = sqwrt_mcp::Mcp::with_servers(vec![], vec![], &app.cwd);
     app
 }
 
@@ -386,5 +387,60 @@ async fn skills_show_up_as_commands_and_run_with_their_instructions() {
     assert!(s.contains(" skills ") && s.contains("review") && s.contains("project"));
     key(&mut app, KeyCode::Enter);
     assert_eq!(app.input.text(), "/review ");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn mcp_popup_shows_servers_and_reports_failures() {
+    use sqwrt_mcp::{Mcp, ServerConfig, Transport};
+
+    let dir = std::env::temp_dir().join(format!("sqwrt-tui-mcp-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let script = dir.join("server.py");
+    std::fs::write(
+        &script,
+        r#"
+import sys, json
+for line in sys.stdin:
+    m = json.loads(line)
+    r = {"initialize": {"protocolVersion": "2025-06-18", "serverInfo": {"name": "fake"}},
+         "tools/list": {"tools": [{"name": "echo", "inputSchema": {"type": "object"}}]}}.get(m.get("method"))
+    if r is not None:
+        print(json.dumps({"jsonrpc": "2.0", "id": m["id"], "result": r}), flush=True)
+"#,
+    )
+    .unwrap();
+    let server = |name: &str, command: &str, args: Vec<String>| ServerConfig {
+        name: name.into(),
+        transport: Transport::Stdio { command: command.into(), args, env: Default::default() },
+        origin: dir.join(".mcp.json"),
+    };
+    let mut app = app(store(&[]));
+    app.mcp = Mcp::with_servers(
+        vec![server("fake", "python3", vec![script.display().to_string()]), server("gone", "sqwrt-no-such-server", vec![])],
+        vec![],
+        &dir,
+    );
+    app.mcp.ready(std::time::Duration::from_secs(10)).await;
+
+    app.on_tick();
+    assert!(app.toast.as_ref().is_some_and(|t| t.text == "MCP server gone failed · /mcp"));
+    app.toast = None;
+    app.on_tick();
+    assert!(app.toast.is_none(), "a failure is reported once");
+
+    typed(&mut app, "/mcp");
+    key(&mut app, KeyCode::Enter);
+    let s = screen(&mut app);
+    println!("{s}");
+    assert!(s.contains(" mcp ") && s.contains("fake") && s.contains("1 tool") && s.contains("project"));
+    assert!(s.contains("gone") && s.contains("failed"));
+    assert!(s.contains("python3") && s.contains("echo"), "the selected server's command and tools");
+
+    key(&mut app, KeyCode::Down);
+    let s = screen(&mut app);
+    assert!(s.contains("sqwrt-no-such-server"), "the error of the failed one:\n{s}");
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(app.mcp.servers()[1].status, sqwrt_mcp::Status::Connecting, "enter reconnects");
     let _ = std::fs::remove_dir_all(&dir);
 }

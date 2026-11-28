@@ -34,6 +34,7 @@ pub fn draw(f: &mut Frame, app: &App, area: Rect, hits: &mut Hits) -> Option<Rec
         Overlay::Sessions(p) => (plain("resume"), sessions(p, inner_w)),
         Overlay::Memory { selected, confirm } => (plain("memory"), memory(app, *selected, *confirm, inner_w)),
         Overlay::Skills(sel) => (plain("skills"), skills(app, *sel, inner_w)),
+        Overlay::Mcp(sel) => (plain("mcp"), mcp(app, *sel, inner_w)),
     };
 
     let h = (body.lines.len() as u16 + 4).min(area.height.saturating_sub(2));
@@ -279,6 +280,77 @@ fn skills(app: &App, selected: usize, width: usize) -> Body {
     }
     b.blank();
     b.line(Line::from(dim("enter puts /name in the prompt · the agent also loads them by itself")));
+    b
+}
+
+// ── mcp ─────────────────────────────────────────────────────────────────
+
+/// Lines of detail under the list: an error or the tool names.
+const MCP_DETAIL: usize = 3;
+
+fn mcp(app: &App, selected: usize, width: usize) -> Body {
+    use sqwrt_mcp::Status;
+    let mut b = Body::default();
+    let servers = app.mcp.servers();
+    let w = servers.iter().map(|s| s.name.width()).max().unwrap_or(0).min(24);
+    let first = selected.saturating_sub(SKILL_ROWS - 1);
+    for (i, s) in servers.iter().enumerate().skip(first).take(SKILL_ROWS) {
+        let sel = i == selected;
+        let (glyph, state) = match &s.status {
+            Status::Connecting => (
+                Span::styled(SPINNER[app.tick % SPINNER.len()], theme::fg(ACCENT)),
+                dim("connecting…"),
+            ),
+            Status::Ready => (
+                Span::styled("●", theme::fg(ACCENT)),
+                dim(match s.tools.len() {
+                    1 => "1 tool".to_owned(),
+                    n => format!("{n} tools"),
+                }),
+            ),
+            Status::Failed(_) => (Span::styled("✕", theme::fg(ERR)), Span::styled("failed", theme::fg(ERR))),
+        };
+        let scope = if s.origin.file_name().is_some_and(|f| f == ".mcp.json") { "project" } else { "user" };
+        let tag = format!("{scope:>9}");
+        let room = width.saturating_sub(2 + 2 + w + 2 + state.content.width() + tag.width());
+        b.row(
+            Line::from(vec![
+                marker(sel),
+                glyph,
+                Span::raw(" "),
+                item(format!("{:<w$}  ", cut(&s.name, w)), sel),
+                state,
+                Span::raw(" ".repeat(room)),
+                dim(tag),
+            ]),
+            Hit::Row(i),
+        );
+    }
+
+    if let Some(s) = servers.get(selected) {
+        b.blank();
+        b.line(Line::from(dim(cut(&s.target, width))));
+        let (text, style) = match &s.status {
+            Status::Failed(why) => (why.clone(), theme::fg(ERR)),
+            Status::Ready if s.tools.is_empty() => ("no tools".to_owned(), theme::fg(MUTED)),
+            Status::Ready => (s.tools.join(", "), theme::fg(TEXT)),
+            Status::Connecting => (String::new(), theme::fg(MUTED)),
+        };
+        let mut lines = super::wrap::wrap(Line::from(Span::styled(text, style)), width, 0);
+        if lines.len() > MCP_DETAIL {
+            lines.truncate(MCP_DETAIL);
+            lines.push(Line::from(dim("…")));
+        }
+        for l in lines {
+            b.line(l);
+        }
+    }
+    for e in app.mcp.config_errors() {
+        b.blank();
+        b.line(Line::from(Span::styled(cut(e, width), theme::fg(ERR))));
+    }
+    b.blank();
+    b.line(Line::from(dim("enter reconnects · from .mcp.json and ~/.config/sqwrt/mcp.json")));
     b
 }
 

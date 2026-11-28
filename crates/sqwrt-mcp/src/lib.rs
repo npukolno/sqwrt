@@ -1,0 +1,404 @@
+//! MCP client: connects to the servers in `.mcp.json` and hands their tools
+//! to the agent as `mcp__server__tool`. Servers connect in the background;
+//! their tools show up as soon as each one is ready, and a server that fails
+//! or exits just loses its tools.
+
+pub mod config;
+mod rpc;
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, Weak};
+use std::time::Duration;
+
+use anyhow::{Context, Result};
+use futures::future::BoxFuture;
+use serde_json::{Value, json};
+use sqwrt_tools::{Risk, Tool, ToolContext, ToolOutput, ToolSource};
+use tokio::sync::mpsc;
+
+pub use config::{ServerConfig, Transport};
+use rpc::{Connection, Notice};
+
+/// The newest protocol revision we speak; servers may answer with an older one.
+const PROTOCOL_VERSION: &str = "2025-06-18";
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+const CALL_TIMEOUT: Duration = Duration::from_secs(600);
+/// Tool output beyond this is cut, like the built-in tools do.
+const MAX_OUTPUT: usize = 100_000;
+/// Providers cap tool names at 64 characters.
+const MAX_NAME: usize = 64;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Status {
+    Connecting,
+    Ready,
+    Failed(String),
+}
+
+/// One server as the UI shows it.
+#[derive(Debug, Clone)]
+pub struct ServerInfo {
+    pub name: String,
+    /// The config file it came from.
+    pub origin: PathBuf,
+    /// The command line or URL.
+    pub target: String,
+    pub status: Status,
+    /// The server's own tool names.
+    pub tools: Vec<String>,
+    /// `name version` the server reported.
+    pub version: Option<String>,
+}
+
+struct Server {
+    config: ServerConfig,
+    status: Status,
+    conn: Option<Arc<Connection>>,
+    tools: Vec<Arc<McpTool>>,
+    version: Option<String>,
+    /// Bumped on reconnect so a stale connection's news is ignored.
+    generation: u64,
+}
+
+pub struct Mcp {
+    cwd: PathBuf,
+    servers: Mutex<Vec<Server>>,
+    errors: Vec<String>,
+}
+
+impl Mcp {
+    /// Read the server config visible from `cwd` and start connecting to
+    /// every server. Needs a tokio runtime.
+    pub fn start(home: &Path, cwd: &Path) -> Arc<Self> {
+        let (servers, errors) = config::load(home, cwd);
+        Self::with_servers(servers, errors, cwd)
+    }
+
+    pub fn with_servers(servers: Vec<ServerConfig>, errors: Vec<String>, cwd: &Path) -> Arc<Self> {
+        let mcp = Arc::new(Self {
+            cwd: cwd.to_owned(),
+            servers: Mutex::new(
+                servers
+                    .into_iter()
+                    .map(|config| Server {
+                        config,
+                        status: Status::Connecting,
+                        conn: None,
+                        tools: Vec::new(),
+                        version: None,
+                        generation: 0,
+                    })
+                    .collect(),
+            ),
+            errors,
+        });
+        let n = mcp.servers.lock().unwrap().len();
+        for i in 0..n {
+            Self::connect(&mcp, i, 0);
+        }
+        mcp
+    }
+
+    /// Problems with the config files themselves.
+    pub fn config_errors(&self) -> &[String] {
+        &self.errors
+    }
+
+    pub fn servers(&self) -> Vec<ServerInfo> {
+        self.servers
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|s| ServerInfo {
+                name: s.config.name.clone(),
+                origin: s.config.origin.clone(),
+                target: match &s.config.transport {
+                    Transport::Stdio { command, args, .. } => {
+                        std::iter::once(command).chain(args).cloned().collect::<Vec<_>>().join(" ")
+                    }
+                    Transport::Http { url, .. } => url.clone(),
+                },
+                status: s.status.clone(),
+                tools: s.tools.iter().map(|t| t.tool.clone()).collect(),
+                version: s.version.clone(),
+            })
+            .collect()
+    }
+
+    /// Drop the server's connection and connect again.
+    pub fn reconnect(self: &Arc<Self>, name: &str) {
+        let mut servers = self.servers.lock().unwrap();
+        let Some(i) = servers.iter().position(|s| s.config.name == name) else { return };
+        let s = &mut servers[i];
+        s.generation += 1;
+        s.status = Status::Connecting;
+        s.conn = None;
+        s.tools.clear();
+        let generation = s.generation;
+        drop(servers);
+        Self::connect(self, i, generation);
+    }
+
+    /// Wait until no server is still connecting, or `timeout` passes.
+    pub async fn ready(&self, timeout: Duration) {
+        let settled = async {
+            while self.servers.lock().unwrap().iter().any(|s| s.status == Status::Connecting) {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        };
+        let _ = tokio::time::timeout(timeout, settled).await;
+    }
+
+    fn connect(this: &Arc<Self>, index: usize, generation: u64) {
+        let weak = Arc::downgrade(this);
+        let config = this.servers.lock().unwrap()[index].config.clone();
+        let cwd = this.cwd.clone();
+        tokio::spawn(async move {
+            let (tx, mut notices) = mpsc::unbounded_channel();
+            let conn = match handshake(&config, &cwd, tx).await {
+                Ok((conn, version)) => {
+                    let conn = Arc::new(conn);
+                    let tools = list_tools(&conn, &config.name).await;
+                    let ok = update(&weak, index, generation, |s| match tools {
+                        Ok(tools) => {
+                            s.status = Status::Ready;
+                            s.tools = tools;
+                            s.version = version;
+                            s.conn = Some(conn.clone());
+                        }
+                        Err(e) => s.status = Status::Failed(explain(&e, &conn)),
+                    });
+                    if !ok {
+                        conn.close().await;
+                        return;
+                    }
+                    conn
+                }
+                Err(e) => {
+                    update(&weak, index, generation, |s| s.status = Status::Failed(format!("{e:#}")));
+                    return;
+                }
+            };
+            while let Some(notice) = notices.recv().await {
+                match notice {
+                    Notice::ToolsChanged => {
+                        if let Ok(tools) = list_tools(&conn, &config.name).await {
+                            update(&weak, index, generation, |s| s.tools = tools);
+                        }
+                    }
+                    Notice::Closed(why) => {
+                        update(&weak, index, generation, |s| {
+                            s.status = Status::Failed(why);
+                            s.conn = None;
+                            s.tools.clear();
+                        });
+                        return;
+                    }
+                }
+                if weak.strong_count() == 0 {
+                    return;
+                }
+            }
+        });
+    }
+}
+
+impl ToolSource for Mcp {
+    fn tools(&self) -> Vec<Arc<dyn Tool>> {
+        let servers = self.servers.lock().unwrap();
+        servers.iter().flat_map(|s| s.tools.iter().map(|t| t.clone() as Arc<dyn Tool>)).collect()
+    }
+}
+
+/// Apply `f` to the server unless it was reconnected or the manager is gone.
+fn update(weak: &Weak<Mcp>, index: usize, generation: u64, f: impl FnOnce(&mut Server)) -> bool {
+    let Some(mcp) = weak.upgrade() else { return false };
+    let mut servers = mcp.servers.lock().unwrap();
+    match servers.get_mut(index) {
+        Some(s) if s.generation == generation => {
+            f(s);
+            true
+        }
+        _ => false,
+    }
+}
+
+/// An error with the server's last stderr line, which usually says more.
+fn explain(e: &anyhow::Error, conn: &Connection) -> String {
+    match conn.stderr().last() {
+        Some(line) if !format!("{e:#}").contains(line.as_str()) => format!("{e:#} ({line})"),
+        _ => format!("{e:#}"),
+    }
+}
+
+async fn handshake(
+    config: &ServerConfig,
+    cwd: &Path,
+    notices: mpsc::UnboundedSender<Notice>,
+) -> Result<(Connection, Option<String>)> {
+    let conn = Connection::open(&config.transport, cwd, notices)?;
+    let params = json!({
+        "protocolVersion": PROTOCOL_VERSION,
+        "capabilities": {},
+        "clientInfo": { "name": "sqwrt", "version": env!("CARGO_PKG_VERSION") },
+    });
+    let init = match conn.request("initialize", params, CONNECT_TIMEOUT).await {
+        Ok(r) => r,
+        Err(e) => anyhow::bail!("{}", explain(&e, &conn)),
+    };
+    conn.notify("notifications/initialized", json!({})).await?;
+    let info = init.get("serverInfo");
+    let field = |k: &str| info.and_then(|i| i.get(k)).and_then(Value::as_str);
+    let version = field("name").map(|n| field("version").map_or(n.to_owned(), |v| format!("{n} {v}")));
+    Ok((conn, version))
+}
+
+async fn list_tools(conn: &Arc<Connection>, server: &str) -> Result<Vec<Arc<McpTool>>> {
+    let mut tools = Vec::new();
+    let mut cursor: Option<String> = None;
+    loop {
+        let params = cursor.as_ref().map_or(json!({}), |c| json!({ "cursor": c }));
+        let page = conn.request("tools/list", params, CONNECT_TIMEOUT).await?;
+        for t in page.get("tools").and_then(Value::as_array).context("tools/list answer without tools")? {
+            let Some(name) = t.get("name").and_then(Value::as_str) else { continue };
+            tools.push(Arc::new(McpTool::new(server, name, t, conn.clone())));
+        }
+        match page.get("nextCursor").and_then(Value::as_str) {
+            Some(c) if !c.is_empty() => cursor = Some(c.to_owned()),
+            _ => return Ok(tools),
+        }
+    }
+}
+
+/// `mcp__server__tool`, limited to the characters and length providers accept.
+pub fn tool_name(server: &str, tool: &str) -> String {
+    let clean = |s: &str| s.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }).collect::<String>();
+    let mut name = format!("mcp__{}__{}", clean(server), clean(tool));
+    name.truncate(MAX_NAME);
+    name
+}
+
+struct McpTool {
+    name: String,
+    /// The name the server knows it by.
+    tool: String,
+    description: String,
+    schema: Value,
+    risk: Risk,
+    conn: Arc<Connection>,
+}
+
+impl McpTool {
+    fn new(server: &str, tool: &str, spec: &Value, conn: Arc<Connection>) -> Self {
+        let text = |k: &str| spec.get(k).and_then(Value::as_str).filter(|s| !s.trim().is_empty());
+        let description = text("description").or(text("title")).map_or_else(
+            || format!("Tool `{tool}` of the MCP server `{server}`."),
+            |d| format!("{d}\n\n(MCP server `{server}`)"),
+        );
+        let mut schema = spec.get("inputSchema").cloned().filter(Value::is_object).unwrap_or_else(|| json!({}));
+        schema.as_object_mut().unwrap().entry("type").or_insert(json!("object"));
+        // Servers describe themselves; a read-only hint is the only thing that
+        // lets a call skip the question.
+        let read_only = spec.pointer("/annotations/readOnlyHint").and_then(Value::as_bool) == Some(true);
+        Self {
+            name: tool_name(server, tool),
+            tool: tool.to_owned(),
+            description,
+            schema,
+            risk: if read_only { Risk::ReadOnly } else { Risk::Exec },
+            conn,
+        }
+    }
+}
+
+impl Tool for McpTool {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn description(&self) -> &str {
+        &self.description
+    }
+
+    fn input_schema(&self) -> Value {
+        self.schema.clone()
+    }
+
+    fn risk(&self) -> Risk {
+        self.risk
+    }
+
+    fn run<'a>(&'a self, input: Value, _ctx: &'a ToolContext) -> BoxFuture<'a, ToolOutput> {
+        Box::pin(async move {
+            let arguments = if input.is_null() { json!({}) } else { input };
+            let params = json!({ "name": self.tool, "arguments": arguments });
+            match self.conn.request("tools/call", params, CALL_TIMEOUT).await {
+                Ok(result) => render(&result),
+                Err(e) => ToolOutput::err(format!("{e:#}")),
+            }
+        })
+    }
+}
+
+/// A `tools/call` result as text for the model.
+fn render(result: &Value) -> ToolOutput {
+    let mut parts = Vec::new();
+    for c in result.get("content").and_then(Value::as_array).into_iter().flatten() {
+        let s = |k: &str| c.get(k).and_then(Value::as_str).unwrap_or("");
+        parts.push(match s("type") {
+            "text" => s("text").to_owned(),
+            "image" | "audio" => format!("[{} {} not shown]", s("type"), s("mimeType")),
+            "resource" => match c.pointer("/resource/text").and_then(Value::as_str) {
+                Some(text) => text.to_owned(),
+                None => format!("[resource {}]", c.pointer("/resource/uri").and_then(Value::as_str).unwrap_or("")),
+            },
+            "resource_link" => format!("[link {}]", format!("{} {}", s("uri"), s("name")).trim()),
+            other => format!("[{other} content]"),
+        });
+    }
+    if parts.is_empty()
+        && let Some(structured) = result.get("structuredContent")
+    {
+        parts.push(structured.to_string());
+    }
+    let mut text = parts.join("\n");
+    if text.len() > MAX_OUTPUT {
+        let mut cut = MAX_OUTPUT;
+        while !text.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        let dropped = text.len() - cut;
+        text.truncate(cut);
+        text.push_str(&format!("\n… [truncated {dropped} bytes]"));
+    }
+    if result.get("isError").and_then(Value::as_bool) == Some(true) {
+        ToolOutput::err(text)
+    } else {
+        ToolOutput::ok(text)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_fit_providers() {
+        assert_eq!(tool_name("git hub", "search.issues"), "mcp__git_hub__search_issues");
+        assert_eq!(tool_name("s", &"x".repeat(100)).len(), MAX_NAME);
+    }
+
+    #[test]
+    fn renders_mixed_content() {
+        let out = render(&json!({
+            "content": [
+                { "type": "text", "text": "hello" },
+                { "type": "image", "mimeType": "image/png", "data": "…" },
+                { "type": "resource", "resource": { "uri": "file:///a", "text": "body" } },
+            ],
+            "isError": true,
+        }));
+        assert_eq!(out, ToolOutput::err("hello\n[image image/png not shown]\nbody"));
+        assert_eq!(render(&json!({ "content": [], "structuredContent": { "n": 1 } })), ToolOutput::ok("{\"n\":1}"));
+    }
+}

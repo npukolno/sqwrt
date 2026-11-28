@@ -13,6 +13,7 @@ path = "src/main.rs"
 [dependencies]
 sqwrt-core.workspace = true
 sqwrt-llm.workspace = true
+sqwrt-mcp.workspace = true
 sqwrt-protocol.workspace = true
 sqwrt-providers.workspace = true
 sqwrt-tools.workspace = true

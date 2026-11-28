@@ -13,13 +13,30 @@ use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
 use crate::agent::{self, StoreResolver};
 
+const MCP_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+
 pub async fn run(store: &Store, model: Option<String>, prompt: Option<String>, yolo: bool) -> Result<()> {
     let config = store.load_config()?;
     let model_ref = model
         .or_else(|| config.default_model.clone())
         .context("no model selected — pass `-m provider/model` or set one with `sqwrt use`")?;
     let resolver = Arc::new(StoreResolver::new(store.clone()));
-    let mut agent = agent::build(resolver, &model_ref, std::env::current_dir()?)?;
+    let cwd = std::env::current_dir()?;
+    // Unlike the TUI, a one-shot run has no later turn to pick up late
+    // servers, so wait for them before the first request.
+    let mcp = agent::mcp(store, &cwd);
+    mcp.ready(MCP_WAIT).await;
+    for e in mcp.config_errors() {
+        eprintln!("mcp: {e}");
+    }
+    for s in mcp.servers() {
+        match &s.status {
+            sqwrt_mcp::Status::Failed(why) => eprintln!("mcp: {}: {why}", s.name),
+            sqwrt_mcp::Status::Connecting => eprintln!("mcp: {}: still connecting after 30s", s.name),
+            sqwrt_mcp::Status::Ready => {}
+        }
+    }
+    let mut agent = agent::build(resolver, &mcp, &model_ref, cwd)?;
     if yolo {
         agent.mode = Mode::Bypass;
     }

@@ -37,6 +37,7 @@ follow the mouse and the wheel scrolls.
 | `/resume`            | pick up a past session from this folder |
 | `/memory` · `# fact` | instructions and remembered facts |
 | `/skills` · `/name`  | list skills, run one             |
+| `/mcp`               | MCP servers, their tools, reconnect |
 | ctrl+o · click       | expand tool output           |
 | y · a · n            | approve / always / deny a tool |
 | shift+tab            | cycle the permission mode    |
@@ -60,6 +61,28 @@ then instructions), the same format Claude uses. sqwrt looks in
 `.claude/skills` and `~/.claude/skills`. The model sees the list and loads
 one with its `skill` tool when it fits; you run one with `/name what for`,
 and `/skills` lists them.
+
+### MCP servers
+
+Servers come from the project's `.mcp.json` (at the repository root) and
+`$SQWRT_HOME/mcp.json`, in the format Claude Code uses; a project server
+replaces a user one of the same name. `${VAR}` and `${VAR:-default}` expand
+from the environment.
+
+```json
+{ "mcpServers": {
+    "files": { "command": "npx", "args": ["-y", "@modelcontextprotocol/server-filesystem", "."] },
+    "docs":  { "type": "http", "url": "https://example.com/mcp", "headers": { "Authorization": "Bearer ${TOKEN}" } }
+} }
+```
+
+stdio and streamable HTTP servers work; OAuth logins and the old SSE
+transport do not yet. Servers connect in the background and their tools join
+the agent as `mcp__server__tool` once ready. A tool the server marks
+read-only runs like `read_file`; every other one asks unless you approved it
+or bypass is on. `/mcp` shows each server's state, tools or error, and
+reconnects one with enter. A one-shot `sqwrt "prompt"` waits up to 30 s for
+servers before it starts.
 
 ### Permission modes
 
@@ -126,6 +149,7 @@ crates/
   sqwrt-tools      Tool trait, registry, built-in tools
   sqwrt-providers  wire adapters, discovery, account pools, store
   sqwrt-core       agent loop, sessions, approval policy
+  sqwrt-mcp        MCP client: `.mcp.json`, stdio and HTTP servers as tools
   sqwrt-cli        the `sqwrt` binary
 ```
 
@@ -151,7 +175,7 @@ to the same bus as their parent.
 - [x] session persistence (JSONL per launch dir), `/resume`
 - [ ] context compaction
 - [ ] substrate: Landlock + seccomp sandbox for `bash`
-- [ ] roots: MCP client (`rmcp`)
+- [x] roots: MCP client (stdio, streamable HTTP, `.mcp.json`)
 - [ ] hyphae: subagents
 - [x] spores: skills (`SKILL.md`, Claude-compatible)
 - [ ] hooks

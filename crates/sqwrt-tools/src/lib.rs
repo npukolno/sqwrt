@@ -48,9 +48,16 @@ pub trait Tool: Send + Sync {
     fn run<'a>(&'a self, input: Value, ctx: &'a ToolContext) -> BoxFuture<'a, ToolOutput>;
 }
 
+/// Tools that come and go at runtime, such as those of MCP servers that
+/// connect after the session started. Asked on every request.
+pub trait ToolSource: Send + Sync {
+    fn tools(&self) -> Vec<Arc<dyn Tool>>;
+}
+
 #[derive(Clone, Default)]
 pub struct ToolRegistry {
     tools: BTreeMap<String, Arc<dyn Tool>>,
+    sources: Vec<Arc<dyn ToolSource>>,
 }
 
 impl ToolRegistry {
@@ -74,13 +81,24 @@ impl ToolRegistry {
         self.tools.insert(tool.name().to_owned(), tool);
     }
 
+    pub fn add_source(&mut self, source: Arc<dyn ToolSource>) {
+        self.sources.push(source);
+    }
+
     pub fn get(&self, name: &str) -> Option<Arc<dyn Tool>> {
-        self.tools.get(name).cloned()
+        self.tools.get(name).cloned().or_else(|| self.sources.iter().flat_map(|s| s.tools()).find(|t| t.name() == name))
+    }
+
+    /// Fixed tools first, then whatever the sources offer right now.
+    pub fn all(&self) -> Vec<Arc<dyn Tool>> {
+        let mut out: Vec<_> = self.tools.values().cloned().collect();
+        out.extend(self.sources.iter().flat_map(|s| s.tools()).filter(|t| !self.tools.contains_key(t.name())));
+        out
     }
 
     pub fn specs(&self) -> Vec<ToolSpec> {
-        self.tools
-            .values()
+        self.all()
+            .iter()
             .map(|t| ToolSpec {
                 name: t.name().to_owned(),
                 description: t.description().to_owned(),
