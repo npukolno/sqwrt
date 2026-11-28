@@ -58,7 +58,14 @@ pub(crate) fn body(req: &Request) -> Value {
         }
     }
 
-    let mut body = json!({ "model": req.model, "messages": messages, "stream": true });
+    // include_usage adds a last chunk with token counts; servers that always
+    // send usage ignore it.
+    let mut body = json!({
+        "model": req.model,
+        "messages": messages,
+        "stream": true,
+        "stream_options": { "include_usage": true },
+    });
     if !req.tools.is_empty() {
         body["tools"] = req
             .tools
@@ -96,6 +103,10 @@ pub(crate) fn parse(resp: reqwest::Response) -> BoxStream<'static, Result<Stream
             let chunk: Value = serde_json::from_str(&ev.data).map_err(|e| LlmError::Decode(e.to_string()))?;
             if let Some(err) = chunk.get("error") {
                 Err::<(), _>(LlmError::Api { status: 200, body: err.to_string() })?;
+            }
+            if let Some(u) = chunk.get("usage").filter(|u| u.is_object()) {
+                let n = |k: &str| u[k].as_u64().unwrap_or(0);
+                yield StreamEvent::Usage { input: n("prompt_tokens"), output: n("completion_tokens") };
             }
             let Some(choice) = chunk["choices"].get(0) else { continue };
 

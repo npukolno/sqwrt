@@ -28,7 +28,7 @@ fn store(providers: &[(&str, &[&str], &[&str])]) -> Store {
                     base_url: format!("https://{id}.example/v1"),
                     strategy: Strategy::FillFirst,
                     accounts: accounts.iter().map(|a| a.to_string()).collect(),
-                    models: models.iter().map(|m| ModelInfo { id: m.to_string(), name: None }).collect(),
+                    models: models.iter().map(|m| ModelInfo { id: m.to_string(), name: None, context: None }).collect(),
                 }
             })
             .collect(),
@@ -201,12 +201,12 @@ async fn command_suggestions_follow_arrows_and_mouse() {
     assert!(screen(&mut app).contains("› /providers"));
 
     // Hover picks a row, scrolling over the list moves it, a click runs it.
-    let (x, y) = hit_spot(&app, Hit::Command(5));
+    let (x, y) = hit_spot(&app, Hit::Command(6));
     let at = |kind| MouseEvent { kind, column: x, row: y, modifiers: KeyModifiers::NONE };
     app.on_terminal(Event::Mouse(at(MouseEventKind::Moved)));
-    assert_eq!(app.command_choice, 5);
-    app.on_terminal(Event::Mouse(at(MouseEventKind::ScrollDown)));
     assert_eq!(app.command_choice, 6);
+    app.on_terminal(Event::Mouse(at(MouseEventKind::ScrollDown)));
+    assert_eq!(app.command_choice, 7);
     app.on_terminal(Event::Mouse(at(MouseEventKind::ScrollUp)));
     click(&mut app, x, y);
     assert!(matches!(app.overlay, Some(super::app::Overlay::Help(0))), "/help opened");
@@ -443,4 +443,33 @@ for line in sys.stdin:
     key(&mut app, KeyCode::Enter);
     assert_eq!(app.mcp.servers()[1].status, sqwrt_mcp::Status::Connecting, "enter reconnects");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn compaction_shows_as_a_card_and_context_fills_the_status() {
+    use sqwrt_protocol::{Event, EventKind};
+
+    let store = store(&[("openrouter", &["default"], &["claude"])]);
+    let mut config = store.load_config().unwrap();
+    config.default_model = Some("openrouter/claude".into());
+    store.save_config(&config).unwrap();
+    let mut app = app(store);
+    let session = app.session_id().expect("a session");
+    let mut ev = |app: &mut App, kind| app.on_event(Event { session, kind });
+
+    ev(&mut app, EventKind::Usage { used: 90_000, window: 128_000 });
+    assert!(screen(&mut app).contains("70% context · openrouter/claude"));
+
+    typed(&mut app, "/compact keep the API notes");
+    key(&mut app, KeyCode::Enter);
+    assert!(app.busy());
+    ev(&mut app, EventKind::Compacting);
+    let s = screen(&mut app);
+    assert!(s.contains("compacting context") && !s.contains("running compacting"), "{s}");
+    ev(&mut app, EventKind::Compacted { summary: "1. Request\n2. Done".into() });
+    ev(&mut app, EventKind::Usage { used: 1_280, window: 128_000 });
+    ev(&mut app, EventKind::TurnComplete);
+    let s = screen(&mut app);
+    println!("{s}");
+    assert!(s.contains("✓ context compacted") && s.contains("2 lines") && s.contains("1% context"));
 }

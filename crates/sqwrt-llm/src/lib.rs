@@ -68,6 +68,9 @@ pub struct Request {
 pub enum StreamEvent {
     TextDelta(String),
     ToolUse { id: String, name: String, input: Value },
+    /// Tokens the request took in (prompt, cached or not) and gave out.
+    /// Providers report it once per response, when the API tells them.
+    Usage { input: u64, output: u64 },
     Done { stop: StopReason },
 }
 

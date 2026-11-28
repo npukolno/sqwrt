@@ -25,7 +25,14 @@ impl Provider for Scripted {
     fn stream(&self, request: Request) -> BoxStream<'static, Result<StreamEvent, LlmError>> {
         self.requests.lock().unwrap().push(request);
         let events = self.responses.lock().unwrap().pop_front().expect("unexpected request");
-        stream::iter(events.into_iter().map(Ok)).boxed()
+        // `Other("overflow")` stands for the API refusing a prompt that is too long.
+        stream::iter(events.into_iter().map(|e| match e {
+            StreamEvent::Done { stop: StopReason::Other(o) } if o == "overflow" => {
+                Err(LlmError::Api { status: 400, body: "prompt is too long: 300000 tokens > 200000 maximum".into() })
+            }
+            e => Ok(e),
+        }))
+        .boxed()
     }
 }
 
@@ -78,6 +85,7 @@ fn agent(
         max_tokens: 1024,
         journal,
         mode: Mode::Default,
+        context_window: None,
     };
     (agent, requests)
 }
@@ -110,7 +118,17 @@ async fn journal_records_the_conversation_and_resume_continues_it() {
     assert_eq!(memory.0.lock().unwrap().len(), 4);
 }
 
+/// The next event, skipping context usage reports.
 async fn next(rx: &mut UnboundedReceiver<Event>) -> EventKind {
+    loop {
+        match next_any(rx).await {
+            EventKind::Usage { .. } => continue,
+            ev => return ev,
+        }
+    }
+}
+
+async fn next_any(rx: &mut UnboundedReceiver<Event>) -> EventKind {
     tokio::time::timeout(Duration::from_secs(5), rx.recv())
         .await
         .expect("timed out waiting for event")
@@ -118,11 +136,17 @@ async fn next(rx: &mut UnboundedReceiver<Event>) -> EventKind {
         .kind
 }
 
-/// Collect events until the turn ends.
+/// Collect events until the turn ends, without usage reports.
 async fn until_turn_end(rx: &mut UnboundedReceiver<Event>) -> Vec<EventKind> {
+    let mut all = until_turn_end_all(rx).await;
+    all.retain(|e| !matches!(e, EventKind::Usage { .. }));
+    all
+}
+
+async fn until_turn_end_all(rx: &mut UnboundedReceiver<Event>) -> Vec<EventKind> {
     let mut out = Vec::new();
     loop {
-        let ev = next(rx).await;
+        let ev = next_any(rx).await;
         let end = matches!(ev, EventKind::TurnComplete | EventKind::TurnAborted { .. });
         out.push(ev);
         if end {
@@ -301,4 +325,81 @@ async fn switching_to_bypass_mid_turn_skips_later_prompts() {
     s.ops.send(Op::Approval { call_id: "c1".into(), decision: ApprovalDecision::Approve }).unwrap();
     let events = until_turn_end(&mut rx).await;
     assert!(!events.iter().any(|e| matches!(e, EventKind::ApprovalRequest { .. })));
+}
+
+fn texts(m: &Message) -> String {
+    m.content.iter().filter_map(|b| if let ContentBlock::Text { text } = b { Some(text.as_str()) } else { None }).collect()
+}
+
+#[tokio::test]
+async fn compacts_before_the_window_fills_and_carries_on() {
+    let (mut a, requests) = agent(
+        vec![
+            vec![text("read it all"), StreamEvent::Usage { input: 850, output: 20 }, done(StopReason::EndTurn)],
+            // The summary request, then the real one.
+            vec![text("SUMMARY: user wants X"), done(StopReason::EndTurn)],
+            vec![text("continuing"), StreamEvent::Usage { input: 60, output: 5 }, done(StopReason::EndTurn)],
+        ],
+        None,
+    );
+    a.context_window = Some(1000);
+    let (tx, mut rx) = unbounded_channel();
+    let s = a.spawn(tx, None);
+    next(&mut rx).await;
+    s.ops.send(Op::UserInput { text: "first".into() }).unwrap();
+    let events = until_turn_end_all(&mut rx).await;
+    assert!(events.contains(&EventKind::Usage { used: 870, window: 1000 }), "{events:?}");
+
+    s.ops.send(Op::UserInput { text: "now do X".into() }).unwrap();
+    let events = until_turn_end(&mut rx).await;
+    assert!(events.contains(&EventKind::Compacting));
+    assert!(events.contains(&EventKind::Compacted { summary: "SUMMARY: user wants X".into() }));
+    assert_eq!(events.last(), Some(&EventKind::TurnComplete));
+
+    let reqs = requests.lock().unwrap();
+    assert!(reqs[1].tools.is_empty(), "the summary request offers no tools");
+    assert!(texts(reqs[1].messages.last().unwrap()).contains("summary of the conversation"));
+    assert_eq!(reqs[2].messages.len(), 1, "the summary replaced the history");
+    let replaced = texts(&reqs[2].messages[0]);
+    assert!(replaced.contains("SUMMARY: user wants X") && replaced.contains("<request>\nnow do X\n</request>"), "{replaced}");
+}
+
+#[tokio::test]
+async fn compact_op_and_overflow_errors_compact_too() {
+    let memory = Arc::new(Memory::default());
+    let (a, requests) = agent(
+        vec![
+            vec![text("hello"), done(StopReason::EndTurn)],
+            // /compact with a focus.
+            vec![text("S1"), done(StopReason::EndTurn)],
+            // Next prompt overflows, gets compacted and is retried.
+            vec![done(StopReason::Other("overflow".into()))],
+            vec![text("S2"), done(StopReason::EndTurn)],
+            vec![text("fits now"), done(StopReason::EndTurn)],
+        ],
+        Some(memory.clone()),
+    );
+    let (tx, mut rx) = unbounded_channel();
+    let s = a.spawn(tx, None);
+    next(&mut rx).await;
+    s.ops.send(Op::UserInput { text: "hi".into() }).unwrap();
+    until_turn_end(&mut rx).await;
+
+    s.ops.send(Op::Compact { focus: Some("the API design".into()) }).unwrap();
+    let events = until_turn_end(&mut rx).await;
+    assert!(events.contains(&EventKind::Compacted { summary: "S1".into() }));
+    assert_eq!(events.last(), Some(&EventKind::TurnComplete));
+    assert!(texts(requests.lock().unwrap()[1].messages.last().unwrap()).contains("Pay particular attention to: the API design"));
+
+    s.ops.send(Op::UserInput { text: "big one".into() }).unwrap();
+    let events = until_turn_end(&mut rx).await;
+    assert_eq!(events.last(), Some(&EventKind::TurnComplete), "{events:?}");
+    let reqs = requests.lock().unwrap();
+    // Between turns the summary is followed by an assistant reply; the
+    // prompt after it goes out as usual.
+    assert_eq!(reqs[2].messages.len(), 3);
+    assert_eq!(reqs[4].messages.len(), 1);
+    assert!(texts(&reqs[4].messages[0]).contains("S2"));
+    drop(reqs);
+    assert_eq!(memory.0.lock().unwrap().len(), 4, "messages are journaled; compactions go through `compacted`");
 }

@@ -275,7 +275,10 @@ fn draw_status(f: &mut Frame, app: &App, area: Rect, hits: &mut Hits) {
         Mood::Asking => vec![Span::styled("● ", theme::fg(ACCENT)), dim("waiting for you".into())],
         Mood::Working => vec![
             spin,
-            Span::raw(format!("running {}", app.running_tool().unwrap_or("tool"))),
+            Span::raw(match app.running_tool().unwrap_or("tool") {
+                t @ "compacting context" => t.to_owned(),
+                t => format!("running {t}"),
+            }),
             dim(format!(" {elapsed}s · esc to stop")),
         ],
         Mood::Thinking => {
@@ -302,8 +305,16 @@ fn draw_status(f: &mut Frame, app: &App, area: Rect, hits: &mut Hits) {
     let model = app.model.as_deref().unwrap_or("no model").to_owned();
     let w = (model.width() as u16).min(area.width);
     hits.push((Rect { x: area.right() - w, y: area.y, width: w, height: 1 }, Hit::Model));
+    // How full the context is; it turns to the accent as compaction nears.
+    let mut right = Vec::new();
+    if let Some((used, window)) = app.context.filter(|(_, w)| *w > 0) {
+        let pct = (used * 100 / window).min(100);
+        right.push(Span::styled(format!("{pct}% context"), theme::fg(if pct >= 70 { ACCENT } else { MUTED })));
+        right.push(dim(" · ".into()));
+    }
+    right.push(dim(model));
     f.render_widget(Paragraph::new(Line::from(left)), area);
-    f.render_widget(Paragraph::new(Line::from(dim(model)).right_aligned()), area);
+    f.render_widget(Paragraph::new(Line::from(right).right_aligned()), area);
 }
 
 // ── panels ──────────────────────────────────────────────────────────────

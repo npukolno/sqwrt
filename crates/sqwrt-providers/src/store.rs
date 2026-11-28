@@ -31,6 +31,12 @@ impl Config {
 
     /// Split `provider/model`. Model ids may themselves contain `/`
     /// (OpenRouter's `anthropic/claude-…`), provider ids may not.
+    /// The context window of `provider/model`, when its model list said.
+    pub fn context_window(&self, model_ref: &str) -> Option<u64> {
+        let (p, model) = self.resolve(model_ref).ok()?;
+        p.models.iter().find(|m| m.id == model)?.context
+    }
+
     pub fn resolve<'a>(&'a self, model_ref: &'a str) -> Result<(&'a ProviderConfig, &'a str)> {
         let Some((provider, model)) = model_ref.split_once('/') else {
             bail!("model must be `provider/model`, got `{model_ref}`");
@@ -71,6 +77,9 @@ pub struct ModelInfo {
     pub id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// Context window in tokens, when the model list says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<u64>,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -200,7 +209,7 @@ mod tests {
             base_url: "https://openrouter.ai/api/v1".into(),
             strategy: Strategy::RoundRobin,
             accounts: vec!["main".into()],
-            models: vec![ModelInfo { id: "anthropic/claude".into(), name: None }],
+            models: vec![ModelInfo { id: "anthropic/claude".into(), name: None, context: None }],
         });
         store.save_config(&config).unwrap();
 

@@ -31,11 +31,12 @@ use crate::providers::{
 pub const APPROVAL_CHOICES: [ApprovalDecision; 3] =
     [ApprovalDecision::Approve, ApprovalDecision::ApproveForSession, ApprovalDecision::Deny];
 
-pub const COMMANDS: [(&str, &str); 10] = [
+pub const COMMANDS: [(&str, &str); 11] = [
     ("/model", "switch model"),
     ("/providers", "add and manage providers"),
     ("/resume", "pick up a past session from this folder"),
     ("/clear", "start a fresh session"),
+    ("/compact", "summarize the conversation to free context"),
     ("/expand", "show full tool output (ctrl+o)"),
     ("/help", "keys and commands"),
     ("/memory", "instructions and remembered facts"),
@@ -181,6 +182,8 @@ pub struct App {
     pub approval_choice: usize,
     /// The highlighted row of the command suggestions.
     pub command_choice: usize,
+    /// Context use of the last response: tokens used, window.
+    pub context: Option<(u64, u64)>,
     /// Clickable areas of the last frame, topmost last.
     pub hits: Vec<(Rect, Hit)>,
     /// Where the open popup was drawn.
@@ -231,6 +234,7 @@ impl App {
             command_choice: 0,
             hits: Vec::new(),
             popup: None,
+            context: None,
         };
 
         app.skills = crate::skills::discover(app.store.dir(), &app.cwd);
@@ -245,6 +249,11 @@ impl App {
             }
         }
         Ok(app)
+    }
+
+    #[cfg(test)]
+    pub fn session_id(&self) -> Option<SessionId> {
+        self.session.as_ref().map(|s| s.id)
     }
 
     pub fn busy(&self) -> bool {
@@ -361,6 +370,7 @@ impl App {
     fn new_session(&mut self) {
         self.session = None; // dropping the handle ends the old session
         self.entries.truncate(1);
+        self.context = None;
         self.cache.clear();
         self.turns_pending = 0;
         self.turn_started = None;
@@ -462,6 +472,27 @@ impl App {
                 self.notice(reason, level);
             }
             EventKind::ModeChanged { mode } => self.mode = mode,
+            EventKind::Usage { used, window } => self.context = Some((used, window)),
+            EventKind::Compacting => self.push(EntryKind::Tool {
+                call_id: "compact".into(),
+                tool: "compacting context".into(),
+                input: Value::Null,
+                state: ToolState::Running,
+                output: String::new(),
+                open: false,
+            }),
+            EventKind::Compacted { summary } => {
+                if let Some(Entry { kind: EntryKind::Tool { call_id, tool, state, output, .. }, rev }) =
+                    self.tool_entry("compact")
+                {
+                    // Retire the id so the next compaction gets a card of its own.
+                    *call_id = "compacted".into();
+                    *tool = "context compacted".into();
+                    *state = ToolState::Done { ok: true };
+                    *output = summary;
+                    *rev += 1;
+                }
+            }
             EventKind::ModelChanged { model } => {
                 self.toast(format!("model → {model}"), Level::Info);
                 self.model = Some(model);
@@ -476,6 +507,16 @@ impl App {
     fn turn_finished(&mut self) {
         self.turns_pending = self.turns_pending.saturating_sub(1);
         self.turn_started = (self.turns_pending > 0).then(Instant::now);
+        // Cards still spinning were cut off by an interrupt or an error.
+        for e in &mut self.entries {
+            if let EntryKind::Tool { state: state @ (ToolState::Running | ToolState::AwaitingApproval), call_id, .. } = &mut e.kind {
+                *state = ToolState::Done { ok: false };
+                if call_id == "compact" {
+                    *call_id = "compacted".into();
+                }
+                e.rev += 1;
+            }
+        }
     }
 
     pub fn on_bg(&mut self, bg: Bg) {
@@ -757,6 +798,16 @@ impl App {
     }
 
     /// Show `display` in the transcript and send `text` to the model.
+    fn compact(&mut self, focus: &str) {
+        if self.session.is_none() {
+            return self.nudge("nothing to compact yet");
+        }
+        let focus = (!focus.is_empty()).then(|| focus.to_owned());
+        self.send(Op::Compact { focus });
+        self.turns_pending += 1;
+        self.turn_started.get_or_insert_with(Instant::now);
+    }
+
     fn send_input(&mut self, display: String, text: String) {
         if self.session.is_none() {
             return self.nudge(if self.has_providers { "pick a model first — /model" } else { "add a provider first — /providers" });
@@ -789,6 +840,7 @@ impl App {
             "/model" => self.open_models(),
             "/providers" => self.open_providers(),
             "/clear" => self.new_session(),
+            "/compact" => self.compact(arg),
             "/resume" => self.open_sessions(),
             "/expand" => self.expand_tools = !self.expand_tools,
             "/help" => self.overlay = Some(Overlay::Help(0)),
@@ -1047,6 +1099,7 @@ impl App {
         agent.mode = self.mode;
         self.session = Some(agent.resume(self.events_tx.clone(), id, history.clone()));
         self.entries.truncate(1);
+        self.context = None;
         self.cache.clear();
         self.turns_pending = 0;
         self.turn_started = None;

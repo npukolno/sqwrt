@@ -4,6 +4,7 @@
 //! only through [`Op`](sqwrt_protocol::Op)s in and [`Event`](sqwrt_protocol::Event)s
 //! out. Subagents are just more sessions with a parent and a narrower policy.
 
+mod compact;
 mod policy;
 mod risk;
 mod session;

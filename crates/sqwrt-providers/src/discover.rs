@@ -88,7 +88,13 @@ fn parse_models(text: &str) -> Result<Vec<ModelInfo>, LlmError> {
                 .or_else(|| m["name"].as_str())
                 .filter(|n| *n != id)
                 .map(str::to_owned);
-            Some(ModelInfo { id, name })
+            // OpenRouter and many gateways say `context_length`, Anthropic
+            // `max_input_tokens`, Groq `context_window`.
+            let context = ["context_length", "max_input_tokens", "context_window", "max_context_length"]
+                .iter()
+                .find_map(|k| m[*k].as_u64())
+                .filter(|n| *n > 0);
+            Some(ModelInfo { id, name, context })
         })
         .collect();
     models.sort_by(|a, b| a.id.cmp(&b.id));
@@ -119,6 +125,8 @@ mod tests {
 
         let openrouter = r#"{"data":[{"id":"a/b","name":"A: B","context_length":1000}]}"#;
         assert_eq!(parse_models(openrouter).unwrap()[0].name.as_deref(), Some("A: B"));
+        assert_eq!(parse_models(openrouter).unwrap()[0].context, Some(1000));
+        assert_eq!(parse_models(anthropic).unwrap()[0].context, None);
 
         assert!(parse_models("<html>nope</html>").is_err());
     }

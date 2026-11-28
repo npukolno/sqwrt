@@ -35,6 +35,7 @@ follow the mouse and the wheel scrolls.
 | ctrl+p · `/model`    | pick model (keeps history)   |
 | `/providers`         | add providers, manage keys, strategy, models |
 | `/resume`            | pick up a past session from this folder |
+| `/compact [focus]`   | summarize the conversation to free context |
 | `/memory` · `# fact` | instructions and remembered facts |
 | `/skills` · `/name`  | list skills, run one             |
 | `/mcp`               | MCP servers, their tools, reconnect |
@@ -43,6 +44,16 @@ follow the mouse and the wheel scrolls.
 | shift+tab            | cycle the permission mode    |
 
 `sqwrt "prompt"` runs once with plain output, for scripts and pipes.
+
+### Context
+
+The status line shows how full the model's context is. At 80 % sqwrt has
+the model summarize the conversation (request, decisions, files, errors,
+where it stopped, next steps) and carries on from the summary, mid-task if
+need be; a prompt the API rejects as too long is compacted and retried once.
+`/compact` does it on demand, `/compact keep the API notes` says what to
+keep. The summary shows as a card you can open. Windows come from the
+providers' model lists; 128k is assumed when they do not say.
 
 ### Instructions and memory
 
@@ -173,7 +184,7 @@ to the same bus as their parent.
 - [x] built-in tools: `edit` (str_replace), `write_file`, `grep`, `glob`
 - [x] TUI (ratatui): streaming, tool cards, approvals, model picker
 - [x] session persistence (JSONL per launch dir), `/resume`
-- [ ] context compaction
+- [x] context compaction (auto at 80 %, `/compact`, retry on overflow)
 - [ ] substrate: Landlock + seccomp sandbox for `bash`
 - [x] roots: MCP client (stdio, streamable HTTP, `.mcp.json`)
 - [ ] hyphae: subagents

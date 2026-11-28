@@ -55,6 +55,9 @@ pub(crate) fn parse(resp: reqwest::Response) -> BoxStream<'static, Result<Stream
         let mut events = resp.bytes_stream().eventsource();
         let mut calls: HashMap<u64, PartialCall> = HashMap::new();
         let mut stop = StopReason::EndTurn;
+        // message_start has the input side, message_delta the output.
+        let mut input = 0;
+        let mut output = 0;
 
         while let Some(ev) = events.next().await {
             let ev = ev.map_err(|e| LlmError::Transport(e.to_string()))?;
@@ -93,7 +96,18 @@ pub(crate) fn parse(resp: reqwest::Response) -> BoxStream<'static, Result<Stream
                         yield finish_tool_call(call.id, call.name, &call.args, index);
                     }
                 }
+                "message_start" => {
+                    let u = &v["message"]["usage"];
+                    input = ["input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"]
+                        .iter()
+                        .filter_map(|k| u[*k].as_u64())
+                        .sum();
+                    output = u["output_tokens"].as_u64().unwrap_or(0);
+                }
                 "message_delta" => {
+                    if let Some(n) = v["usage"]["output_tokens"].as_u64() {
+                        output = n;
+                    }
                     if let Some(reason) = v["delta"]["stop_reason"].as_str() {
                         stop = match reason {
                             "end_turn" | "stop_sequence" => StopReason::EndTurn,
@@ -105,8 +119,11 @@ pub(crate) fn parse(resp: reqwest::Response) -> BoxStream<'static, Result<Stream
                 }
                 "message_stop" => break,
                 "error" => Err::<(), _>(LlmError::Api { status: 200, body: v["error"].to_string() })?,
-                _ => {} // message_start, ping
+                _ => {} // ping
             }
+        }
+        if input + output > 0 {
+            yield StreamEvent::Usage { input, output };
         }
         yield StreamEvent::Done { stop };
     })

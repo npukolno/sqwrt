@@ -9,17 +9,26 @@ use serde_json::Value;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::task::JoinHandle;
 
+use crate::compact;
 use crate::policy::{Policy, Verdict};
 
 /// Turns a `provider/model` reference into something that can serve it.
 pub trait ModelResolver: Send + Sync {
     fn resolve(&self, model_ref: &str) -> Result<(Arc<dyn Provider>, String), String>;
+
+    /// The model's context window in tokens, when known.
+    fn context_window(&self, _model_ref: &str) -> Option<u64> {
+        None
+    }
 }
 
 /// Where a session's conversation is kept: every message is handed over the
 /// moment it joins the history, so a session can be resumed after a crash.
 pub trait Journal: Send + Sync {
     fn record(&self, session: SessionId, message: &Message);
+
+    /// The history was compacted: from now on it is `history`.
+    fn compacted(&self, _session: SessionId, _history: &[Message]) {}
 }
 
 /// Everything needed to start a session.
@@ -36,6 +45,8 @@ pub struct Agent {
     pub journal: Option<Arc<dyn Journal>>,
     /// How tool calls get permission; [`Op::SetMode`] changes it.
     pub mode: Mode,
+    /// Context window of the model in tokens; None assumes 128k.
+    pub context_window: Option<u64>,
 }
 
 /// Told to the model while plan mode is on.
@@ -77,6 +88,7 @@ impl Agent {
             history,
             approved_tools: HashSet::new(),
             queued: VecDeque::new(),
+            usage: None,
         };
         let task = tokio::spawn(session.run(parent, ops_rx));
         SessionHandle { id, ops: ops_tx, task }
@@ -109,6 +121,9 @@ struct Session {
     approved_tools: HashSet<String>,
     /// Ops that arrived mid-turn and wait for the turn to finish.
     queued: VecDeque<Op>,
+    /// Tokens the last request used as the provider counted them, and the
+    /// history length they cover.
+    usage: Option<(u64, usize)>,
 }
 
 impl Session {
@@ -145,6 +160,13 @@ impl Session {
                     self.set_mode(mode);
                     continue;
                 }
+                Op::Compact { focus } => {
+                    match self.compact(focus, false, &mut ops).await {
+                        Ok(()) => self.emit(EventKind::TurnComplete),
+                        Err(e) => self.abort(e),
+                    }
+                    continue;
+                }
                 // Approvals and interrupts outside a turn are stale.
                 Op::Approval { .. } | Op::Interrupt => continue,
             };
@@ -152,12 +174,90 @@ impl Session {
             self.push(Message::user_text(text));
             match self.turn(&mut ops).await {
                 Ok(()) => self.emit(EventKind::TurnComplete),
-                Err(TurnError::Interrupted) => {
-                    self.emit(EventKind::TurnAborted { reason: "interrupted".into() })
-                }
-                Err(TurnError::Llm(e)) => self.emit(EventKind::TurnAborted { reason: e.to_string() }),
+                Err(e) => self.abort(e),
             }
         }
+    }
+
+    fn abort(&self, e: TurnError) {
+        let reason = match e {
+            TurnError::Interrupted => "interrupted".into(),
+            TurnError::Llm(e) => e.to_string(),
+        };
+        self.emit(EventKind::TurnAborted { reason });
+    }
+
+    fn window(&self) -> u64 {
+        self.agent.context_window.unwrap_or(compact::DEFAULT_WINDOW)
+    }
+
+    /// Tokens the next request will take: the provider's count for the
+    /// history it saw, plus an estimate for what came after.
+    fn context_used(&self) -> u64 {
+        match self.usage {
+            Some((tokens, len)) if len <= self.history.len() => tokens + compact::estimate(&self.history[len..]),
+            _ => {
+                let fixed = self.agent.system.as_ref().map_or(0, |s| s.len() / 4)
+                    + self.agent.tools.specs().iter().map(|t| (t.description.len() + t.input_schema.to_string().len()) / 4).sum::<usize>();
+                fixed as u64 + compact::estimate(&self.history)
+            }
+        }
+    }
+
+    fn report_usage(&self) {
+        self.emit(EventKind::Usage { used: self.context_used(), window: self.window() });
+    }
+
+    /// Have the model summarize the conversation and replace the history
+    /// with the summary.
+    async fn compact(
+        &mut self,
+        focus: Option<String>,
+        mid_turn: bool,
+        ops: &mut UnboundedReceiver<Op>,
+    ) -> Result<(), TurnError> {
+        if self.history.is_empty() {
+            return Ok(());
+        }
+        self.emit(EventKind::Compacting);
+        let budget = (self.window() as f64 * compact::THRESHOLD) as u64;
+        let mut messages = compact::for_summary(&self.history, budget.saturating_sub(self.agent.max_tokens as u64));
+        let mut prompt = compact::PROMPT.to_owned();
+        if let Some(focus) = focus.filter(|f| !f.trim().is_empty()) {
+            prompt.push_str(&format!("\n\nPay particular attention to: {focus}"));
+        }
+        messages.push(Message::user_text(prompt));
+        let request = Request {
+            model: self.agent.model.clone(),
+            system: Some(compact::SYSTEM.into()),
+            messages,
+            tools: Vec::new(),
+            max_tokens: self.agent.max_tokens,
+        };
+        let mut stream = self.agent.provider.stream(request);
+        let mut summary = String::new();
+        loop {
+            tokio::select! {
+                ev = stream.next() => match ev {
+                    None | Some(Ok(StreamEvent::Done { .. })) => break,
+                    Some(Ok(StreamEvent::TextDelta(delta))) => summary.push_str(&delta),
+                    Some(Ok(_)) => {}
+                    Some(Err(e)) => return Err(e.into()),
+                },
+                op = ops.recv() => self.midturn(op)?,
+            }
+        }
+        if summary.trim().is_empty() {
+            return Err(TurnError::Llm(LlmError::Decode("the model returned an empty summary".into())));
+        }
+        self.history = compact::replacement(&summary, &self.history, mid_turn);
+        if let Some(j) = &self.agent.journal {
+            j.compacted(self.id, &self.history);
+        }
+        self.usage = None;
+        self.emit(EventKind::Compacted { summary });
+        self.report_usage();
+        Ok(())
     }
 
     fn set_mode(&mut self, mode: Mode) {
@@ -186,6 +286,7 @@ impl Session {
             Ok((provider, model)) => {
                 self.agent.provider = provider;
                 self.agent.model = model;
+                self.agent.context_window = self.agent.resolver.as_ref().and_then(|r| r.context_window(&model_ref));
                 self.emit(EventKind::ModelChanged { model: model_ref });
             }
             Err(message) => self.emit(EventKind::Error { message }),
@@ -194,7 +295,13 @@ impl Session {
 
     /// Sample, run tools, feed results back, repeat until the model stops calling tools.
     async fn turn(&mut self, ops: &mut UnboundedReceiver<Op>) -> Result<(), TurnError> {
+        // One compaction per turn in answer to an overflow error; a second
+        // overflow right after it would only loop.
+        let mut overflowed = false;
         loop {
+            if self.context_used() as f64 > self.window() as f64 * compact::THRESHOLD && self.history.len() > 1 {
+                self.compact(None, true, ops).await?;
+            }
             let request = Request {
                 model: self.agent.model.clone(),
                 system: match (self.agent.mode, &self.agent.system) {
@@ -209,6 +316,8 @@ impl Session {
             let mut stream = self.agent.provider.stream(request);
             let mut text = String::new();
             let mut calls = Vec::new();
+            let mut usage = None;
+            let mut retry = false;
 
             loop {
                 tokio::select! {
@@ -220,6 +329,11 @@ impl Session {
                         }
                         Some(Ok(StreamEvent::ToolUse { id, name, input })) => {
                             calls.push(ToolCall { id, name, input });
+                        }
+                        Some(Ok(StreamEvent::Usage { input, output })) => usage = Some(input + output),
+                        Some(Err(e)) if compact::is_overflow(&e) && !overflowed && text.is_empty() && calls.is_empty() && self.history.len() > 1 => {
+                            (overflowed, retry) = (true, true);
+                            break;
                         }
                         Some(Err(e)) => return Err(e.into()),
                     },
@@ -238,6 +352,12 @@ impl Session {
                 }
             }
 
+            if retry {
+                // The request did not fit: compact and send it again.
+                self.compact(None, true, ops).await?;
+                continue;
+            }
+
             let mut content = Vec::new();
             if !text.is_empty() {
                 content.push(ContentBlock::Text { text });
@@ -251,6 +371,10 @@ impl Session {
             if !content.is_empty() {
                 self.push(Message { role: Role::Assistant, content });
             }
+            if let Some(tokens) = usage.filter(|t| *t > 0) {
+                self.usage = Some((tokens, self.history.len()));
+            }
+            self.report_usage();
 
             if calls.is_empty() {
                 return Ok(());
@@ -368,7 +492,7 @@ impl Session {
 fn on_midturn(op: Option<Op>, queued: &mut VecDeque<Op>) -> Result<(), TurnError> {
     match op {
         None | Some(Op::Interrupt) => Err(TurnError::Interrupted),
-        Some(op @ (Op::UserInput { .. } | Op::SetModel { .. } | Op::SetMode { .. })) => {
+        Some(op @ (Op::UserInput { .. } | Op::SetModel { .. } | Op::SetMode { .. } | Op::Compact { .. })) => {
             queued.push_back(op);
             Ok(())
         }

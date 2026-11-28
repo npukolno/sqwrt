@@ -41,6 +41,9 @@ pub enum Op {
     SetModel { model: String },
     /// Change how tool calls are approved from the next call on.
     SetMode { mode: Mode },
+    /// Summarize the conversation now and continue from the summary;
+    /// `focus` says what the summary should keep in particular.
+    Compact { focus: Option<String> },
 }
 
 /// How tool calls get permission.
@@ -122,6 +125,17 @@ pub enum EventKind {
     },
     ModeChanged {
         mode: Mode,
+    },
+    /// How full the context is after a response, in tokens.
+    Usage {
+        used: u64,
+        window: u64,
+    },
+    /// The conversation is being summarized to free context.
+    Compacting,
+    /// The summary that now stands in for the conversation.
+    Compacted {
+        summary: String,
     },
     /// Something went wrong outside a turn (e.g. an unknown model).
     Error {

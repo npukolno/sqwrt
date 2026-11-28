@@ -114,7 +114,12 @@ async fn drive(
                 return Ok(());
             }
             EventKind::Error { message } => eprintln!("\n[error: {message}]"),
-            EventKind::SessionStarted { .. } | EventKind::ModelChanged { .. } | EventKind::ModeChanged { .. } => {}
+            EventKind::Compacting => eprintln!("\n● compacting the context"),
+            EventKind::Compacted { .. } => eprintln!("  ⎿ the summary now stands in for the conversation"),
+            EventKind::SessionStarted { .. }
+            | EventKind::ModelChanged { .. }
+            | EventKind::ModeChanged { .. }
+            | EventKind::Usage { .. } => {}
         }
     }
 }
@@ -126,6 +131,7 @@ pub(crate) fn brief(input: &serde_json::Value) -> String {
         (None, Some(p), Some(path)) => format!("{p}  in {path}"),
         (None, Some(p), None) => p.to_owned(),
         (None, None, Some(path)) => path.to_owned(),
+        _ if input.is_null() => String::new(),
         _ => input.to_string(),
     };
     match s.char_indices().nth(120) {

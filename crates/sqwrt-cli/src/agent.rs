@@ -54,6 +54,10 @@ impl ModelResolver for StoreResolver {
         };
         Ok((Arc::new(pool), model.to_owned()))
     }
+
+    fn context_window(&self, model_ref: &str) -> Option<u64> {
+        self.store.load_config().ok()?.context_window(model_ref)
+    }
 }
 
 /// Where sessions started in `cwd` are saved.
@@ -68,6 +72,7 @@ pub fn mcp(store: &Store, cwd: &std::path::Path) -> Arc<Mcp> {
 
 pub fn build(resolver: Arc<StoreResolver>, mcp: &Arc<Mcp>, model_ref: &str, cwd: PathBuf) -> Result<Agent> {
     let (provider, model) = resolver.resolve(model_ref).map_err(anyhow::Error::msg)?;
+    let context_window = resolver.context_window(model_ref);
     let journal = Arc::new(sessions(&resolver.store, &cwd));
     let context = Arc::new(Context::new(resolver.store.dir(), &cwd));
     let mut tools = ToolRegistry::builtins();
@@ -89,6 +94,7 @@ pub fn build(resolver: Arc<StoreResolver>, mcp: &Arc<Mcp>, model_ref: &str, cwd:
         max_tokens: MAX_TOKENS,
         journal: Some(journal),
         mode: Mode::Default,
+        context_window,
     })
 }
 

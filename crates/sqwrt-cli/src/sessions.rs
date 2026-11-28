@@ -18,6 +18,8 @@ use sqwrt_protocol::SessionId;
 #[serde(tag = "type", rename_all = "snake_case")]
 enum Record {
     Message { at: u64, message: Message },
+    /// The history was compacted; it restarts with these messages.
+    Compact { at: u64, messages: Vec<Message> },
 }
 
 /// The sessions of one launch directory.
@@ -54,7 +56,11 @@ impl Sessions {
                 let path = e.path();
                 let id = path.file_stem()?.to_str()?.parse().ok().map(SessionId)?;
                 let modified = e.metadata().ok()?.modified().ok()?;
-                let history = read(&path).ok()?;
+                // Titles and counts come from everything ever typed, compacted or not.
+                let history: Vec<Message> = records(&path).ok()?.into_iter().filter_map(|r| match r {
+                    Record::Message { message, .. } => Some(message),
+                    Record::Compact { .. } => None,
+                }).collect();
                 let mut prompts = history.iter().filter_map(prompt);
                 let title = prompts.next()?.lines().next().unwrap_or_default().trim().to_owned();
                 Some(Summary { id, title, prompts: 1 + prompts.count(), modified })
@@ -72,31 +78,52 @@ impl Sessions {
 impl Journal for Sessions {
     fn record(&self, session: SessionId, message: &Message) {
         // Losing the transcript must never break the session itself.
-        let _ = self.append(session, message);
+        let _ = self.append(session, &Record::Message { at: now(), message: message.clone() });
+    }
+
+    fn compacted(&self, session: SessionId, history: &[Message]) {
+        let _ = self.append(session, &Record::Compact { at: now(), messages: history.to_vec() });
     }
 }
 
+fn now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
 impl Sessions {
-    fn append(&self, session: SessionId, message: &Message) -> Result<()> {
+    fn append(&self, session: SessionId, record: &Record) -> Result<()> {
         fs::create_dir_all(&self.dir)?;
-        let at = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
-        let mut line = serde_json::to_string(&Record::Message { at, message: message.clone() })?;
+        let mut line = serde_json::to_string(record)?;
         line.push('\n');
-        let mut f = OpenOptions::new().create(true).append(true).open(self.path(session))?;
+        let path = self.path(session);
+        // A crash can leave a torn last line; start on a fresh one so this
+        // record is not glued to it.
+        let torn = fs::read(&path).ok().is_some_and(|b| b.last().is_some_and(|c| *c != b'\n'));
+        if torn {
+            line.insert(0, '\n');
+        }
+        let mut f = OpenOptions::new().create(true).append(true).open(&path)?;
         f.write_all(line.as_bytes())?;
         Ok(())
     }
 }
 
-/// The messages of a session file; a torn last line (a crash mid-write) is skipped.
-fn read(path: &Path) -> Result<Vec<Message>> {
+/// The records of a session file; a torn last line (a crash mid-write) is skipped.
+fn records(path: &Path) -> Result<Vec<Record>> {
     let f = fs::File::open(path).with_context(|| format!("no session at {}", path.display()))?;
-    Ok(BufReader::new(f)
-        .lines()
-        .map_while(Result::ok)
-        .filter_map(|l| serde_json::from_str::<Record>(&l).ok())
-        .map(|Record::Message { message, .. }| message)
-        .collect())
+    Ok(BufReader::new(f).lines().map_while(Result::ok).filter_map(|l| serde_json::from_str::<Record>(&l).ok()).collect())
+}
+
+/// The conversation as the model last saw it: after the latest compaction.
+fn read(path: &Path) -> Result<Vec<Message>> {
+    let mut out = Vec::new();
+    for r in records(path)? {
+        match r {
+            Record::Message { message, .. } => out.push(message),
+            Record::Compact { messages, .. } => out = messages,
+        }
+    }
+    Ok(out)
 }
 
 /// Text the user typed, as opposed to tool results sent back as the user.
@@ -161,6 +188,13 @@ mod tests {
         let mut f = OpenOptions::new().append(true).open(here.path(id)).unwrap();
         f.write_all(b"{\"type\":\"mess").unwrap();
         assert_eq!(here.load(id).unwrap().len(), 4);
+
+        // After compaction a resume starts from the summary; the list still
+        // shows the first prompt.
+        here.compacted(id, &[Message::user_text("summary")]);
+        here.record(id, &Message::user_text("next"));
+        assert_eq!(here.load(id).unwrap(), [Message::user_text("summary"), Message::user_text("next")]);
+        assert_eq!((here.list()[0].title.as_str(), here.list()[0].prompts), ("fix the login bug", 3));
         let _ = fs::remove_dir_all(&home);
         assert_eq!(encode(Path::new("/home/me/my project")), "-home-me-my-project");
     }
