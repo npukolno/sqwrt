@@ -75,6 +75,16 @@ async fn server(seen: Arc<Mutex<Seen>>) -> String {
                         "200 OK",
                         json!({ "models": { "gemini-3-pro": { "displayName": "Gemini 3 Pro", "maxTokens": 1000000 } } }),
                     ),
+                    // A Gemini CLI account is refused the Antigravity
+                    // catalogue; its quota buckets still name its models.
+                    ("/v1internal:fetchAvailableModels", "Bearer quotaed") => json_resp(
+                        "403 Forbidden",
+                        json!({ "error": { "code": 403, "status": "PERMISSION_DENIED", "message": "The caller does not have permission" } }),
+                    ),
+                    ("/v1internal:retrieveUserQuota", "Bearer quotaed") => json_resp(
+                        "200 OK",
+                        json!({ "buckets": [{ "modelId": "gemini-3-pro" }, { "modelId": "gemini-3-flash" }, { "modelId": "gemini-3-pro" }] }),
+                    ),
                     ("/v1internal:streamGenerateContent?alt=sse", "Bearer fresh") => format!(
                         "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\n\r\n{SSE}",
                         SSE.len()
@@ -206,6 +216,12 @@ async fn google_accounts_renew_find_a_project_and_rotate_past_a_quota() {
     // Cloud Code Assist refuses anything that is not Antigravity's client.
     let ua = seen.lock().unwrap().requests.iter().find(|(p, ..)| p.starts_with("/v1internal:fetchAvailableModels")).unwrap().3.clone();
     assert_eq!(ua, "antigravity");
+
+    // A refused catalogue falls back to the account's own quota buckets.
+    let (pool, _) = setup(&base, &[("quotaed", token("q@x", "quotaed", "r", far, "proj-1"))]);
+    let models = pool.models().await.unwrap();
+    let ids: Vec<&str> = models.iter().map(|m| m.id.as_str()).collect();
+    assert_eq!(ids, ["gemini-3-flash", "gemini-3-pro"]);
 
     // A quota limit rotates to the next account.
     let (pool, _) = setup(

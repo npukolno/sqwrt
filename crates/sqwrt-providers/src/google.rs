@@ -413,10 +413,28 @@ fn project_of(v: &Value) -> Option<String> {
 
 /// The models this account may use. Cloud Code Assist wants the project the
 /// account bills against, or it answers 403.
+///
+/// `fetchAvailableModels` belongs to Antigravity and refuses an account that
+/// signed in as a Gemini CLI one; its own quota buckets still name every
+/// model it may call, so they are the fallback.
 pub async fn models(http: &reqwest::Client, base: &str, access: &str, project: &str) -> Result<Vec<ModelInfo>, LlmError> {
-    let v = call(http, base, access, "v1internal:fetchAvailableModels", json!({ "project": project }))
+    let catalogue = call(http, base, access, "v1internal:fetchAvailableModels", json!({ "project": project }))
         .await
-        .map_err(|e| LlmError::Transport(e.to_string()))?;
+        .map_err(|e| LlmError::Transport(e.to_string()));
+    let models = match catalogue {
+        Ok(v) => from_catalogue(&v),
+        Err(refused) => match call(http, base, access, "v1internal:retrieveUserQuota", json!({ "project": project })).await {
+            Ok(v) => from_quota(&v),
+            Err(_) => return Err(refused),
+        },
+    };
+    if models.is_empty() {
+        return Err(LlmError::Decode("the account lists no usable models".into()));
+    }
+    Ok(models)
+}
+
+fn from_catalogue(v: &Value) -> Vec<ModelInfo> {
     let mut out = Vec::new();
     let mut push = |id: &str, m: &Value| {
         // Internal and not-provisioned entries are listed but cannot be called.
@@ -440,11 +458,28 @@ pub async fn models(http: &reqwest::Client, base: &str, access: &str, project: &
                 }
             }
         }
-        _ => return Err(LlmError::Decode(format!("no model list in response: {v}"))),
+        _ => {}
     }
-    out.sort_by(|a, b| a.id.cmp(&b.id));
-    out.dedup_by(|a, b| a.id == b.id);
-    Ok(out)
+    tidy(out)
+}
+
+/// `{"buckets": [{"modelId": "gemini-…", "remainingFraction": 0.8}, …]}`.
+fn from_quota(v: &Value) -> Vec<ModelInfo> {
+    let out = v["buckets"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|b| b["modelId"].as_str())
+        .filter(|id| !id.is_empty() && !id.starts_with("tab_"))
+        .map(|id| ModelInfo { id: id.to_owned(), name: None, context: None })
+        .collect();
+    tidy(out)
+}
+
+fn tidy(mut models: Vec<ModelInfo>) -> Vec<ModelInfo> {
+    models.sort_by(|a, b| a.id.cmp(&b.id));
+    models.dedup_by(|a, b| a.id == b.id);
+    models
 }
 
 /// Gemini's request body, wrapped for Cloud Code Assist.
