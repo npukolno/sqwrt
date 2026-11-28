@@ -18,6 +18,13 @@ pub struct Bash;
 struct Input {
     command: String,
     timeout_secs: Option<u64>,
+    /// false asks to run outside the sandbox.
+    #[serde(default = "yes")]
+    sandbox: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 impl Tool for Bash {
@@ -34,7 +41,11 @@ impl Tool for Bash {
             "type": "object",
             "properties": {
                 "command": { "type": "string" },
-                "timeout_secs": { "type": "integer", "minimum": 1, "maximum": MAX_TIMEOUT_SECS }
+                "timeout_secs": { "type": "integer", "minimum": 1, "maximum": MAX_TIMEOUT_SECS },
+                "sandbox": {
+                    "type": "boolean",
+                    "description": "Commands run in a sandbox when one is on. Set false only to retry a command that failed because of it (a write outside the allowed folders, a blocked connection); the user is asked first."
+                }
             },
             "required": ["command"]
         })
@@ -52,9 +63,15 @@ impl Tool for Bash {
             };
             let secs = input.timeout_secs.unwrap_or(DEFAULT_TIMEOUT_SECS).min(MAX_TIMEOUT_SECS);
 
-            let child = Command::new("bash")
-                .arg("-c")
-                .arg(&input.command)
+            let mut cmd = match (&ctx.sandbox, input.sandbox) {
+                (Some(sandbox), true) => sandbox.command(&["bash", "-c", &input.command]),
+                _ => {
+                    let mut c = Command::new("bash");
+                    c.arg("-c").arg(&input.command);
+                    c
+                }
+            };
+            let child = cmd
                 .current_dir(&ctx.cwd)
                 .stdin(Stdio::null())
                 .kill_on_drop(true)
@@ -74,7 +91,14 @@ impl Tool for Bash {
                 }
                 text.push_str(&stderr);
             }
-            let text = truncate(text, MAX_BYTES);
+            let mut text = truncate(text, MAX_BYTES);
+            // Error messages are localized, so any failure gets the note.
+            if let (Some(sandbox), true, false) = (&ctx.sandbox, input.sandbox, out.status.success()) {
+                text.push_str(&format!(
+                    "\n[sandbox: {}. If it failed because of that and really needs more, run it again with \"sandbox\": false; the user will be asked.]",
+                    sandbox.describe()
+                ));
+            }
 
             match out.status.code() {
                 Some(0) => ToolOutput::ok(text),

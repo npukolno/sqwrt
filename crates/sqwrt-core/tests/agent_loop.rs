@@ -603,3 +603,33 @@ async fn subagent_approvals_go_through_the_parent() {
         }
     }
 }
+
+#[tokio::test]
+async fn leaving_the_sandbox_is_always_asked() {
+    let (mut a, _) = agent(
+        vec![
+            vec![tool_use("c1", "bash", json!({ "command": "true", "sandbox": false })), done(StopReason::ToolUse)],
+            vec![text("ok"), done(StopReason::EndTurn)],
+        ],
+        None,
+    );
+    // `env -- bash -c …` stands in for the real helper.
+    a.ctx.sandbox = Some(Arc::new(sqwrt_tools::Sandbox {
+        program: "env".into(),
+        prefix: vec![],
+        writable: vec![],
+        network: true,
+    }));
+    a.mode = Mode::Auto;
+    a.approved = ["bash".to_owned()].into();
+    let (tx, mut rx) = unbounded_channel();
+    let s = a.spawn(tx, None);
+    next(&mut rx).await;
+    s.ops.send(Op::UserInput { text: "go".into() }).unwrap();
+    match next(&mut rx).await {
+        EventKind::ApprovalRequest { reason, .. } => assert_eq!(reason.as_deref(), Some("runs outside the sandbox")),
+        other => panic!("expected a question, got {other:?}"),
+    }
+    s.ops.send(Op::Approval { call_id: "c1".into(), decision: ApprovalDecision::Approve }).unwrap();
+    assert_eq!(until_turn_end(&mut rx).await.last(), Some(&EventKind::TurnComplete));
+}

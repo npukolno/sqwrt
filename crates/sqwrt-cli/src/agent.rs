@@ -10,10 +10,11 @@ use sqwrt_mcp::Mcp;
 use sqwrt_protocol::Mode;
 use sqwrt_llm::Provider;
 use sqwrt_providers::{Pool, Store};
-use sqwrt_tools::{ToolContext, ToolRegistry};
+use sqwrt_tools::{Sandbox, ToolContext, ToolRegistry};
 
 use crate::context::{Context, Remember};
 use crate::hooks::HookRunner;
+use crate::sandbox::Off;
 use crate::sessions::Sessions;
 
 const MAX_TOKENS: u32 = 8192;
@@ -76,16 +77,22 @@ pub fn hooks(store: &Store, cwd: &std::path::Path) -> Arc<HookRunner> {
     Arc::new(HookRunner::load(store.dir(), cwd))
 }
 
-/// What sessions of one folder share: MCP connections and hooks.
+/// The sandbox for commands run from `cwd`, or why there is none.
+pub fn sandbox(store: &Store, cwd: &std::path::Path) -> Result<Arc<Sandbox>, Off> {
+    crate::sandbox::setup(store.dir(), cwd).map(Arc::new)
+}
+
+/// What sessions of one folder share: MCP connections, hooks, the sandbox.
 #[derive(Clone)]
 pub struct Shared {
     pub mcp: Arc<Mcp>,
     pub hooks: Arc<HookRunner>,
+    pub sandbox: Option<Arc<Sandbox>>,
 }
 
 impl Shared {
     pub fn new(store: &Store, cwd: &std::path::Path) -> Self {
-        Self { mcp: mcp(store, cwd), hooks: hooks(store, cwd) }
+        Self { mcp: mcp(store, cwd), hooks: hooks(store, cwd), sandbox: sandbox(store, cwd).ok() }
     }
 }
 
@@ -156,6 +163,15 @@ fn assemble(
         }
         system.push_str(crate::agents::NOTE);
     }
+    if let Some(s) = &shared.sandbox {
+        system.push_str(&format!(
+            "\n\nShell commands run in a sandbox: {}. When one fails because of it, retry with \
+             `\"sandbox\": false` only if it really needs more; the user is asked.",
+            s.describe()
+        ));
+    }
+    let mut ctx = ToolContext::new(cwd);
+    ctx.sandbox = shared.sandbox.clone();
     Agent {
         provider,
         model,
@@ -163,7 +179,7 @@ fn assemble(
         tools,
         policy: Policy::default(),
         system: Some(system),
-        ctx: ToolContext::new(cwd),
+        ctx,
         max_tokens: MAX_TOKENS,
         journal: None,
         mode: Mode::Default,

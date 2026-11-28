@@ -188,6 +188,8 @@ pub struct App {
     pub mcp: Arc<Mcp>,
     /// Hooks of this folder, shared by every session.
     pub hooks: Arc<HookRunner>,
+    /// The sandbox commands run in, or why there is none.
+    pub sandbox: Result<Arc<sqwrt_tools::Sandbox>, crate::sandbox::Off>,
     /// Failed servers already reported, so each failure is told once.
     mcp_failed: Vec<String>,
     /// How tool calls get permission; shift+tab cycles it.
@@ -222,6 +224,8 @@ impl App {
         let cwd = std::env::current_dir()?;
         let mcp = agent::mcp(&store, &cwd);
         let hooks = agent::hooks(&store, &cwd);
+        // Tests run without one: the probe would start the test binary.
+        let sandbox = if cfg!(test) { Err(crate::sandbox::Off::Disabled) } else { agent::sandbox(&store, &cwd) };
         let mut app = Self {
             store,
             resolver,
@@ -248,6 +252,7 @@ impl App {
             skills: Vec::new(),
             mcp,
             hooks,
+            sandbox,
             mcp_failed: Vec::new(),
             mode: if yolo { Mode::Bypass } else { Mode::Default },
             yolo,
@@ -278,7 +283,7 @@ impl App {
     }
 
     fn shared(&self) -> agent::Shared {
-        agent::Shared { mcp: self.mcp.clone(), hooks: self.hooks.clone() }
+        agent::Shared { mcp: self.mcp.clone(), hooks: self.hooks.clone(), sandbox: self.sandbox.clone().ok() }
     }
 
     #[cfg(test)]

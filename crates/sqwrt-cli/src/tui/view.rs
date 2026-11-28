@@ -167,7 +167,12 @@ fn entry_lines(kind: &EntryKind, app: &App, width: usize) -> Vec<Line<'static>> 
             }
             add(Line::default(), 0);
             let model = if app.has_providers { model.to_owned() } else { "no provider yet — /providers".to_owned() };
-            add(Line::from(Span::styled(format!(" {model} · {}", home_relative(&app.cwd)), theme::fg(MUTED))), 1);
+            let sandbox = match &app.sandbox {
+                Ok(_) => " · sandboxed",
+                Err(crate::sandbox::Off::Disabled) => "",
+                Err(crate::sandbox::Off::Unsupported(_)) => " · no sandbox on this system",
+            };
+            add(Line::from(Span::styled(format!(" {model} · {}{sandbox}", home_relative(&app.cwd)), theme::fg(MUTED))), 1);
             add(Line::from(Span::styled(" /help for commands", theme::fg(MUTED))), 1);
         }
         EntryKind::User(text) => {

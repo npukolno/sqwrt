@@ -2,6 +2,9 @@
 //! behind the same [`Tool`] trait, so the core treats them uniformly.
 
 pub mod builtin;
+mod sandbox;
+
+pub use sandbox::Sandbox;
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
@@ -27,11 +30,13 @@ pub struct ToolContext {
     /// The session running the call; set by the core, used by tools that
     /// start sessions of their own (subagents).
     pub session: Option<SessionLink>,
+    /// Where shell commands run, when they are confined.
+    pub sandbox: Option<Arc<Sandbox>>,
 }
 
 impl ToolContext {
     pub fn new(cwd: impl Into<PathBuf>) -> Self {
-        Self { cwd: cwd.into(), session: None }
+        Self { cwd: cwd.into(), session: None, sandbox: None }
     }
 }
 

@@ -673,6 +673,16 @@ impl Session {
         if self.approved_tools.contains(&call.name) && self.agent.mode != Mode::Plan {
             decision.verdict = Verdict::Allow;
         }
+        // Leaving the sandbox is asked about every time, short of bypass.
+        let escapes = self.agent.ctx.sandbox.is_some()
+            && tool.risk() == Risk::Exec
+            && call.input.get("sandbox") == Some(&Value::Bool(false));
+        if escapes && self.agent.mode != Mode::Bypass && decision.verdict == Verdict::Allow {
+            decision.verdict = Verdict::Ask;
+        }
+        if escapes && decision.verdict == Verdict::Ask {
+            decision.reason = Some(decision.reason.map_or("runs outside the sandbox".into(), |r| format!("runs outside the sandbox · {r}")));
+        }
         match pre.permission {
             Some(Permission::Deny(why)) => {
                 return Ok(Prepared::Done(self.finish(call.id, format!("denied by a PreToolUse hook: {why}"), true)));

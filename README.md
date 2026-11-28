@@ -138,6 +138,27 @@ joins the prompt. Matching hooks run in parallel, 60 s each by default.
 Project hooks are code from the repository, so they stay off until you
 press `t` in `/hooks`; changing them asks again.
 
+### Sandbox
+
+On Linux, `bash` commands run confined by Landlock: they read anything but
+write only to the project, temp folders, `/dev` and the usual package caches
+(`~/.cache`, `~/.cargo`, `~/.npm`…). sqwrt starts itself as a small helper
+that restricts itself and then becomes the command, so nothing needs
+installing; the welcome line says `sandboxed` when the kernel enforces it.
+When a command needs more, the model can rerun it with `"sandbox": false`,
+which is asked about every time, even for an "always allowed" `bash`,
+unless bypass is on. File tools, hooks and MCP servers are not confined;
+permission modes cover the file tools.
+
+Settings live in `$SQWRT_HOME/settings.json` only, so a repository cannot
+loosen its own sandbox:
+
+```json
+{ "sandbox": { "enabled": true, "network": true, "writable": ["~/notes"] } }
+```
+
+`"network": false` also blocks TCP connections (Landlock ABI 4, Linux 6.7+).
+
 ### Permission modes
 
 shift+tab cycles how tool calls get permission; the mode shows at the start
@@ -228,7 +249,7 @@ to the same bus as their parent.
 - [x] TUI (ratatui): streaming, tool cards, approvals, model picker
 - [x] session persistence (JSONL per launch dir), `/resume`
 - [x] context compaction (auto at 80 %, `/compact`, retry on overflow)
-- [ ] substrate: Landlock + seccomp sandbox for `bash`
+- [x] substrate: Landlock sandbox for `bash` (writes, optional TCP block)
 - [x] roots: MCP client (stdio, streamable HTTP, `.mcp.json`)
 - [x] hyphae: subagents (`task`, parallel, `.sqwrt/agents`, Claude-compatible)
 - [x] spores: skills (`SKILL.md`, Claude-compatible)

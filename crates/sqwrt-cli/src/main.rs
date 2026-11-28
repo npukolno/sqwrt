@@ -4,6 +4,7 @@ mod context;
 mod hooks;
 mod providers;
 mod run;
+mod sandbox;
 mod sessions;
 mod skills;
 mod tui;
@@ -100,8 +101,16 @@ fn parse_strategy(s: &str) -> Result<Strategy, String> {
     }
 }
 
-#[tokio::main]
-async fn main() -> anyhow::Result<()> {
+fn main() -> anyhow::Result<()> {
+    // The sandbox helper confines itself before any thread exists, so it
+    // comes before the runtime.
+    if std::env::args_os().nth(1).is_some_and(|a| a == sandbox::ARG) {
+        sandbox::enter(std::env::args_os().skip(2).collect());
+    }
+    tokio::runtime::Builder::new_multi_thread().enable_all().build()?.block_on(cli())
+}
+
+async fn cli() -> anyhow::Result<()> {
     let cli = Cli::parse();
     let store = Store::open()?;
 
