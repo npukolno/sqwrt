@@ -198,3 +198,15 @@ async fn command_suggestions_follow_arrows_and_mouse() {
     key(&mut app, KeyCode::Enter);
     assert!(matches!(app.overlay, Some(super::app::Overlay::Providers(_))), "help runs /providers");
 }
+
+#[tokio::test]
+async fn clicking_sqwrtik_squishes_him() {
+    let mut app = app(store(&[]));
+    let before = screen(&mut app);
+    let (x, y) = hit_spot(&app, Hit::Mascot);
+    click(&mut app, x + 5, y);
+    assert_eq!(app.mascot_clock().poked, Some(0));
+    let after = screen(&mut app);
+    println!("{after}");
+    assert_ne!(before.lines().nth(1), after.lines().nth(1), "the squash frame drops his tip");
+}

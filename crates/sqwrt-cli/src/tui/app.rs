@@ -17,7 +17,7 @@ use tokio::sync::mpsc::UnboundedSender;
 
 use super::dialog::{self, Picker, Providers, Row, View};
 use super::input::Input;
-use super::mascot::Mood;
+use super::mascot::{Clock, Mood, POKE_TICKS};
 use crate::agent::{self, StoreResolver};
 use crate::providers::{
     client, fetch_models, id_from_url, remove_provider, save_account, save_new_provider, set_strategy,
@@ -64,6 +64,8 @@ pub enum Hit {
     Tool(usize),
     /// The model name in the status line.
     Model,
+    /// Sqwrtik himself.
+    Mascot,
 }
 
 pub struct Entry {
@@ -134,6 +136,10 @@ pub struct App {
     pub turn_started: Option<Instant>,
     /// Happy or sad for a moment after a turn ends.
     mood_flash: Option<(Mood, Instant)>,
+    /// The mood Sqwrtik is in and the tick it began, for his animations.
+    mood_start: (Mood, usize),
+    /// The tick he was last clicked.
+    poked_at: Option<usize>,
 
     /// Visual lines scrolled up from the bottom; 0 follows new output.
     pub scroll: usize,
@@ -176,6 +182,8 @@ impl App {
             turns_pending: 0,
             turn_started: None,
             mood_flash: None,
+            mood_start: (Mood::Idle, 0),
+            poked_at: None,
             scroll: 0,
             expand_tools: false,
             tick: 0,
@@ -241,6 +249,15 @@ impl App {
 
     fn flash(&mut self, mood: Mood) {
         self.mood_flash = Some((mood, Instant::now()));
+        self.mood_start = (mood, self.tick);
+    }
+
+    /// Where Sqwrtik's animations are.
+    pub fn mascot_clock(&self) -> Clock {
+        let (mood, start) = self.mood_start;
+        let since = if mood == self.mood() { self.tick.wrapping_sub(start) } else { 0 };
+        let poked = self.poked_at.map(|p| self.tick.wrapping_sub(p)).filter(|p| *p < POKE_TICKS);
+        Clock { tick: self.tick, since, poked }
     }
 
     pub fn toast(&mut self, text: impl Into<String>, level: Level) {
@@ -250,6 +267,10 @@ impl App {
     /// Sqwrtik is always alive, so every tick redraws; ratatui only sends the cells that changed.
     pub fn on_tick(&mut self) -> bool {
         self.tick = self.tick.wrapping_add(1);
+        let mood = self.mood();
+        if mood != self.mood_start.0 {
+            self.mood_start = (mood, self.tick);
+        }
         if self.toast.as_ref().is_some_and(|t| t.at.elapsed() > TOAST_TTL) {
             self.toast = None;
         }
@@ -1081,6 +1102,7 @@ impl App {
                     *rev += 1;
                 }
             }
+            Hit::Mascot => self.poked_at = Some(self.tick),
             Hit::Model => {
                 if self.has_providers {
                     self.open_models();

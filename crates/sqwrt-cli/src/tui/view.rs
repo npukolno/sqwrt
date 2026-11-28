@@ -91,21 +91,28 @@ fn draw_transcript(f: &mut Frame, app: &mut App, area: Rect, hits: &mut Hits) {
     let top = total.saturating_sub(height + app.scroll);
 
     let blank = Line::default();
-    let visible: Vec<(usize, &Line)> = app
+    // (entry, line within it, line)
+    let visible: Vec<(usize, usize, &Line)> = app
         .cache
         .iter()
         .enumerate()
-        .flat_map(|(i, c)| c.lines.iter().map(move |l| (i, l)).chain(std::iter::once((usize::MAX, &blank))))
+        .flat_map(|(i, c)| {
+            c.lines.iter().enumerate().map(move |(j, l)| (i, j, l)).chain(std::iter::once((usize::MAX, 0, &blank)))
+        })
         .skip(top)
         .take(height)
         .collect();
-    // Tool cards open and close on click.
-    for (y, (i, _)) in visible.iter().enumerate() {
-        if matches!(app.entries.get(*i).map(|e| &e.kind), Some(EntryKind::Tool { .. })) {
-            hits.push((Rect { x: area.x, y: area.y + y as u16, width: area.width, height: 1 }, Hit::Tool(*i)));
+    for (y, (i, j, _)) in visible.iter().enumerate() {
+        let row = |x: u16, width: u16| Rect { x: area.x + x, y: area.y + y as u16, width: width.min(area.width), height: 1 };
+        match app.entries.get(*i).map(|e| &e.kind) {
+            // Tool cards open and close on click.
+            Some(EntryKind::Tool { .. }) => hits.push((row(0, area.width), Hit::Tool(*i))),
+            // The mascot's rows: after the blank line, one cell in.
+            Some(EntryKind::Welcome) if (1..=3).contains(j) => hits.push((row(1, mascot::WIDTH as u16), Hit::Mascot)),
+            _ => {}
         }
     }
-    let lines: Vec<Line> = visible.into_iter().map(|(_, l)| l.clone()).collect();
+    let lines: Vec<Line> = visible.into_iter().map(|(_, _, l)| l.clone()).collect();
     f.render_widget(Paragraph::new(lines), area);
 
     if app.scroll > 0 {
@@ -131,7 +138,7 @@ fn entry_lines(kind: &EntryKind, app: &App, width: usize) -> Vec<Line<'static>> 
             let show_mark = width >= mark_width;
             let show_version = width >= mark_width + 2 + version.len();
             let marks = mascot::wordmark(app.tick);
-            let rows = mascot::header(app.mood(), app.tick);
+            let rows = mascot::header(app.mood(), app.mascot_clock());
             let last = rows.len() - 1;
             for (i, row) in rows.into_iter().enumerate() {
                 let mut spans = vec![Span::raw(" ")];

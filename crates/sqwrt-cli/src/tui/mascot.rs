@@ -13,9 +13,23 @@ pub enum Mood {
     Working,
     /// Waiting for the user to approve something.
     Asking,
+    /// A turn just finished.
     Happy,
+    /// A turn just failed.
     Sad,
 }
+
+/// Where an animation is: the global clock, how long the mood has lasted,
+/// and how long ago he was clicked. All in ticks of 80 ms.
+#[derive(Debug, Clone, Copy)]
+pub struct Clock {
+    pub tick: usize,
+    pub since: usize,
+    pub poked: Option<usize>,
+}
+
+/// How long a click animation lasts.
+pub const POKE_TICKS: usize = 12;
 
 const COLOR: Color = Color::LightBlue;
 
@@ -23,22 +37,86 @@ const COLOR: Color = Color::LightBlue;
 type Bitmap = [&'static str; 6];
 const STAND: Bitmap = [".....##.....", "....####....", "...######...", "..##.##.##..", "..########..", "...######..."];
 const BLINK: Bitmap = [".....##.....", "....####....", "...######...", "..########..", "..########..", "...######..."];
+const SQUINT: Bitmap = [".....##.....", "....####....", "...######...", "..#..##..#..", "..########..", "...######..."];
+const WIDE: Bitmap = [".....##.....", "....####....", "...######...", "..##.##.##..", "..##.##.##..", "...######..."];
 const LOOK_LEFT: Bitmap = [".....##.....", "....####....", "...######...", "..#.##.###..", "..########..", "...######..."];
 const LOOK_RIGHT: Bitmap = [".....##.....", "....####....", "...######...", "..###.##.#..", "..########..", "...######..."];
-// While a tool runs the tip sways from side to side.
-const SWAY_LEFT: Bitmap = ["....##......", "....####....", "...######...", "..#.##.###..", "..########..", "...######..."];
-const SWAY_RIGHT: Bitmap = ["......##....", "....####....", "...######...", "..###.##.#..", "..########..", "...######..."];
+// The top half leans while the base stays put.
+const LEAN_LEFT: Bitmap = ["....##......", "...####.....", "..######....", "..#.##.###..", "..########..", "...######..."];
+const LEAN_RIGHT: Bitmap = ["......##....", ".....####...", "....######..", "..###.##.#..", "..########..", "...######..."];
+// Squashed flat before and after a hop.
+const SQUASH: Bitmap = ["............", ".....##.....", "...######...", "..##.##.##..", ".##########.", "..########.."];
+const SQUASH_SQUINT: Bitmap = ["............", ".....##.....", "...######...", ".##..##..##.", ".##########.", "..########.."];
+const SQUASH_WIDE: Bitmap = ["............", ".....##.....", "...######...", "..##.##.##..", ".###.##.###.", "..########.."];
+// In the air, eyes squeezed happy.
+const JUMP: Bitmap = ["....####....", "...######...", "..#..##..#..", "..########..", "...######...", "............"];
+// Melting into a puddle and back.
+const MELT: Bitmap = ["............", "............", "....####....", "..##.##.##..", ".##########.", "############"];
+const PUDDLE: Bitmap = ["............", "............", "............", "...#.##.#...", ".##########.", "############"];
+const PUDDLE_BLINK: Bitmap = ["............", "............", "............", "...######...", ".##########.", "############"];
 
 pub const WIDTH: usize = 12;
 
-fn frame(mood: Mood, tick: usize) -> &'static Bitmap {
-    if tick % 60 < 2 {
-        return &BLINK;
+/// Plays `steps` of (frame, ticks) once; None once it is over.
+fn play(steps: &[(&'static Bitmap, usize)], t: usize) -> Option<&'static Bitmap> {
+    let mut end = 0;
+    steps.iter().find(|(_, d)| {
+        end += d;
+        t < end
+    }).map(|(f, _)| *f)
+}
+
+fn frame(mood: Mood, c: Clock) -> &'static Bitmap {
+    // A click beats everything: squish, wobble, shake it off.
+    if let Some(p) = c.poked
+        && let Some(f) = play(
+            &[(&SQUASH_SQUINT, 2), (&LEAN_LEFT, 2), (&LEAN_RIGHT, 2), (&LEAN_LEFT, 2), (&SQUINT, 4)],
+            p,
+        )
+    {
+        return f;
     }
+    let blink = c.tick % 60 < 2;
+    let t = c.since;
     match mood {
-        Mood::Thinking => [&LOOK_LEFT, &LOOK_LEFT, &STAND, &LOOK_RIGHT, &LOOK_RIGHT, &STAND][(tick / 5) % 6],
-        Mood::Working => [&SWAY_LEFT, &SWAY_RIGHT][(tick / 3) % 2],
-        _ => &STAND,
+        Mood::Thinking if blink => &BLINK,
+        Mood::Thinking => [&LOOK_LEFT, &LOOK_LEFT, &STAND, &LOOK_RIGHT, &LOOK_RIGHT, &STAND][(c.tick / 5) % 6],
+        // Waddles from side to side.
+        Mood::Working => [&LEAN_LEFT, &STAND, &LEAN_RIGHT, &STAND][(c.tick / 3) % 4],
+        // Wide-eyed, bouncing on the spot to get attention.
+        Mood::Asking => match t % 14 {
+            0 | 1 => &SQUASH_WIDE,
+            _ => &WIDE,
+        },
+        // Two happy hops.
+        Mood::Happy => play(
+            &[
+                (&SQUASH_SQUINT, 2),
+                (&JUMP, 3),
+                (&SQUASH_SQUINT, 2),
+                (&SQUINT, 3),
+                (&SQUASH_SQUINT, 2),
+                (&JUMP, 3),
+                (&SQUASH_SQUINT, 2),
+            ],
+            t,
+        )
+        .unwrap_or(&SQUINT),
+        // Melts into a puddle, sulks, pulls himself together at the end.
+        Mood::Sad => play(&[(&STAND, 2), (&SQUASH, 3), (&MELT, 3)], t).unwrap_or(match t {
+            26.. => &MELT,
+            _ if blink => &PUDDLE_BLINK,
+            _ => &PUDDLE,
+        }),
+        Mood::Idle if blink => &BLINK,
+        // Now and then he looks around or stretches.
+        Mood::Idle => match c.tick % 150 {
+            100..106 => &LOOK_LEFT,
+            106..112 => &LOOK_RIGHT,
+            130..133 => &LEAN_LEFT,
+            133..136 => &LEAN_RIGHT,
+            _ => &STAND,
+        },
     }
 }
 
@@ -61,8 +139,8 @@ fn half_blocks(rows: &[&str]) -> Vec<String> {
 }
 
 /// Three lines tall, in the same flowing gradient as the wordmark.
-pub fn header(mood: Mood, tick: usize) -> Vec<Line<'static>> {
-    half_blocks(frame(mood, tick)).into_iter().map(|row| paint(row, 0, tick)).collect()
+pub fn header(mood: Mood, clock: Clock) -> Vec<Line<'static>> {
+    half_blocks(frame(mood, clock)).into_iter().map(|row| paint(row, 0, clock.tick)).collect()
 }
 
 // ── wordmark ────────────────────────────────────────────────────────────
@@ -139,10 +217,27 @@ mod tests {
         lines.iter().map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect()).collect()
     }
 
+    fn at(tick: usize, since: usize, poked: Option<usize>) -> Clock {
+        Clock { tick, since, poked }
+    }
+
     #[test]
     fn header_sqwrtik() {
-        assert_eq!(text(&header(Mood::Idle, 10)), ["    ▄██▄    ", "  ▄█▀██▀█▄  ", "  ▀██████▀  "]);
-        assert_eq!(text(&header(Mood::Idle, 0))[1], "  ▄██████▄  ");
+        assert_eq!(text(&header(Mood::Idle, at(10, 0, None))), ["    ▄██▄    ", "  ▄█▀██▀█▄  ", "  ▀██████▀  "]);
+        assert_eq!(text(&header(Mood::Idle, at(0, 0, None)))[1], "  ▄██████▄  ");
+    }
+
+    #[test]
+    fn moods_play_their_animations() {
+        let f = |mood, c| *frame(mood, c);
+        assert_eq!(f(Mood::Happy, at(10, 3, None)), JUMP);
+        assert_eq!(f(Mood::Happy, at(10, 40, None)), SQUINT);
+        assert_eq!(f(Mood::Sad, at(10, 12, None)), PUDDLE);
+        assert_eq!(f(Mood::Sad, at(10, 27, None)), MELT);
+        assert_eq!(f(Mood::Asking, at(10, 14, None)), SQUASH_WIDE);
+        // A click wins over any mood until it is over.
+        assert_eq!(f(Mood::Working, at(10, 0, Some(0))), SQUASH_SQUINT);
+        assert_ne!(f(Mood::Idle, at(10, 0, Some(POKE_TICKS))), SQUINT);
     }
 
     #[test]
@@ -160,7 +255,10 @@ mod tests {
 
     #[test]
     fn bitmaps_are_well_formed() {
-        for f in [&STAND, &BLINK, &LOOK_LEFT, &LOOK_RIGHT, &SWAY_LEFT, &SWAY_RIGHT] {
+        for f in [
+            &STAND, &BLINK, &SQUINT, &WIDE, &LOOK_LEFT, &LOOK_RIGHT, &LEAN_LEFT, &LEAN_RIGHT, &SQUASH, &SQUASH_SQUINT,
+            &SQUASH_WIDE, &JUMP, &MELT, &PUDDLE, &PUDDLE_BLINK,
+        ] {
             assert!(f.iter().all(|r| r.len() == WIDTH && r.bytes().all(|b| b == b'#' || b == b'.')));
         }
         for l in &LETTERS {

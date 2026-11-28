@@ -14,10 +14,12 @@ accounts, routed around rate limits.
 ## Sqwrtik
 
 Sqwrtik is a pixel-art drop drawn with half blocks: every terminal cell holds
-two pixels. He greets you in the header next to the SQWRT wordmark, blinks,
-glances around while the model thinks and sways while a tool runs. He and the
-wordmark share one blue-to-cyan gradient that flows across the header on
-truecolor terminals, and fall back to your terminal's light blue elsewhere.
+two pixels. He lives in the header next to the SQWRT wordmark and is the
+progress indicator: he blinks and looks around when idle, glances side to side
+while the model thinks, waddles while a tool runs, bounces wide-eyed when he
+needs your approval, hops when a turn succeeds and melts into a puddle when it
+fails. Click him and he squishes. He and the wordmark share one blue-to-cyan
+gradient on truecolor terminals and fall back to your terminal's light blue.
 
 ## Usage
 
