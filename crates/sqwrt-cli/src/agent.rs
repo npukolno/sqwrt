@@ -10,6 +10,8 @@ use sqwrt_llm::Provider;
 use sqwrt_providers::{Pool, Store};
 use sqwrt_tools::{ToolContext, ToolRegistry};
 
+use crate::sessions::Sessions;
+
 const MAX_TOKENS: u32 = 8192;
 
 /// Resolves `provider/model` against the store, re-reading it every time so
@@ -51,8 +53,14 @@ impl ModelResolver for StoreResolver {
     }
 }
 
+/// Where sessions started in `cwd` are saved.
+pub fn sessions(store: &Store, cwd: &std::path::Path) -> Sessions {
+    Sessions::for_dir(store.dir(), cwd)
+}
+
 pub fn build(resolver: Arc<StoreResolver>, model_ref: &str, cwd: PathBuf) -> Result<Agent> {
     let (provider, model) = resolver.resolve(model_ref).map_err(anyhow::Error::msg)?;
+    let journal = Arc::new(sessions(&resolver.store, &cwd));
     Ok(Agent {
         provider,
         model,
@@ -62,6 +70,7 @@ pub fn build(resolver: Arc<StoreResolver>, model_ref: &str, cwd: PathBuf) -> Res
         system: Some(system_prompt(&cwd)),
         ctx: ToolContext { cwd },
         max_tokens: MAX_TOKENS,
+        journal: Some(journal),
     })
 }
 

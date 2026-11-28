@@ -16,6 +16,12 @@ pub trait ModelResolver: Send + Sync {
     fn resolve(&self, model_ref: &str) -> Result<(Arc<dyn Provider>, String), String>;
 }
 
+/// Where a session's conversation is kept: every message is handed over the
+/// moment it joins the history, so a session can be resumed after a crash.
+pub trait Journal: Send + Sync {
+    fn record(&self, session: SessionId, message: &Message);
+}
+
 /// Everything needed to start a session.
 pub struct Agent {
     pub provider: Arc<dyn Provider>,
@@ -27,6 +33,7 @@ pub struct Agent {
     pub system: Option<String>,
     pub ctx: ToolContext,
     pub max_tokens: u32,
+    pub journal: Option<Arc<dyn Journal>>,
 }
 
 pub struct SessionHandle {
@@ -39,13 +46,28 @@ impl Agent {
     /// Spawn a session task. Events go to `events`, which may be shared by
     /// many sessions (a parent and its subagents).
     pub fn spawn(self, events: UnboundedSender<Event>, parent: Option<SessionId>) -> SessionHandle {
-        let id = SessionId::new();
+        self.start(events, parent, SessionId::new(), Vec::new())
+    }
+
+    /// Continue a saved conversation under its old id; new messages go to the
+    /// same journal entry.
+    pub fn resume(self, events: UnboundedSender<Event>, id: SessionId, history: Vec<Message>) -> SessionHandle {
+        self.start(events, None, id, history)
+    }
+
+    fn start(
+        self,
+        events: UnboundedSender<Event>,
+        parent: Option<SessionId>,
+        id: SessionId,
+        history: Vec<Message>,
+    ) -> SessionHandle {
         let (ops_tx, ops_rx) = unbounded_channel();
         let session = Session {
             id,
             agent: self,
             events,
-            history: Vec::new(),
+            history,
             approved_tools: HashSet::new(),
             queued: VecDeque::new(),
         };
@@ -83,6 +105,13 @@ struct Session {
 }
 
 impl Session {
+    fn push(&mut self, message: Message) {
+        if let Some(j) = &self.agent.journal {
+            j.record(self.id, &message);
+        }
+        self.history.push(message);
+    }
+
     fn emit(&self, kind: EventKind) {
         // A closed bus means nobody is listening; the session just keeps going
         // until its op channel closes.
@@ -109,7 +138,7 @@ impl Session {
                 Op::Approval { .. } | Op::Interrupt => continue,
             };
 
-            self.history.push(Message::user_text(text));
+            self.push(Message::user_text(text));
             match self.turn(&mut ops).await {
                 Ok(()) => self.emit(EventKind::TurnComplete),
                 Err(TurnError::Interrupted) => {
@@ -166,7 +195,7 @@ impl Session {
                         if let Err(e) = on_midturn(op, &mut self.queued) {
                             // Keep what the model already said; drop half-formed tool calls.
                             if !text.is_empty() {
-                                self.history.push(Message {
+                                self.push(Message {
                                     role: Role::Assistant,
                                     content: vec![ContentBlock::Text { text }],
                                 });
@@ -188,7 +217,7 @@ impl Session {
             }));
             // APIs reject empty messages; a silent reply leaves no trace.
             if !content.is_empty() {
-                self.history.push(Message { role: Role::Assistant, content });
+                self.push(Message { role: Role::Assistant, content });
             }
 
             if calls.is_empty() {
@@ -214,7 +243,7 @@ impl Session {
                     Err(e) => return Err(e),
                 }
             }
-            self.history.push(Message { role: Role::User, content: results });
+            self.push(Message { role: Role::User, content: results });
             if interrupted {
                 return Err(TurnError::Interrupted);
             }

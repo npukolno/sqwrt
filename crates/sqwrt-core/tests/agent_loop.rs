@@ -4,9 +4,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures::stream::{self, BoxStream, StreamExt};
-use sqwrt_core::{Agent, Policy, SessionHandle};
-use sqwrt_llm::{ContentBlock, LlmError, Provider, Request, Role, StopReason, StreamEvent};
-use sqwrt_protocol::{ApprovalDecision, Event, EventKind, Op};
+use sqwrt_core::{Agent, Journal, Policy, SessionHandle};
+use sqwrt_llm::{ContentBlock, LlmError, Message, Provider, Request, Role, StopReason, StreamEvent};
+use sqwrt_protocol::{ApprovalDecision, Event, EventKind, Op, SessionId};
 use sqwrt_tools::{ToolContext, ToolRegistry};
 use serde_json::json;
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
@@ -44,6 +44,25 @@ fn tool_use(id: &str, name: &str, input: serde_json::Value) -> StreamEvent {
 fn start(
     responses: Vec<Vec<StreamEvent>>,
 ) -> (SessionHandle, UnboundedReceiver<Event>, Arc<Mutex<Vec<Request>>>) {
+    let (agent, requests) = agent(responses, None);
+    let (tx, rx) = unbounded_channel();
+    (agent.spawn(tx, None), rx, requests)
+}
+
+/// Keeps what a session journals.
+#[derive(Default)]
+struct Memory(Mutex<Vec<(SessionId, Message)>>);
+
+impl Journal for Memory {
+    fn record(&self, session: SessionId, message: &Message) {
+        self.0.lock().unwrap().push((session, message.clone()));
+    }
+}
+
+fn agent(
+    responses: Vec<Vec<StreamEvent>>,
+    journal: Option<Arc<dyn Journal>>,
+) -> (Agent, Arc<Mutex<Vec<Request>>>) {
     let requests = Arc::new(Mutex::new(Vec::new()));
     let agent = Agent {
         provider: Arc::new(Scripted {
@@ -57,9 +76,37 @@ fn start(
         system: None,
         ctx: ToolContext { cwd: PathBuf::from(env!("CARGO_MANIFEST_DIR")) },
         max_tokens: 1024,
+        journal,
     };
-    let (tx, rx) = unbounded_channel();
-    (agent.spawn(tx, None), rx, requests)
+    (agent, requests)
+}
+
+#[tokio::test]
+async fn journal_records_the_conversation_and_resume_continues_it() {
+    let memory = Arc::new(Memory::default());
+    let (a, _) = agent(vec![vec![text("hi there"), done(StopReason::EndTurn)]], Some(memory.clone()));
+    let (tx, mut rx) = unbounded_channel();
+    let s = a.spawn(tx, None);
+    next(&mut rx).await;
+    s.ops.send(Op::UserInput { text: "hello".into() }).unwrap();
+    until_turn_end(&mut rx).await;
+
+    let saved: Vec<_> = memory.0.lock().unwrap().clone();
+    assert_eq!(saved.len(), 2);
+    assert!(saved.iter().all(|(id, _)| *id == s.id));
+    assert_eq!(saved[0].1, Message::user_text("hello"));
+
+    // A resumed session sends the old history first and keeps journaling under the same id.
+    let history: Vec<Message> = saved.into_iter().map(|(_, m)| m).collect();
+    let (b, requests) = agent(vec![vec![text("again"), done(StopReason::EndTurn)]], Some(memory.clone()));
+    let (tx, mut rx) = unbounded_channel();
+    let r = b.resume(tx, s.id, history);
+    assert_eq!(r.id, s.id);
+    next(&mut rx).await;
+    r.ops.send(Op::UserInput { text: "more".into() }).unwrap();
+    until_turn_end(&mut rx).await;
+    assert_eq!(requests.lock().unwrap()[0].messages.len(), 3);
+    assert_eq!(memory.0.lock().unwrap().len(), 4);
 }
 
 async fn next(rx: &mut UnboundedReceiver<Event>) -> EventKind {

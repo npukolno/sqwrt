@@ -1,0 +1,162 @@
+//! Saved sessions, Claude Code style: one JSONL file per session under
+//! `$SQWRT_HOME/projects/<launch dir>/`, so every directory has its own list.
+//! A line is written as each message joins the conversation; the file only
+//! appears once there is something to keep.
+
+use std::fs::{self, OpenOptions};
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
+use sqwrt_core::Journal;
+use sqwrt_llm::{ContentBlock, Message, Role};
+use sqwrt_protocol::SessionId;
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum Record {
+    Message { at: u64, message: Message },
+}
+
+/// The sessions of one launch directory.
+#[derive(Clone)]
+pub struct Sessions {
+    dir: PathBuf,
+}
+
+/// What the resume list shows for a session.
+pub struct Summary {
+    pub id: SessionId,
+    /// The first thing the user asked.
+    pub title: String,
+    /// Prompts the user typed.
+    pub prompts: usize,
+    pub modified: SystemTime,
+}
+
+impl Sessions {
+    pub fn for_dir(home: &Path, cwd: &Path) -> Self {
+        Self { dir: home.join("projects").join(encode(cwd)) }
+    }
+
+    fn path(&self, id: SessionId) -> PathBuf {
+        self.dir.join(format!("{id}.jsonl"))
+    }
+
+    /// Newest first.
+    pub fn list(&self) -> Vec<Summary> {
+        let Ok(entries) = fs::read_dir(&self.dir) else { return Vec::new() };
+        let mut out: Vec<Summary> = entries
+            .flatten()
+            .filter_map(|e| {
+                let path = e.path();
+                let id = path.file_stem()?.to_str()?.parse().ok().map(SessionId)?;
+                let modified = e.metadata().ok()?.modified().ok()?;
+                let history = read(&path).ok()?;
+                let mut prompts = history.iter().filter_map(prompt);
+                let title = prompts.next()?.lines().next().unwrap_or_default().trim().to_owned();
+                Some(Summary { id, title, prompts: 1 + prompts.count(), modified })
+            })
+            .collect();
+        out.sort_by_key(|s| std::cmp::Reverse(s.modified));
+        out
+    }
+
+    pub fn load(&self, id: SessionId) -> Result<Vec<Message>> {
+        read(&self.path(id))
+    }
+}
+
+impl Journal for Sessions {
+    fn record(&self, session: SessionId, message: &Message) {
+        // Losing the transcript must never break the session itself.
+        let _ = self.append(session, message);
+    }
+}
+
+impl Sessions {
+    fn append(&self, session: SessionId, message: &Message) -> Result<()> {
+        fs::create_dir_all(&self.dir)?;
+        let at = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let mut line = serde_json::to_string(&Record::Message { at, message: message.clone() })?;
+        line.push('\n');
+        let mut f = OpenOptions::new().create(true).append(true).open(self.path(session))?;
+        f.write_all(line.as_bytes())?;
+        Ok(())
+    }
+}
+
+/// The messages of a session file; a torn last line (a crash mid-write) is skipped.
+fn read(path: &Path) -> Result<Vec<Message>> {
+    let f = fs::File::open(path).with_context(|| format!("no session at {}", path.display()))?;
+    Ok(BufReader::new(f)
+        .lines()
+        .map_while(Result::ok)
+        .filter_map(|l| serde_json::from_str::<Record>(&l).ok())
+        .map(|Record::Message { message, .. }| message)
+        .collect())
+}
+
+/// Text the user typed, as opposed to tool results sent back as the user.
+pub fn prompt(m: &Message) -> Option<&str> {
+    match (m.role, m.content.as_slice()) {
+        (Role::User, [ContentBlock::Text { text }]) => Some(text),
+        _ => None,
+    }
+}
+
+/// `/home/me/my project` → `-home-me-my-project`, like Claude Code.
+fn encode(cwd: &Path) -> String {
+    cwd.to_string_lossy().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect()
+}
+
+/// `42s ago`, `5m ago`, `3h ago`, `2d ago`.
+pub fn ago(t: SystemTime) -> String {
+    let s = SystemTime::now().duration_since(t).map_or(0, |d| d.as_secs());
+    match s {
+        0..60 => "just now".into(),
+        60..3600 => format!("{}m ago", s / 60),
+        3600..86400 => format!("{}h ago", s / 3600),
+        _ => format!("{}d ago", s / 86400),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn records_lists_and_loads_per_directory() {
+        let home = std::env::temp_dir().join(format!("sqwrt-sessions-test-{}", std::process::id()));
+        let here = Sessions::for_dir(&home, Path::new("/work/app"));
+        let elsewhere = Sessions::for_dir(&home, Path::new("/work/other"));
+        assert!(here.list().is_empty(), "nothing is written before the first message");
+
+        let id = SessionId::new();
+        here.record(id, &Message::user_text("fix the login bug\nit 500s"));
+        here.record(id, &Message { role: Role::Assistant, content: vec![ContentBlock::Text { text: "on it".into() }] });
+        here.record(
+            id,
+            &Message {
+                role: Role::User,
+                content: vec![ContentBlock::ToolResult { tool_use_id: "c".into(), content: "ok".into(), is_error: false }],
+            },
+        );
+        here.record(id, &Message::user_text("thanks"));
+
+        let list = here.list();
+        assert_eq!(list.len(), 1);
+        assert_eq!((list[0].id, list[0].title.as_str(), list[0].prompts), (id, "fix the login bug", 2));
+        assert!(elsewhere.list().is_empty());
+        assert_eq!(here.load(id).unwrap().len(), 4);
+
+        // A torn line from a crash does not lose the rest.
+        let mut f = OpenOptions::new().append(true).open(here.path(id)).unwrap();
+        f.write_all(b"{\"type\":\"mess").unwrap();
+        assert_eq!(here.load(id).unwrap().len(), 4);
+        let _ = fs::remove_dir_all(&home);
+        assert_eq!(encode(Path::new("/home/me/my project")), "-home-me-my-project");
+    }
+}

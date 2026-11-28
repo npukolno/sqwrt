@@ -10,7 +10,7 @@ use sqwrt_providers::{Protocol, ProviderConfig};
 use unicode_width::UnicodeWidthStr;
 
 use super::app::{App, COMMANDS, Hit, Overlay};
-use super::dialog::{self, Form, Picker, Providers, Row, View};
+use super::dialog::{self, Form, Picker, Providers, Row, SessionPicker, View};
 use super::mascot::SPINNER;
 use super::theme::{self, *};
 
@@ -23,13 +23,17 @@ type Hits = Vec<(Rect, Hit)>;
 
 /// Draws the open popup, if any, and returns where it is.
 pub fn draw(f: &mut Frame, app: &App, area: Rect, hits: &mut Hits) -> Option<Rect> {
+    let w = WIDTH.min(area.width.saturating_sub(4));
+    // Border and padding.
+    let inner_w = w.saturating_sub(6) as usize;
+    let plain = |t: &str| vec![Span::styled(format!(" {t} "), theme::bold(TEXT))];
     let (title, body) = match app.overlay.as_ref()? {
-        Overlay::Models(p) => (vec![Span::styled(" model ", theme::bold(TEXT))], models(p, app)),
+        Overlay::Models(p) => (plain("model"), models(p, app)),
         Overlay::Providers(d) => (title(d), providers(d, app.tick)),
-        Overlay::Help(sel) => (vec![Span::styled(" help ", theme::bold(TEXT))], help(*sel)),
+        Overlay::Help(sel) => (plain("help"), help(*sel)),
+        Overlay::Sessions(p) => (plain("resume"), sessions(p, inner_w)),
     };
 
-    let w = WIDTH.min(area.width.saturating_sub(4));
     let h = (body.lines.len() as u16 + 4).min(area.height.saturating_sub(2));
     let rect = Rect { x: area.x + (area.width - w) / 2, y: area.y + (area.height - h) / 2, width: w, height: h };
 
@@ -162,6 +166,54 @@ fn models(p: &Picker, app: &App) -> Body {
         }
     }
     b
+}
+
+// ── sessions ────────────────────────────────────────────────────────────
+
+const SESSION_ROWS: usize = 12;
+
+fn sessions(p: &SessionPicker, width: usize) -> Body {
+    let mut b = Body::default();
+    let query = if p.query.is_empty() { dim("search…") } else { Span::raw(p.query.clone()) };
+    b.line(Line::from(query));
+    b.cursor = Some((p.query.width() as u16, 0));
+    b.blank();
+
+    let items = p.filtered();
+    if items.is_empty() {
+        b.line(Line::from(dim("nothing matches")));
+        return b;
+    }
+    let first = p.selected.saturating_sub(SESSION_ROWS - 1);
+    for (i, s) in items.iter().enumerate().skip(first).take(SESSION_ROWS) {
+        let sel = i == p.selected;
+        let n = if s.prompts == 1 { "1 prompt".to_owned() } else { format!("{} prompts", s.prompts) };
+        let meta = format!("{n} · {}", crate::sessions::ago(s.modified));
+        // Title on the left, cut to fit; when and how long on the right.
+        let room = width.saturating_sub(2 + meta.width() + 2);
+        let title = cut(&s.title, room);
+        let pad = room.saturating_sub(title.width()) + 2;
+        b.row(Line::from(vec![marker(sel), item(title, sel), Span::raw(" ".repeat(pad)), dim(meta)]), Hit::Row(i));
+    }
+    b.blank();
+    b.line(Line::from(dim("↑↓ choose · enter resume · esc close")));
+    b
+}
+
+/// Cut `s` to `width` cells, with an ellipsis when it did not fit.
+fn cut(s: &str, width: usize) -> String {
+    if s.width() <= width {
+        return s.to_owned();
+    }
+    let mut out = String::new();
+    for c in s.chars() {
+        if out.width() + unicode_width::UnicodeWidthChar::width(c).unwrap_or(0) + 1 > width {
+            break;
+        }
+        out.push(c);
+    }
+    out.push('…');
+    out
 }
 
 // ── help ────────────────────────────────────────────────────────────────

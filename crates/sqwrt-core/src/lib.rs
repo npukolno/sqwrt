@@ -8,4 +8,4 @@ mod policy;
 mod session;
 
 pub use policy::{Policy, Verdict};
-pub use session::{Agent, ModelResolver, SessionHandle};
+pub use session::{Agent, Journal, ModelResolver, SessionHandle};

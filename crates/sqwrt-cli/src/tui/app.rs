@@ -11,11 +11,12 @@ use ratatui::layout::{Position, Rect};
 use ratatui::text::Line;
 use serde_json::Value;
 use sqwrt_core::SessionHandle;
-use sqwrt_protocol::{ApprovalDecision, Event, EventKind, Op};
+use sqwrt_llm::{ContentBlock, Message, Role};
+use sqwrt_protocol::{ApprovalDecision, Event, EventKind, Op, SessionId};
 use sqwrt_providers::{Discovered, ModelInfo, Store};
 use tokio::sync::mpsc::UnboundedSender;
 
-use super::dialog::{self, Picker, Providers, Row, View};
+use super::dialog::{self, Picker, Providers, Row, SessionPicker, View};
 use super::input::Input;
 use super::mascot::{Clock, Mood, POKE_TICKS};
 use crate::agent::{self, StoreResolver};
@@ -27,9 +28,10 @@ use crate::providers::{
 pub const APPROVAL_CHOICES: [ApprovalDecision; 3] =
     [ApprovalDecision::Approve, ApprovalDecision::ApproveForSession, ApprovalDecision::Deny];
 
-pub const COMMANDS: [(&str, &str); 6] = [
+pub const COMMANDS: [(&str, &str); 7] = [
     ("/model", "switch model"),
     ("/providers", "add and manage providers"),
+    ("/resume", "pick up a past session from this folder"),
     ("/clear", "start a fresh session"),
     ("/expand", "show full tool output (ctrl+o)"),
     ("/help", "keys and commands"),
@@ -104,6 +106,7 @@ pub struct Toast {
 pub enum Overlay {
     Models(Picker),
     Providers(Providers),
+    Sessions(SessionPicker),
     /// Keys and commands; the selected command row.
     Help(usize),
 }
@@ -521,6 +524,10 @@ impl App {
                     p.query.push_str(text.trim());
                     p.selected = 0;
                 }
+                Some(Overlay::Sessions(p)) => {
+                    p.query.push_str(text.trim());
+                    p.selected = 0;
+                }
                 _ => self.input.insert_str(&text),
             },
             TermEvent::Mouse(m) => self.on_mouse(m),
@@ -673,6 +680,7 @@ impl App {
             "/model" => self.open_models(),
             "/providers" => self.open_providers(),
             "/clear" => self.new_session(),
+            "/resume" => self.open_sessions(),
             "/expand" => self.expand_tools = !self.expand_tools,
             "/help" => self.overlay = Some(Overlay::Help(0)),
             "/quit" => self.quit = true,
@@ -740,6 +748,69 @@ impl App {
             let count = if matches!(key.code, KeyCode::Backspace | KeyCode::Char(_)) { p.filtered().len() } else { count };
             p.selected = p.selected.min(count.saturating_sub(1));
         }
+    }
+
+    // ── sessions ────────────────────────────────────────────────────────
+
+    fn open_sessions(&mut self) {
+        let current = self.session.as_ref().map(|s| s.id);
+        let items: Vec<_> =
+            agent::sessions(&self.store, &self.cwd).list().into_iter().filter(|s| Some(s.id) != current).collect();
+        if items.is_empty() {
+            return self.toast("no saved sessions in this folder yet", Level::Info);
+        }
+        self.overlay = Some(Overlay::Sessions(SessionPicker { query: String::new(), items, selected: 0 }));
+    }
+
+    fn on_sessions_key(&mut self, key: KeyEvent) {
+        let Some(Overlay::Sessions(p)) = &mut self.overlay else { return };
+        match key.code {
+            KeyCode::Esc => self.overlay = None,
+            KeyCode::Enter => self.pick_session(),
+            KeyCode::Up => p.selected = p.selected.saturating_sub(1),
+            KeyCode::Down => p.selected = (p.selected + 1).min(p.filtered().len().saturating_sub(1)),
+            _ => {
+                if dialog::edit_query(&mut p.query, key) {
+                    p.selected = 0;
+                }
+            }
+        }
+    }
+
+    fn pick_session(&mut self) {
+        let Some(Overlay::Sessions(p)) = &self.overlay else { return };
+        if let Some(id) = p.filtered().get(p.selected).map(|s| s.id) {
+            self.overlay = None;
+            self.resume(id);
+        }
+    }
+
+    /// Load a saved session, show it, and carry on talking in it.
+    fn resume(&mut self, id: SessionId) {
+        let Some(model) = self.model.clone() else {
+            self.nudge("pick a model first — /model");
+            return self.open_models();
+        };
+        let history = match agent::sessions(&self.store, &self.cwd).load(id) {
+            Ok(h) => h,
+            Err(e) => return self.toast(format!("{e:#}"), Level::Error),
+        };
+        let agent = match agent::build(self.resolver.clone(), &model, self.cwd.clone()) {
+            Ok(a) => a,
+            Err(e) => return self.toast(format!("{e:#}"), Level::Error),
+        };
+        self.session = Some(agent.resume(self.events_tx.clone(), id, history.clone()));
+        self.entries.truncate(1);
+        self.cache.clear();
+        self.turns_pending = 0;
+        self.turn_started = None;
+        self.scroll = 0;
+        for kind in replay(&history) {
+            self.push(kind);
+        }
+        let prompts = history.iter().filter_map(crate::sessions::prompt).count();
+        let s = if prompts == 1 { "" } else { "s" };
+        self.toast(format!("resumed · {prompts} prompt{s}"), Level::Info);
     }
 
     // ── providers ───────────────────────────────────────────────────────
@@ -968,6 +1039,7 @@ impl App {
             Some(Overlay::Help(_)) => self.on_help_key(key),
             Some(Overlay::Models(_)) => self.on_models_key(key),
             Some(Overlay::Providers(_)) => self.on_providers_key(key),
+            Some(Overlay::Sessions(_)) => self.on_sessions_key(key),
             None => {}
         }
     }
@@ -1019,6 +1091,10 @@ impl App {
                 Some(Overlay::Help(sel)) => {
                     *sel = sel.saturating_add_signed(scroll).min(COMMANDS.len() - 1);
                 }
+                Some(Overlay::Sessions(p)) => {
+                    let n = p.filtered().len();
+                    p.selected = p.selected.saturating_add_signed(scroll).min(n.saturating_sub(1));
+                }
                 None if matches!(hit, Some(Hit::Command(_))) => {
                     let n = self.suggestions().len();
                     self.command_choice = self.command_choice.min(n.saturating_sub(1)).saturating_add_signed(scroll).min(n.saturating_sub(1));
@@ -1041,6 +1117,7 @@ impl App {
                         Some(Overlay::Models(p)) => p.selected = i,
                         Some(Overlay::Providers(d)) if d.selected != i => d.select(i),
                         Some(Overlay::Help(sel)) => *sel = i,
+                        Some(Overlay::Sessions(p)) => p.selected = i,
                         _ => {}
                     }
                 }
@@ -1062,6 +1139,10 @@ impl App {
         match hit {
             Hit::Row(i) => match &mut self.overlay {
                 Some(Overlay::Help(_)) => self.help_run(i),
+                Some(Overlay::Sessions(p)) => {
+                    p.selected = i;
+                    self.pick_session();
+                }
                 Some(Overlay::Models(p)) => {
                     p.selected = i;
                     self.pick_model();
@@ -1112,4 +1193,38 @@ impl App {
             }
         }
     }
+}
+
+/// Transcript entries for a saved conversation: prompts, replies, and tool
+/// cards with their results.
+fn replay(history: &[Message]) -> Vec<EntryKind> {
+    let mut out: Vec<EntryKind> = Vec::new();
+    for m in history {
+        for block in &m.content {
+            match (m.role, block) {
+                (Role::User, ContentBlock::Text { text }) => out.push(EntryKind::User(text.clone())),
+                (Role::Assistant, ContentBlock::Text { text }) => out.push(EntryKind::Assistant(text.clone())),
+                (_, ContentBlock::ToolUse { id, name, input }) => out.push(EntryKind::Tool {
+                    call_id: id.clone(),
+                    tool: name.clone(),
+                    input: input.clone(),
+                    // Until its result shows up it never finished.
+                    state: ToolState::Done { ok: false },
+                    output: "interrupted".into(),
+                    open: false,
+                }),
+                (_, ContentBlock::ToolResult { tool_use_id, content, is_error }) => {
+                    let card = out.iter_mut().rev().find_map(|e| match e {
+                        EntryKind::Tool { call_id, state, output, .. } if call_id == tool_use_id => Some((state, output)),
+                        _ => None,
+                    });
+                    if let Some((state, output)) = card {
+                        *state = ToolState::Done { ok: !is_error };
+                        *output = content.clone();
+                    }
+                }
+            }
+        }
+    }
+    out
 }

@@ -175,17 +175,17 @@ async fn command_suggestions_follow_arrows_and_mouse() {
     key(&mut app, KeyCode::Down);
     let s = screen(&mut app);
     println!("{s}");
-    assert!(s.contains("› /clear"));
+    assert!(s.contains("› /resume"));
     key(&mut app, KeyCode::Up);
     assert!(screen(&mut app).contains("› /providers"));
 
     // Hover picks a row, scrolling over the list moves it, a click runs it.
-    let (x, y) = hit_spot(&app, Hit::Command(4));
+    let (x, y) = hit_spot(&app, Hit::Command(5));
     let at = |kind| MouseEvent { kind, column: x, row: y, modifiers: KeyModifiers::NONE };
     app.on_terminal(Event::Mouse(at(MouseEventKind::Moved)));
-    assert_eq!(app.command_choice, 4);
-    app.on_terminal(Event::Mouse(at(MouseEventKind::ScrollDown)));
     assert_eq!(app.command_choice, 5);
+    app.on_terminal(Event::Mouse(at(MouseEventKind::ScrollDown)));
+    assert_eq!(app.command_choice, 6);
     app.on_terminal(Event::Mouse(at(MouseEventKind::ScrollUp)));
     click(&mut app, x, y);
     assert!(matches!(app.overlay, Some(super::app::Overlay::Help(0))), "/help opened");
@@ -209,4 +209,50 @@ async fn clicking_sqwrtik_squishes_him() {
     let after = screen(&mut app);
     println!("{after}");
     assert_ne!(before.lines().nth(1), after.lines().nth(1), "the squash frame drops his tip");
+}
+
+#[tokio::test]
+async fn resume_lists_this_folders_sessions_and_replays_one() {
+    use sqwrt_core::Journal;
+    use sqwrt_llm::{ContentBlock, Message, Role};
+
+    let store = store(&[("openrouter", &["default"], &["claude"])]);
+    let mut config = store.load_config().unwrap();
+    config.default_model = Some("openrouter/claude".into());
+    store.save_config(&config).unwrap();
+
+    let cwd = std::env::current_dir().unwrap();
+    let saved = crate::agent::sessions(&store, &cwd);
+    let id = sqwrt_protocol::SessionId::new();
+    for m in [
+        Message::user_text("what is in this repo?"),
+        Message {
+            role: Role::Assistant,
+            content: vec![ContentBlock::ToolUse { id: "t1".into(), name: "bash".into(), input: serde_json::json!({ "command": "ls" }) }],
+        },
+        Message {
+            role: Role::User,
+            content: vec![ContentBlock::ToolResult { tool_use_id: "t1".into(), content: "Cargo.toml\nsrc".into(), is_error: false }],
+        },
+        Message { role: Role::Assistant, content: vec![ContentBlock::Text { text: "A Rust crate.".into() }] },
+    ] {
+        saved.record(id, &m);
+    }
+    // A session from another folder stays out of this list.
+    crate::agent::sessions(&store, std::path::Path::new("/elsewhere")).record(id, &Message::user_text("other folder"));
+
+    let mut app = app(store);
+    typed(&mut app, "/resume");
+    key(&mut app, KeyCode::Enter);
+    let s = screen(&mut app);
+    println!("{s}");
+    assert!(s.contains(" resume ") && s.contains("what is in this repo?") && s.contains("1 prompt · just now"));
+    assert!(!s.contains("other folder"));
+
+    let (x, y) = hit_spot(&app, Hit::Row(0));
+    click(&mut app, x, y);
+    let s = screen(&mut app);
+    println!("{s}");
+    assert!(app.overlay.is_none());
+    assert!(s.contains("› what is in this repo?") && s.contains("bash") && s.contains("A Rust crate.") && s.contains("resumed · 1 prompt"));
 }

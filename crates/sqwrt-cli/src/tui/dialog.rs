@@ -7,6 +7,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use sqwrt_providers::{ProviderConfig, Secret, Store, Strategy};
 
 use crate::providers::mask_key;
+use crate::sessions::Summary;
 
 // ── forms ───────────────────────────────────────────────────────────────
 
@@ -213,6 +214,35 @@ pub fn other_strategy(s: Strategy) -> Strategy {
         Strategy::FillFirst => Strategy::RoundRobin,
         Strategy::RoundRobin => Strategy::FillFirst,
     }
+}
+
+// ── sessions ────────────────────────────────────────────────────────────
+
+pub struct SessionPicker {
+    pub query: String,
+    pub items: Vec<Summary>,
+    pub selected: usize,
+}
+
+impl SessionPicker {
+    pub fn filtered(&self) -> Vec<&Summary> {
+        let q = self.query.to_lowercase();
+        self.items.iter().filter(|s| q.split_whitespace().all(|t| s.title.to_lowercase().contains(t))).collect()
+    }
+}
+
+/// Typing into a list's search box; true when the query changed.
+pub fn edit_query(query: &mut String, key: KeyEvent) -> bool {
+    let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+    match key.code {
+        KeyCode::Char('u') if ctrl => query.clear(),
+        KeyCode::Backspace => {
+            query.pop();
+        }
+        KeyCode::Char(c) if !ctrl => query.push(c),
+        _ => return false,
+    }
+    true
 }
 
 // ── models ──────────────────────────────────────────────────────────────

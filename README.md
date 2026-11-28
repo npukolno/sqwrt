@@ -34,6 +34,7 @@ follow the mouse and the wheel scrolls.
 | esc · ctrl+c         | interrupt the agent          |
 | ctrl+p · `/model`    | pick model (keeps history)   |
 | `/providers`         | add providers, manage keys, strategy, models |
+| `/resume`            | pick up a past session from this folder |
 | ctrl+o · click       | expand tool output           |
 | y · a · n            | approve / always / deny a tool |
 
@@ -60,7 +61,9 @@ moves to the next account before any output is streamed. Strategies:
 `fill-first` (default) and `round-robin`.
 
 State lives in `$SQWRT_HOME` (default `~/.config/sqwrt`): `config.toml` and
-`credentials.toml` (mode 0600).
+`credentials.toml` (mode 0600). Sessions are saved like Claude Code does it:
+one JSONL file per session in `projects/<launch dir>/`, a line per message as
+it happens, so `/resume` lists the sessions of the folder you started in.
 
 ## Glossary
 
@@ -103,7 +106,7 @@ to the same bus as their parent.
 - [x] `/providers` dialog inside the TUI (add, keys, strategy, refresh, remove)
 - [ ] built-in tools: `edit` (str_replace), `write`, `grep`, `glob`
 - [x] TUI (ratatui): streaming, tool cards, approvals, model picker
-- [ ] session persistence (SQLite), resume
+- [x] session persistence (JSONL per launch dir), `/resume`
 - [ ] context compaction
 - [ ] substrate: Landlock + seccomp sandbox for `bash`
 - [ ] roots: MCP client (`rmcp`)

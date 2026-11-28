@@ -1,6 +1,7 @@
 mod agent;
 mod providers;
 mod run;
+mod sessions;
 mod tui;
 
 use std::io::IsTerminal;
