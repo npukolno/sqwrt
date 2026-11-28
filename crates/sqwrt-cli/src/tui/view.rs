@@ -378,9 +378,19 @@ fn draw_panel(f: &mut Frame, panel: &Panel, area: Rect, hits: &mut Hits) {
 
 /// What the approval panel shows: the command, the path, or the input as JSON.
 fn command_lines(input: &Value, width: u16) -> Vec<String> {
-    let text = match input.get("command").or_else(|| input.get("path")).and_then(|v| v.as_str()) {
-        Some(s) => s.to_owned(),
-        None => serde_json::to_string_pretty(input).unwrap_or_default(),
+    let field = |k: &str| input.get(k).and_then(|v| v.as_str());
+    let text = match (field("command"), field("path"), field("old_string"), field("new_string"), field("content")) {
+        (Some(cmd), ..) => cmd.to_owned(),
+        // An edit reads best as a small diff.
+        (None, Some(path), Some(old), Some(new), _) => {
+            let mut t = path.to_owned();
+            t.extend(old.lines().map(|l| format!("\n- {l}")));
+            t.extend(new.lines().map(|l| format!("\n+ {l}")));
+            t
+        }
+        (None, Some(path), _, _, Some(content)) => format!("{path}  ({} lines)", content.lines().count()),
+        (None, Some(path), ..) => path.to_owned(),
+        _ => serde_json::to_string_pretty(input).unwrap_or_default(),
     };
     let max = width.saturating_sub(6) as usize;
     let mut lines: Vec<String> = text

@@ -62,6 +62,10 @@ impl ToolRegistry {
     pub fn builtins() -> Self {
         let mut reg = Self::new();
         reg.register(Arc::new(builtin::ReadFile));
+        reg.register(Arc::new(builtin::WriteFile));
+        reg.register(Arc::new(builtin::Edit));
+        reg.register(Arc::new(builtin::Grep));
+        reg.register(Arc::new(builtin::GlobTool));
         reg.register(Arc::new(builtin::Bash));
         reg
     }

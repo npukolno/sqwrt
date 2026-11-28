@@ -126,7 +126,7 @@ to the same bus as their parent.
 - [ ] cross-provider fallback chains (`combo`: model A → model B → …)
 - [ ] wire protocols: OpenAI Responses, Gemini
 - [x] `/providers` dialog inside the TUI (add, keys, strategy, refresh, remove)
-- [ ] built-in tools: `edit` (str_replace), `write`, `grep`, `glob`
+- [x] built-in tools: `edit` (str_replace), `write_file`, `grep`, `glob`
 - [x] TUI (ratatui): streaming, tool cards, approvals, model picker
 - [x] session persistence (JSONL per launch dir), `/resume`
 - [ ] context compaction

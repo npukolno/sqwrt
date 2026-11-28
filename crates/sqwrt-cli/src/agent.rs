@@ -78,8 +78,9 @@ pub fn build(resolver: Arc<StoreResolver>, model_ref: &str, cwd: PathBuf) -> Res
 
 fn system_prompt(cwd: &std::path::Path) -> String {
     format!(
-        "You are sqwrt, a coding agent working in {} on {}. Use the tools to inspect and change \
-         the project. Be concise.",
+        "You are sqwrt, a coding agent working in {} on {}. Explore with glob, grep and read_file; \
+         change files with edit (exact text replacement) or write_file; run builds, tests and other \
+         commands with bash. Read a file before editing it. Be concise.",
         cwd.display(),
         std::env::consts::OS
     )

@@ -103,9 +103,13 @@ async fn drive(
 }
 
 pub(crate) fn brief(input: &serde_json::Value) -> String {
-    let s = match input.get("command").or_else(|| input.get("path")).and_then(|v| v.as_str()) {
-        Some(s) => s.to_owned(),
-        None => input.to_string(),
+    let field = |k: &str| input.get(k).and_then(|v| v.as_str());
+    let s = match (field("command"), field("pattern"), field("path")) {
+        (Some(c), ..) => c.to_owned(),
+        (None, Some(p), Some(path)) => format!("{p}  in {path}"),
+        (None, Some(p), None) => p.to_owned(),
+        (None, None, Some(path)) => path.to_owned(),
+        _ => input.to_string(),
     };
     match s.char_indices().nth(120) {
         Some((i, _)) => format!("{}…", &s[..i]),
