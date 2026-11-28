@@ -15,7 +15,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use sqwrt_llm::{ContentBlock, LlmError, Request, Role, StopReason, StreamEvent};
+use sqwrt_llm::{ContentBlock, Effort, LlmError, Request, Role, StopReason, StreamEvent};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
@@ -31,6 +31,38 @@ pub const USAGE_URL: &str = "https://aistudio.google.com/usage";
 const AUTHORIZE: &str = "https://accounts.google.com/o/oauth2/v2/auth";
 const TOKEN_PATH: &str = "/token";
 static AUTH_BASE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// Gemini 3 and later hand a function call back with a `thoughtSignature` and
+/// answer the next request 400 unless it comes along. There are no call ids to
+/// hang it on, so it is keyed by the call's name and arguments. A signature is
+/// only demanded for the turn in progress, which is always the one just
+/// streamed, so losing the map on restart costs nothing.
+static SIGNATURES: std::sync::OnceLock<std::sync::Mutex<HashMap<String, String>>> =
+    std::sync::OnceLock::new();
+/// What Google documents for a call whose real signature is gone. Accepted,
+/// but the model reasons worse, so it is the fallback and not the default.
+const SKIP_SIGNATURE: &str = "skip_thought_signature_validator";
+
+fn signatures() -> &'static std::sync::Mutex<HashMap<String, String>> {
+    SIGNATURES.get_or_init(Default::default)
+}
+
+fn call_key(name: &str, args: &Value) -> String {
+    format!("{name}\u{0}{args}")
+}
+
+fn remember_signature(name: &str, args: &Value, signature: &str) {
+    let mut all = signatures().lock().unwrap_or_else(|e| e.into_inner());
+    if all.len() > 1024 {
+        all.clear();
+    }
+    all.insert(call_key(name, args), signature.to_owned());
+}
+
+/// Gemini 2.5 does not require the signature back; nothing before 3 does.
+fn needs_signature(model: &str) -> bool {
+    model.starts_with("gemini-") && !model.starts_with("gemini-2")
+}
 
 /// Point token requests at a fake server. Tests only.
 #[doc(hidden)]
@@ -512,7 +544,17 @@ pub(crate) fn body(req: &Request, project: &str) -> Value {
             match block {
                 ContentBlock::Text { text } => parts.push(json!({ "text": text })),
                 ContentBlock::ToolUse { name, input, .. } => {
-                    parts.push(json!({ "functionCall": { "name": name, "args": input } }));
+                    let mut part = json!({ "functionCall": { "name": name, "args": input } });
+                    if needs_signature(&req.model) {
+                        let signature = signatures()
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .get(&call_key(name, input))
+                            .cloned()
+                            .unwrap_or_else(|| SKIP_SIGNATURE.to_owned());
+                        part["thoughtSignature"] = signature.into();
+                    }
+                    parts.push(part);
                 }
                 ContentBlock::ToolResult { tool_use_id, content, is_error } => {
                     let name = names.get(tool_use_id.as_str()).copied().unwrap_or("tool");
@@ -530,10 +572,17 @@ pub(crate) fn body(req: &Request, project: &str) -> Value {
         }));
     }
 
-    let mut request = json!({
-        "contents": contents,
-        "generationConfig": { "maxOutputTokens": req.max_tokens },
-    });
+    let mut generation = json!({ "maxOutputTokens": req.max_tokens });
+    match req.effort.map(|e| thinking(&req.model, e)) {
+        Some(Thinking::Level(level)) => generation["thinkingConfig"] = json!({ "thinkingLevel": level }),
+        // A budget is on top of the answer's room, not carved out of it.
+        Some(Thinking::Budget(n)) => {
+            generation["thinkingConfig"] = json!({ "thinkingBudget": n });
+            generation["maxOutputTokens"] = (req.max_tokens + n).into();
+        }
+        Some(Thinking::None) | None => {}
+    }
+    let mut request = json!({ "contents": contents, "generationConfig": generation });
     if let Some(system) = &req.system {
         request["systemInstruction"] = json!({ "parts": [{ "text": system }] });
     }
@@ -546,6 +595,47 @@ pub(crate) fn body(req: &Request, project: &str) -> Value {
         request["tools"] = json!([{ "functionDeclarations": declarations }]);
     }
     json!({ "model": req.model, "project": project, "request": request })
+}
+
+/// How a Gemini model takes effort.
+#[derive(Debug, PartialEq)]
+enum Thinking {
+    /// Gemini 3 and later: a named level.
+    Level(&'static str),
+    /// Gemini 2: a token budget for thinking.
+    Budget(u32),
+    /// Not a Gemini model (the other models Antigravity serves): leave it be.
+    None,
+}
+
+fn thinking(model: &str, effort: Effort) -> Thinking {
+    if model.starts_with("gemini-2") {
+        return Thinking::Budget(match effort {
+            Effort::Low => 1024,
+            Effort::Medium => 8192,
+            _ => 24_576,
+        });
+    }
+    if !model.starts_with("gemini-") {
+        return Thinking::None;
+    }
+    Thinking::Level(match effort {
+        Effort::Low => "low",
+        Effort::Medium => "medium",
+        Effort::High => "high",
+        Effort::XHigh | Effort::Max => "xhigh",
+    })
+}
+
+/// The efforts a model offers through Cloud Code Assist.
+pub(crate) fn efforts(model: &str) -> &'static [Effort] {
+    const TWO: &[Effort] = &[Effort::Low, Effort::Medium, Effort::High];
+    const LATER: &[Effort] = &[Effort::Low, Effort::Medium, Effort::High, Effort::XHigh];
+    match thinking(model, Effort::Low) {
+        Thinking::Budget(_) => TWO,
+        Thinking::Level(_) => LATER,
+        Thinking::None => &[],
+    }
 }
 
 /// The error a mid-stream `error` event carries.
@@ -584,6 +674,9 @@ pub(crate) fn parse(resp: reqwest::Response) -> futures::stream::BoxStream<'stat
                     if let Some(call) = part.get("functionCall") {
                         let name = call["name"].as_str().unwrap_or("").to_owned();
                         let args = call.get("args").cloned().unwrap_or_else(|| json!({}));
+                        if let Some(signature) = part["thoughtSignature"].as_str() {
+                            remember_signature(&name, &args, signature);
+                        }
                         calls.push((name, args));
                     }
                 }
@@ -685,16 +778,36 @@ mod tests {
             ],
             tools: vec![ToolSpec { name: "bash".into(), description: "run".into(), input_schema: json!({ "type": "object" }) }],
             max_tokens: 100,
+            effort: None,
         }
     }
 
     #[test]
+    fn effort_becomes_a_level_or_a_budget() {
+        let config = |model: &str, effort| {
+            let req = Request { model: model.into(), effort: Some(effort), ..request() };
+            body(&req, "p")["request"]["generationConfig"].clone()
+        };
+        assert_eq!(config("gemini-4-hydrogen", Effort::XHigh)["thinkingConfig"], json!({ "thinkingLevel": "xhigh" }));
+        let two = config("gemini-2.5-pro", Effort::Low);
+        assert_eq!((two["thinkingConfig"]["thinkingBudget"].as_u64(), two["maxOutputTokens"].as_u64()), (Some(1024), Some(1124)));
+        assert!(config("claude-sonnet-5", Effort::High).get("thinkingConfig").is_none());
+        assert!(body(&request(), "p")["request"]["generationConfig"].get("thinkingConfig").is_none());
+        assert_eq!(efforts("gemini-3-pro").last(), Some(&Effort::XHigh));
+        assert!(efforts("gpt-oss-120b").is_empty());
+    }
+
+    #[test]
     fn wraps_the_body_for_cloud_code_assist() {
-        let body = body(&request(), "proj-1");
-        assert_eq!((body["model"].as_str(), body["project"].as_str()), (Some("gemini-3-pro"), Some("proj-1")));
-        let req = &body["request"];
+        let wrapped = body(&request(), "proj-1");
+        assert_eq!((wrapped["model"].as_str(), wrapped["project"].as_str()), (Some("gemini-3-pro"), Some("proj-1")));
+        let req = &wrapped["request"];
         assert_eq!(req["contents"][0]["role"], "user");
         assert_eq!(req["contents"][1]["parts"][1]["functionCall"]["name"], "bash");
+        // Gemini 4 and 3 refuse a replayed call that lost its signature.
+        assert_eq!(req["contents"][1]["parts"][1]["thoughtSignature"], SKIP_SIGNATURE);
+        remember_signature("bash", &json!({ "command": "ls" }), "sig-1");
+        assert_eq!(body(&request(), "proj-1")["request"]["contents"][1]["parts"][1]["thoughtSignature"], "sig-1");
         // The tool result names its call, which is all Gemini matches on.
         assert_eq!(req["contents"][2]["parts"][0]["functionResponse"]["name"], "bash");
         assert!(req["contents"][2]["parts"][0]["functionResponse"]["response"]["content"].as_str().unwrap().starts_with("[error]"));
