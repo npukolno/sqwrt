@@ -633,3 +633,16 @@ async fn leaving_the_sandbox_is_always_asked() {
     s.ops.send(Op::Approval { call_id: "c1".into(), decision: ApprovalDecision::Approve }).unwrap();
     assert_eq!(until_turn_end(&mut rx).await.last(), Some(&EventKind::TurnComplete));
 }
+
+#[tokio::test]
+async fn subagents_skip_session_and_prompt_hooks() {
+    let hooks = Arc::new(FakeHooks(Mutex::default()));
+    let (mut a, _) = agent(vec![vec![text("report"), done(StopReason::EndTurn)]], None);
+    a.hooks = Some(hooks.clone());
+    let (tx, mut rx) = unbounded_channel();
+    let s = a.spawn_child(tx, SessionId::new(), "t1".into());
+    next(&mut rx).await;
+    s.ops.send(Op::UserInput { text: "forbidden".into() }).unwrap();
+    assert_eq!(until_turn_end(&mut rx).await.last(), Some(&EventKind::TurnComplete));
+    assert_eq!(*hooks.0.lock().unwrap(), ["SubagentStop"]);
+}

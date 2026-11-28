@@ -181,8 +181,12 @@ impl Session {
 
     async fn run(mut self, mut ops: UnboundedReceiver<Op>) {
         self.emit(EventKind::SessionStarted { parent: self.parent, call_id: self.call_id.clone() });
+        // Session and prompt hooks are about the user's session; a
+        // subagent's task is not a prompt the user typed.
         let source = if self.history.is_empty() { "startup" } else { "resume" };
-        if let Some(out) = self.hook(HookEvent::SessionStart { source }).await {
+        if self.parent.is_none()
+            && let Some(out) = self.hook(HookEvent::SessionStart { source }).await
+        {
             self.pending_context = out.context;
         }
         loop {
@@ -281,6 +285,9 @@ impl Session {
 
     /// The prompt as the model will get it, or None when a hook refused it.
     async fn prompt_hook(&mut self, text: String, ops: &mut UnboundedReceiver<Op>) -> Result<Option<String>, TurnError> {
+        if self.parent.is_some() {
+            return Ok(Some(text));
+        }
         let out = self.hook_in_turn(HookEvent::UserPromptSubmit { prompt: &text }, ops).await?;
         if let Some(why) = out.block {
             self.emit(EventKind::TurnAborted { reason: format!("prompt blocked by a hook: {why}") });
