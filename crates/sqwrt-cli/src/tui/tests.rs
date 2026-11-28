@@ -48,7 +48,10 @@ fn app(store: Store) -> App {
     let (tx, _rx) = unbounded_channel();
     let (bg, _bg_rx) = unbounded_channel();
     std::mem::forget((_rx, _bg_rx));
-    App::new(store, None, false, tx, bg).unwrap()
+    let mut app = App::new(store, None, false, tx, bg).unwrap();
+    // Keep tests independent of the skills installed on this machine.
+    app.skills.clear();
+    app
 }
 
 fn key(app: &mut App, code: KeyCode) {
@@ -350,4 +353,38 @@ async fn hash_remembers_and_memory_popup_forgets() {
     assert!(matches!(app.overlay, Some(Overlay::Memory { .. })));
     let left: Vec<String> = app.memories().into_iter().map(|(_, m)| m).collect();
     assert_eq!(left, ["run tests with DOCKER=1"]);
+}
+
+#[tokio::test]
+async fn skills_show_up_as_commands_and_run_with_their_instructions() {
+    use crate::skills::Skill;
+
+    let dir = std::env::temp_dir().join(format!("sqwrt-tui-skill-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("SKILL.md"), "---\nname: review\ndescription: Review the current diff\n---\nRun git diff and look for bugs.\n").unwrap();
+
+    let store = store(&[("openrouter", &["default"], &["claude"])]);
+    let mut config = store.load_config().unwrap();
+    config.default_model = Some("openrouter/claude".into());
+    store.save_config(&config).unwrap();
+    let mut app = app(store);
+    app.skills = vec![Skill { name: "review".into(), description: "Review the current diff".into(), dir: dir.clone(), source: "project" }];
+
+    typed(&mut app, "/rev");
+    let s = screen(&mut app);
+    println!("{s}");
+    assert!(s.contains("› /review") && s.contains("Review the current diff"));
+    typed(&mut app, " the auth module");
+    key(&mut app, KeyCode::Enter);
+    assert!(matches!(app.entries.last().map(|e| &e.kind), Some(EntryKind::User(t)) if t == "/review the auth module"));
+    assert_eq!(app.turns_pending, 1, "sent to the model");
+
+    // The popup lists them; picking one fills the prompt.
+    app.overlay = Some(super::app::Overlay::Skills(0));
+    let s = screen(&mut app);
+    println!("{s}");
+    assert!(s.contains(" skills ") && s.contains("review") && s.contains("project"));
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(app.input.text(), "/review ");
+    let _ = std::fs::remove_dir_all(&dir);
 }

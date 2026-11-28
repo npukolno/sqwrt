@@ -3,6 +3,7 @@ mod context;
 mod providers;
 mod run;
 mod sessions;
+mod skills;
 mod tui;
 
 use std::io::IsTerminal;

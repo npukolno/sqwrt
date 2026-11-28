@@ -21,12 +21,14 @@ use crate::run::brief;
 
 /// Lines of a failed tool's output shown without expanding.
 const ERROR_PREVIEW_LINES: usize = 3;
+/// Command suggestions shown at once.
+const COMMAND_ROWS: usize = 8;
 
 type Hits = Vec<(Rect, Hit)>;
 
 enum Panel<'a> {
     Approval { tool: &'a str, input: &'a Value, choice: usize, reason: Option<&'a str> },
-    Commands { cmds: Vec<(&'static str, &'static str)>, choice: usize },
+    Commands { cmds: Vec<(String, String)>, choice: usize },
 }
 
 pub fn draw(f: &mut Frame, app: &mut App) {
@@ -309,7 +311,7 @@ fn draw_status(f: &mut Frame, app: &App, area: Rect, hits: &mut Hits) {
 fn panel_height(panel: &Panel, width: u16) -> u16 {
     let body = match panel {
         Panel::Approval { input, reason, .. } => command_lines(input, width).len() + 2 + usize::from(reason.is_some()),
-        Panel::Commands { cmds, .. } => cmds.len(),
+        Panel::Commands { cmds, .. } => cmds.len().min(COMMAND_ROWS),
     };
     body as u16 + 2
 }
@@ -356,21 +358,22 @@ fn draw_panel(f: &mut Frame, panel: &Panel, area: Rect, hits: &mut Hits) {
             let block = frame("commands", false).title_bottom(hint("↑↓ choose · enter run · tab complete"));
             let inner = block.inner(area).inner(Margin { horizontal: 1, vertical: 0 });
             f.render_widget(block, area);
-            for i in 0..cmds.len().min(inner.height as usize) {
-                hits.push((Rect { y: inner.y + i as u16, height: 1, ..inner }, Hit::Command(i)));
+            // A window of rows that keeps the choice in view.
+            let rows = inner.height as usize;
+            let first = choice.saturating_sub(rows.saturating_sub(1));
+            let w = cmds.iter().map(|(c, _)| c.width()).max().unwrap_or(0).max(12);
+            let room = (inner.width as usize).saturating_sub(w + 3);
+            let mut lines = Vec::new();
+            for (row, (i, (cmd, desc))) in cmds.iter().enumerate().skip(first).take(rows).enumerate() {
+                hits.push((Rect { y: inner.y + row as u16, height: 1, ..inner }, Hit::Command(i)));
+                let (mark, style) = if i == *choice { ("› ", theme::bold(TEXT)) } else { ("  ", theme::fg(TEXT)) };
+                let desc: String = desc.chars().take(room).collect();
+                lines.push(Line::from(vec![
+                    Span::styled(mark, theme::fg(ACCENT)),
+                    Span::styled(format!("{cmd:<w$} "), style),
+                    Span::styled(desc, theme::fg(MUTED)),
+                ]));
             }
-            let lines: Vec<Line> = cmds
-                .iter()
-                .enumerate()
-                .map(|(i, (cmd, desc))| {
-                    let (mark, style) = if i == *choice { ("› ", theme::bold(TEXT)) } else { ("  ", theme::fg(TEXT)) };
-                    Line::from(vec![
-                        Span::styled(mark, theme::fg(ACCENT)),
-                        Span::styled(format!("{cmd:<12}"), style),
-                        Span::styled(*desc, theme::fg(MUTED)),
-                    ])
-                })
-                .collect();
             f.render_widget(Paragraph::new(lines), inner);
         }
     }

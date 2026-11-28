@@ -36,6 +36,7 @@ follow the mouse and the wheel scrolls.
 | `/providers`         | add providers, manage keys, strategy, models |
 | `/resume`            | pick up a past session from this folder |
 | `/memory` · `# fact` | instructions and remembered facts |
+| `/skills` · `/name`  | list skills, run one             |
 | ctrl+o · click       | expand tool output           |
 | y · a · n            | approve / always / deny a tool |
 | shift+tab            | cycle the permission mode    |
@@ -50,6 +51,15 @@ all projects, into the system prompt. Memory is sqwrt's own and stays out of
 the repository: the agent saves facts with its `remember` tool, you add one
 with `# fact` (this folder) or `## fact` (everywhere) in the prompt, and
 `/memory` shows what is loaded and forgets what is stale.
+
+### Skills
+
+Skills are folders with a `SKILL.md` (frontmatter `name` and `description`,
+then instructions), the same format Claude uses. sqwrt looks in
+`.sqwrt/skills` of the project, `$SQWRT_HOME/skills`, and for compatibility
+`.claude/skills` and `~/.claude/skills`. The model sees the list and loads
+one with its `skill` tool when it fits; you run one with `/name what for`,
+and `/skills` lists them.
 
 ### Permission modes
 
@@ -143,7 +153,7 @@ to the same bus as their parent.
 - [ ] substrate: Landlock + seccomp sandbox for `bash`
 - [ ] roots: MCP client (`rmcp`)
 - [ ] hyphae: subagents
-- [ ] spores: skills
+- [x] spores: skills (`SKILL.md`, Claude-compatible)
 - [ ] hooks
 - [ ] headless mode / JSON-RPC server
 

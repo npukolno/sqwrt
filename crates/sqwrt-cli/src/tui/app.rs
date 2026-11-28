@@ -21,6 +21,7 @@ use super::input::Input;
 use super::mascot::{Clock, Mood, POKE_TICKS};
 use crate::agent::{self, StoreResolver};
 use crate::context::{Context, Scope};
+use crate::skills::Skill;
 use crate::providers::{
     client, fetch_models, id_from_url, remove_provider, save_account, save_new_provider, set_strategy,
 };
@@ -29,7 +30,7 @@ use crate::providers::{
 pub const APPROVAL_CHOICES: [ApprovalDecision; 3] =
     [ApprovalDecision::Approve, ApprovalDecision::ApproveForSession, ApprovalDecision::Deny];
 
-pub const COMMANDS: [(&str, &str); 8] = [
+pub const COMMANDS: [(&str, &str); 9] = [
     ("/model", "switch model"),
     ("/providers", "add and manage providers"),
     ("/resume", "pick up a past session from this folder"),
@@ -37,6 +38,7 @@ pub const COMMANDS: [(&str, &str); 8] = [
     ("/expand", "show full tool output (ctrl+o)"),
     ("/help", "keys and commands"),
     ("/memory", "instructions and remembered facts"),
+    ("/skills", "skills this folder can use"),
     ("/quit", "exit"),
 ];
 
@@ -113,6 +115,8 @@ pub enum Overlay {
     Sessions(SessionPicker),
     /// Remembered facts; the selected one and whether it awaits a second `d`.
     Memory { selected: usize, confirm: bool },
+    /// The skills list; the selected row.
+    Skills(usize),
     /// Keys and commands; the selected command row.
     Help(usize),
 }
@@ -157,6 +161,8 @@ pub struct App {
     pub quit: bool,
 
     pub has_providers: bool,
+    /// Skills visible from this folder, for `/name` and the skills popup.
+    pub skills: Vec<Skill>,
     /// How tool calls get permission; shift+tab cycles it.
     pub mode: Mode,
     /// Started with --yolo, so bypass is one of the modes.
@@ -205,6 +211,7 @@ impl App {
             tick: 0,
             quit: false,
             has_providers: false,
+            skills: Vec::new(),
             mode: if yolo { Mode::Bypass } else { Mode::Default },
             yolo,
             approval_reason: None,
@@ -214,6 +221,7 @@ impl App {
             popup: None,
         };
 
+        app.skills = crate::skills::discover(app.store.dir(), &app.cwd);
         let config = app.store.load_config()?;
         app.has_providers = !config.providers.is_empty();
         if app.has_providers {
@@ -619,7 +627,7 @@ impl App {
             KeyCode::Char('j') if ctrl => self.input.newline(),
             KeyCode::Enter => self.submit(),
             KeyCode::Tab => {
-                if let Some((cmd, _)) = self.suggestions().get(self.command_choice).copied() {
+                if let Some((cmd, _)) = self.suggestions().into_iter().nth(self.command_choice) {
                     self.input.set(format!("{cmd} "));
                 }
             }
@@ -637,9 +645,9 @@ impl App {
     }
 
     fn run_suggestion(&mut self, i: usize) {
-        if let Some((cmd, _)) = self.suggestions().get(i).copied() {
+        if let Some((cmd, _)) = self.suggestions().into_iter().nth(i) {
             self.input.submit();
-            self.command(cmd);
+            self.command(&cmd);
         }
     }
 
@@ -685,12 +693,15 @@ impl App {
     }
 
     /// Commands matching what is typed, while typing the command word.
-    pub fn suggestions(&self) -> Vec<(&'static str, &'static str)> {
+    /// Built-in commands, then skills.
+    pub fn suggestions(&self) -> Vec<(String, String)> {
         let text = self.input.text();
         if !text.starts_with('/') || text.contains(char::is_whitespace) || self.overlay.is_some() {
             return Vec::new();
         }
-        COMMANDS.iter().copied().filter(|(c, _)| c.starts_with(text)).collect()
+        let builtins = COMMANDS.iter().map(|(c, d)| (c.to_string(), d.to_string()));
+        let skills = self.skills.iter().map(|s| (format!("/{}", s.name), s.description.clone()));
+        builtins.chain(skills).filter(|(c, _)| c.starts_with(text)).collect()
     }
 
     fn submit(&mut self) {
@@ -729,7 +740,15 @@ impl App {
             return;
         }
         let text = self.input.submit();
-        self.push(EntryKind::User(text.clone()));
+        self.send_input(text.clone(), text);
+    }
+
+    /// Show `display` in the transcript and send `text` to the model.
+    fn send_input(&mut self, display: String, text: String) {
+        if self.session.is_none() {
+            return self.nudge(if self.has_providers { "pick a model first — /model" } else { "add a provider first — /providers" });
+        }
+        self.push(EntryKind::User(display));
         self.send(Op::UserInput { text });
         self.turns_pending += 1;
         self.turn_started.get_or_insert_with(Instant::now);
@@ -738,16 +757,20 @@ impl App {
 
     fn command(&mut self, line: &str) {
         let (cmd, arg) = line.split_once(' ').map_or((line, ""), |(c, a)| (c, a.trim()));
-        // Accept unique prefixes: `/mo` → `/model`.
-        let matches: Vec<_> = COMMANDS.iter().filter(|(c, _)| c.starts_with(cmd)).collect();
-        let cmd = match matches.as_slice() {
-            [(c, _)] => *c,
-            _ if COMMANDS.iter().any(|(c, _)| *c == cmd) => cmd,
-            _ => {
-                self.toast(format!("unknown command {cmd} — /help"), Level::Error);
-                return;
-            }
+        // Built-ins and skills, by full name or a unique prefix: `/mo` → `/model`.
+        let names: Vec<String> =
+            COMMANDS.iter().map(|(c, _)| c.to_string()).chain(self.skills.iter().map(|s| format!("/{}", s.name))).collect();
+        let prefixed: Vec<&String> = names.iter().filter(|n| n.starts_with(cmd)).collect();
+        let resolved = match prefixed.as_slice() {
+            _ if names.iter().any(|n| n == cmd) => cmd.to_owned(),
+            [one] => (*one).clone(),
+            _ => return self.toast(format!("unknown command {cmd} — /help"), Level::Error),
         };
+        if let Some(skill) = self.skills.iter().find(|s| resolved.strip_prefix('/') == Some(s.name.as_str())).cloned() {
+            let shown = if arg.is_empty() { resolved.clone() } else { format!("{resolved} {arg}") };
+            return self.run_skill(&skill, &shown, arg);
+        }
+        let Some(cmd) = COMMANDS.iter().map(|(c, _)| *c).find(|c| *c == resolved) else { return };
         match cmd {
             "/model" if !arg.is_empty() => self.select_model(arg.to_owned()),
             "/model" => self.open_models(),
@@ -757,6 +780,7 @@ impl App {
             "/expand" => self.expand_tools = !self.expand_tools,
             "/help" => self.overlay = Some(Overlay::Help(0)),
             "/memory" => self.open_memory(),
+            "/skills" => self.open_skills(),
             "/quit" => self.quit = true,
             _ => {}
         }
@@ -867,6 +891,51 @@ impl App {
             Ok(()) => self.toast(format!("forgot: {fact}"), Level::Info),
             Err(e) => self.toast(format!("{e:#}"), Level::Error),
         }
+    }
+
+    // ── skills ──────────────────────────────────────────────────────────
+
+    fn open_skills(&mut self) {
+        self.skills = crate::skills::discover(self.store.dir(), &self.cwd);
+        if self.skills.is_empty() {
+            return self.toast("no skills — add folders with a SKILL.md to .sqwrt/skills or ~/.config/sqwrt/skills", Level::Info);
+        }
+        self.overlay = Some(Overlay::Skills(0));
+    }
+
+    fn on_skills_key(&mut self, key: KeyEvent) {
+        let n = self.skills.len();
+        let Some(Overlay::Skills(sel)) = &mut self.overlay else { return };
+        match key.code {
+            KeyCode::Esc => self.overlay = None,
+            KeyCode::Up => *sel = sel.saturating_sub(1),
+            KeyCode::Down => *sel = (*sel + 1).min(n.saturating_sub(1)),
+            KeyCode::Enter => {
+                let i = *sel;
+                self.pick_skill(i);
+            }
+            _ => {}
+        }
+    }
+
+    /// Put `/name ` in the prompt so the user can add what it is for.
+    fn pick_skill(&mut self, i: usize) {
+        if let Some(s) = self.skills.get(i) {
+            self.input.set(format!("/{} ", s.name));
+            self.overlay = None;
+        }
+    }
+
+    /// `/name args`: send the skill's instructions with the request, so the
+    /// model needs no extra round trip to load them.
+    fn run_skill(&mut self, skill: &Skill, line: &str, args: &str) {
+        let body = match skill.prompt() {
+            Ok(b) => b,
+            Err(e) => return self.toast(e, Level::Error),
+        };
+        let request = if args.is_empty() { "Follow the skill now." } else { args };
+        let text = format!("<skill name=\"{}\">\n{body}\n</skill>\n\n{request}", skill.name);
+        self.send_input(line.to_owned(), text);
     }
 
     // ── sessions ────────────────────────────────────────────────────────
@@ -1196,6 +1265,7 @@ impl App {
             Some(Overlay::Providers(_)) => self.on_providers_key(key),
             Some(Overlay::Sessions(_)) => self.on_sessions_key(key),
             Some(Overlay::Memory { .. }) => self.on_memory_key(key),
+            Some(Overlay::Skills(_)) => self.on_skills_key(key),
             None => {}
         }
     }
@@ -1247,6 +1317,9 @@ impl App {
                 Some(Overlay::Help(sel)) => {
                     *sel = sel.saturating_add_signed(scroll).min(COMMANDS.len() - 1);
                 }
+                Some(Overlay::Skills(sel)) => {
+                    *sel = sel.saturating_add_signed(scroll).min(self.skills.len().saturating_sub(1));
+                }
                 Some(Overlay::Sessions(p)) => {
                     let n = p.filtered().len();
                     p.selected = p.selected.saturating_add_signed(scroll).min(n.saturating_sub(1));
@@ -1278,7 +1351,7 @@ impl App {
                     match &mut self.overlay {
                         Some(Overlay::Models(p)) => p.selected = i,
                         Some(Overlay::Providers(d)) if d.selected != i => d.select(i),
-                        Some(Overlay::Help(sel)) => *sel = i,
+                        Some(Overlay::Help(sel)) | Some(Overlay::Skills(sel)) => *sel = i,
                         Some(Overlay::Sessions(p)) => p.selected = i,
                         Some(Overlay::Memory { selected, confirm }) if *selected != i => (*selected, *confirm) = (i, false),
                         _ => {}
@@ -1302,6 +1375,7 @@ impl App {
         match hit {
             Hit::Row(i) => match &mut self.overlay {
                 Some(Overlay::Help(_)) => self.help_run(i),
+                Some(Overlay::Skills(_)) => self.pick_skill(i),
                 Some(Overlay::Sessions(p)) => {
                     p.selected = i;
                     self.pick_session();

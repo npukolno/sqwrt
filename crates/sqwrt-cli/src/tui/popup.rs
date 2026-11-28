@@ -33,6 +33,7 @@ pub fn draw(f: &mut Frame, app: &App, area: Rect, hits: &mut Hits) -> Option<Rec
         Overlay::Help(sel) => (plain("help"), help(*sel)),
         Overlay::Sessions(p) => (plain("resume"), sessions(p, inner_w)),
         Overlay::Memory { selected, confirm } => (plain("memory"), memory(app, *selected, *confirm, inner_w)),
+        Overlay::Skills(sel) => (plain("skills"), skills(app, *sel, inner_w)),
     };
 
     let h = (body.lines.len() as u16 + 4).min(area.height.saturating_sub(2));
@@ -251,6 +252,33 @@ fn memory(app: &App, selected: usize, confirm: bool, width: usize) -> Body {
         dim("# fact in the prompt remembers here · ## everywhere · d forget")
     };
     b.line(Line::from(hint));
+    b
+}
+
+// ── skills ──────────────────────────────────────────────────────────────
+
+const SKILL_ROWS: usize = 12;
+
+fn skills(app: &App, selected: usize, width: usize) -> Body {
+    let mut b = Body::default();
+    let w = app.skills.iter().map(|s| s.name.width()).max().unwrap_or(0).min(24);
+    let first = selected.saturating_sub(SKILL_ROWS - 1);
+    for (i, s) in app.skills.iter().enumerate().skip(first).take(SKILL_ROWS) {
+        let sel = i == selected;
+        let tag = format!("  {:<8}", s.source);
+        let room = width.saturating_sub(2 + w + 2 + tag.width());
+        b.row(
+            Line::from(vec![
+                marker(sel),
+                item(format!("{:<w$}  ", cut(&s.name, w)), sel),
+                dim(cut(&s.description, room)),
+                dim(tag),
+            ]),
+            Hit::Row(i),
+        );
+    }
+    b.blank();
+    b.line(Line::from(dim("enter puts /name in the prompt · the agent also loads them by itself")));
     b
 }
 

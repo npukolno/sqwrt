@@ -66,13 +66,18 @@ pub fn build(resolver: Arc<StoreResolver>, model_ref: &str, cwd: PathBuf) -> Res
     let context = Arc::new(Context::new(resolver.store.dir(), &cwd));
     let mut tools = ToolRegistry::builtins();
     tools.register(Arc::new(Remember(context.clone())));
+    let skills = crate::skills::discover(resolver.store.dir(), &cwd);
+    let skill_list = crate::skills::render(&skills);
+    if !skills.is_empty() {
+        tools.register(Arc::new(crate::skills::SkillTool(skills)));
+    }
     Ok(Agent {
         provider,
         model,
         resolver: Some(resolver),
         tools,
         policy: Policy::default(),
-        system: Some(format!("{}{}", system_prompt(&cwd), context.render())),
+        system: Some(format!("{}{}{skill_list}", system_prompt(&cwd), context.render())),
         ctx: ToolContext { cwd },
         max_tokens: MAX_TOKENS,
         journal: Some(journal),
