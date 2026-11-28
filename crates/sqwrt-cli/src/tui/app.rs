@@ -32,7 +32,7 @@ use crate::providers::{
 pub const APPROVAL_CHOICES: [ApprovalDecision; 3] =
     [ApprovalDecision::Approve, ApprovalDecision::ApproveForSession, ApprovalDecision::Deny];
 
-pub const COMMANDS: [(&str, &str); 12] = [
+pub const COMMANDS: [(&str, &str); 13] = [
     ("/model", "switch model"),
     ("/providers", "add and manage providers"),
     ("/resume", "pick up a past session from this folder"),
@@ -42,6 +42,7 @@ pub const COMMANDS: [(&str, &str); 12] = [
     ("/help", "keys and commands"),
     ("/memory", "instructions and remembered facts"),
     ("/skills", "skills this folder can use"),
+    ("/agents", "subagents the model can hand work to"),
     ("/mcp", "MCP servers and their tools"),
     ("/hooks", "commands run at points of the agent loop"),
     ("/quit", "exit"),
@@ -91,7 +92,16 @@ pub enum EntryKind {
     Welcome,
     User(String),
     Assistant(String),
-    Tool { call_id: String, tool: String, input: Value, state: ToolState, output: String, open: bool },
+    Tool {
+        call_id: String,
+        tool: String,
+        input: Value,
+        state: ToolState,
+        output: String,
+        open: bool,
+        /// For a subagent's call: the `task` call it works for.
+        owner: Option<String>,
+    },
     Notice { text: String, level: Level },
 }
 
@@ -124,6 +134,8 @@ pub enum Overlay {
     Skills(usize),
     /// MCP servers; the selected row.
     Mcp(usize),
+    /// Subagent definitions and the selected row.
+    Agents(Vec<sqwrt_core::AgentDef>, usize),
     /// Hooks; the selected row.
     Hooks(usize),
     /// Keys and commands; the selected command row.
@@ -188,6 +200,8 @@ pub struct App {
     pub approval_choice: usize,
     /// The highlighted row of the command suggestions.
     pub command_choice: usize,
+    /// Running subagents: their session and the `task` call they work for.
+    children: std::collections::HashMap<SessionId, String>,
     /// Context use of the last response: tokens used, window.
     pub context: Option<(u64, u64)>,
     /// Clickable areas of the last frame, topmost last.
@@ -243,6 +257,7 @@ impl App {
             hits: Vec::new(),
             popup: None,
             context: None,
+            children: Default::default(),
         };
 
         app.skills = crate::skills::discover(app.store.dir(), &app.cwd);
@@ -358,11 +373,141 @@ impl App {
         self.scroll = 0;
     }
 
+    /// The main session's card for `call_id`.
     fn tool_entry(&mut self, call_id: &str) -> Option<&mut Entry> {
+        self.owned_entry(None, call_id)
+    }
+
+    /// A card by its call id, among the main session's (`owner` None) or one
+    /// subagent's; ids are only unique within one session.
+    fn owned_entry(&mut self, owner: Option<&str>, call_id: &str) -> Option<&mut Entry> {
+        self.entries.iter_mut().rev().find(|e| {
+            matches!(&e.kind, EntryKind::Tool { call_id: id, owner: o, .. } if id == call_id && o.as_deref() == owner)
+        })
+    }
+
+    /// Add a card: the main session's at the end, a subagent's right under
+    /// its task's card and the subagent's earlier cards.
+    fn place(&mut self, kind: EntryKind) {
+        let owner = match &kind {
+            EntryKind::Tool { owner: Some(o), .. } => o.clone(),
+            _ => return self.push(kind),
+        };
+        let belongs = |e: &Entry| match &e.kind {
+            EntryKind::Tool { owner: Some(o), .. } => *o == owner,
+            EntryKind::Tool { call_id, owner: None, .. } => *call_id == owner,
+            _ => false,
+        };
+        match self.entries.iter().rposition(belongs) {
+            Some(i) => {
+                self.entries.insert(i + 1, Entry { kind, rev: 0 });
+                // The view's cache lines up with the entries by index.
+                if self.cache.len() > i + 1 {
+                    self.cache.insert(i + 1, Cached::default());
+                }
+            }
+            None => self.push(kind),
+        }
+    }
+
+    /// Whether `task`'s card has finished and whether it is open.
+    pub fn task_card(&self, task: &str) -> (bool, bool) {
         self.entries
-            .iter_mut()
-            .rev()
-            .find(|e| matches!(&e.kind, EntryKind::Tool { call_id: id, .. } if id == call_id))
+            .iter()
+            .find_map(|e| match &e.kind {
+                EntryKind::Tool { call_id, owner: None, state, open, .. } if call_id == task => {
+                    Some((matches!(state, ToolState::Done { .. }), *open))
+                }
+                _ => None,
+            })
+            .unwrap_or((true, false))
+    }
+
+    /// How many calls the subagent of `task` has made.
+    pub fn subagent_calls(&self, task: &str) -> usize {
+        self.entries.iter().filter(|e| matches!(&e.kind, EntryKind::Tool { owner: Some(o), .. } if o == task)).count()
+    }
+
+    /// Cards of the subagent working for `task`, re-drawn when the task's
+    /// card opens, closes or finishes.
+    fn touch_owned(&mut self, task: &str) {
+        for e in &mut self.entries {
+            if matches!(&e.kind, EntryKind::Tool { owner: Some(o), .. } if o == task) {
+                e.rev += 1;
+            }
+        }
+    }
+
+    /// Approval requests and tool calls, from the main session (`owner`
+    /// None) or a subagent.
+    fn tool_event(&mut self, owner: Option<String>, kind: EventKind) {
+        match kind {
+            EventKind::ApprovalRequest { call_id, tool, input, reason } => {
+                self.approval_choice = 0;
+                self.approval_reason = reason;
+                self.place(EntryKind::Tool {
+                    call_id,
+                    tool,
+                    input,
+                    state: ToolState::AwaitingApproval,
+                    output: String::new(),
+                    open: false,
+                    owner,
+                })
+            }
+            EventKind::ToolCallBegin { call_id, tool, input } => match self.owned_entry(owner.as_deref(), &call_id) {
+                Some(Entry { kind: EntryKind::Tool { state, .. }, rev }) => {
+                    *state = ToolState::Running;
+                    *rev += 1;
+                }
+                _ => self.place(EntryKind::Tool {
+                    call_id,
+                    tool,
+                    input,
+                    state: ToolState::Running,
+                    output: String::new(),
+                    open: false,
+                    owner,
+                }),
+            },
+            EventKind::ToolCallEnd { call_id, output: out, is_error } => {
+                match self.owned_entry(owner.as_deref(), &call_id) {
+                    Some(Entry { kind: EntryKind::Tool { state, output, .. }, rev }) => {
+                        *state = ToolState::Done { ok: !is_error };
+                        *output = out;
+                        *rev += 1;
+                    }
+                    _ => self.place(EntryKind::Tool {
+                        call_id: call_id.clone(),
+                        tool: "tool".into(),
+                        input: Value::Null,
+                        state: ToolState::Done { ok: !is_error },
+                        output: out,
+                        open: false,
+                        owner: owner.clone(),
+                    }),
+                }
+                if owner.is_none() {
+                    self.touch_owned(&call_id);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Events of a subagent: its tool calls show under its task's card,
+    /// hook notes and errors as notices; its text is only for its report.
+    fn on_child_event(&mut self, task: String, kind: EventKind) {
+        match kind {
+            k @ (EventKind::ApprovalRequest { .. } | EventKind::ToolCallBegin { .. } | EventKind::ToolCallEnd { .. }) => {
+                self.tool_event(Some(task), k)
+            }
+            EventKind::HookNote { event, text, is_error } => {
+                self.notice(format!("{event} hook: {text}"), if is_error { Level::Error } else { Level::Info })
+            }
+            EventKind::Error { message } => self.notice(message, Level::Error),
+            _ => {}
+        }
     }
 
     // ── sessions ────────────────────────────────────────────────────────
@@ -422,7 +567,15 @@ impl App {
 
     pub fn on_event(&mut self, ev: Event) {
         if self.session.as_ref().map(|s| s.id) != Some(ev.session) {
-            return; // a session we already dropped
+            if let EventKind::SessionStarted { parent: Some(p), call_id: Some(task) } = &ev.kind
+                && self.session.as_ref().is_some_and(|s| s.id == *p)
+            {
+                self.children.insert(ev.session, task.clone());
+            }
+            if let Some(task) = self.children.get(&ev.session).cloned() {
+                self.on_child_event(task, ev.kind);
+            }
+            return; // or a session we already dropped
         }
         match ev.kind {
             EventKind::SessionStarted { .. } => {}
@@ -433,47 +586,9 @@ impl App {
                 }
                 _ => self.push(EntryKind::Assistant(text)),
             },
-            EventKind::ApprovalRequest { call_id, tool, input, reason } => {
-                self.approval_choice = 0;
-                self.approval_reason = reason;
-                self.push(EntryKind::Tool {
-                    call_id,
-                    tool,
-                    input,
-                    state: ToolState::AwaitingApproval,
-                    output: String::new(),
-                    open: false,
-                })
+            k @ (EventKind::ApprovalRequest { .. } | EventKind::ToolCallBegin { .. } | EventKind::ToolCallEnd { .. }) => {
+                self.tool_event(None, k)
             }
-            EventKind::ToolCallBegin { call_id, tool, input } => match self.tool_entry(&call_id) {
-                Some(Entry { kind: EntryKind::Tool { state, .. }, rev }) => {
-                    *state = ToolState::Running;
-                    *rev += 1;
-                }
-                _ => self.push(EntryKind::Tool {
-                    call_id,
-                    tool,
-                    input,
-                    state: ToolState::Running,
-                    output: String::new(),
-                    open: false,
-                }),
-            },
-            EventKind::ToolCallEnd { call_id, output: out, is_error } => match self.tool_entry(&call_id) {
-                Some(Entry { kind: EntryKind::Tool { state, output, .. }, rev }) => {
-                    *state = ToolState::Done { ok: !is_error };
-                    *output = out;
-                    *rev += 1;
-                }
-                _ => self.push(EntryKind::Tool {
-                    call_id,
-                    tool: "tool".into(),
-                    input: Value::Null,
-                    state: ToolState::Done { ok: !is_error },
-                    output: out,
-                    open: false,
-                }),
-            },
             EventKind::TurnComplete => {
                 self.turn_finished();
                 self.flash(Mood::Happy);
@@ -495,6 +610,7 @@ impl App {
                 state: ToolState::Running,
                 output: String::new(),
                 open: false,
+                owner: None,
             }),
             EventKind::Compacted { summary } => {
                 if let Some(Entry { kind: EntryKind::Tool { call_id, tool, state, output, .. }, rev }) =
@@ -866,6 +982,7 @@ impl App {
             "/memory" => self.open_memory(),
             "/skills" => self.open_skills(),
             "/mcp" => self.open_mcp(),
+            "/agents" => self.overlay = Some(Overlay::Agents(crate::agents::discover(self.store.dir(), &self.cwd), 0)),
             "/hooks" => self.open_hooks(),
             "/quit" => self.quit = true,
             _ => {}
@@ -1053,6 +1170,15 @@ impl App {
         match self.hooks.trust_project() {
             Ok(()) => self.toast("project hooks are on", Level::Info),
             Err(e) => self.toast(format!("could not save trust: {e:#}"), Level::Error),
+        }
+    }
+
+    fn on_agents_key(&mut self, key: KeyEvent) {
+        let Some(Overlay::Agents(defs, sel)) = &mut self.overlay else { return };
+        match key.code {
+            KeyCode::Up => *sel = sel.saturating_sub(1),
+            KeyCode::Down => *sel = (*sel + 1).min(defs.len().saturating_sub(1)),
+            _ => self.overlay = None,
         }
     }
 
@@ -1429,6 +1555,7 @@ impl App {
             Some(Overlay::Memory { .. }) => self.on_memory_key(key),
             Some(Overlay::Skills(_)) => self.on_skills_key(key),
             Some(Overlay::Mcp(_)) => self.on_mcp_key(key),
+            Some(Overlay::Agents(..)) => self.on_agents_key(key),
             Some(Overlay::Hooks(_)) => self.on_hooks_key(key),
             None => {}
         }
@@ -1490,6 +1617,7 @@ impl App {
                 Some(Overlay::Hooks(sel)) => {
                     *sel = sel.saturating_add_signed(scroll).min(self.hooks.hooks().len().saturating_sub(1));
                 }
+                Some(Overlay::Agents(defs, sel)) => *sel = sel.saturating_add_signed(scroll).min(defs.len().saturating_sub(1)),
                 Some(Overlay::Sessions(p)) => {
                     let n = p.filtered().len();
                     p.selected = p.selected.saturating_add_signed(scroll).min(n.saturating_sub(1));
@@ -1521,7 +1649,11 @@ impl App {
                     match &mut self.overlay {
                         Some(Overlay::Models(p)) => p.selected = i,
                         Some(Overlay::Providers(d)) if d.selected != i => d.select(i),
-                        Some(Overlay::Help(sel)) | Some(Overlay::Skills(sel)) | Some(Overlay::Mcp(sel)) | Some(Overlay::Hooks(sel)) => *sel = i,
+                        Some(Overlay::Help(sel))
+                        | Some(Overlay::Skills(sel))
+                        | Some(Overlay::Mcp(sel))
+                        | Some(Overlay::Hooks(sel))
+                        | Some(Overlay::Agents(_, sel)) => *sel = i,
                         Some(Overlay::Sessions(p)) => p.selected = i,
                         Some(Overlay::Memory { selected, confirm }) if *selected != i => (*selected, *confirm) = (i, false),
                         _ => {}
@@ -1595,7 +1727,12 @@ impl App {
             Hit::Command(i) => self.run_suggestion(i),
             Hit::Approve(decision) => self.decide(decision),
             Hit::Tool(i) => {
-                if let Some(Entry { kind: EntryKind::Tool { open, .. }, rev }) = self.entries.get_mut(i) {
+                if let Some(Entry { kind: EntryKind::Tool { open, call_id, owner: None, .. }, rev }) = self.entries.get_mut(i) {
+                    *open = !*open;
+                    *rev += 1;
+                    let task = call_id.clone();
+                    self.touch_owned(&task);
+                } else if let Some(Entry { kind: EntryKind::Tool { open, .. }, rev }) = self.entries.get_mut(i) {
                     *open = !*open;
                     *rev += 1;
                 }
@@ -1630,6 +1767,7 @@ fn replay(history: &[Message]) -> Vec<EntryKind> {
                     state: ToolState::Done { ok: false },
                     output: "interrupted".into(),
                     open: false,
+                    owner: None,
                 }),
                 (_, ContentBlock::ToolResult { tool_use_id, content, is_error }) => {
                     let card = out.iter_mut().rev().find_map(|e| match e {

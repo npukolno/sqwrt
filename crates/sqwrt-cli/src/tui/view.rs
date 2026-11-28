@@ -89,8 +89,16 @@ fn draw_transcript(f: &mut Frame, app: &mut App, area: Rect, hits: &mut Hits) {
     }
     app.cache = cache;
 
-    // One blank line after each entry.
-    let total: usize = app.cache.iter().map(|c| c.lines.len() + 1).sum();
+    // One blank line after each entry, except before a subagent's cards,
+    // which hang under their task. Hidden entries take no room at all.
+    let gaps: Vec<bool> = (0..app.cache.len())
+        .map(|i| {
+            let child_next = matches!(app.entries.get(i + 1).map(|e| &e.kind), Some(EntryKind::Tool { owner: Some(_), .. }))
+                && app.cache.get(i + 1).is_some_and(|c| !c.lines.is_empty());
+            !app.cache[i].lines.is_empty() && !child_next
+        })
+        .collect();
+    let total: usize = app.cache.iter().zip(&gaps).map(|(c, g)| c.lines.len() + usize::from(*g)).sum();
     app.scroll = app.scroll.min(total.saturating_sub(height));
     let top = total.saturating_sub(height + app.scroll);
 
@@ -101,7 +109,8 @@ fn draw_transcript(f: &mut Frame, app: &mut App, area: Rect, hits: &mut Hits) {
         .iter()
         .enumerate()
         .flat_map(|(i, c)| {
-            c.lines.iter().enumerate().map(move |(j, l)| (i, j, l)).chain(std::iter::once((usize::MAX, 0, &blank)))
+            let gap = gaps[i].then_some((usize::MAX, 0, &blank));
+            c.lines.iter().enumerate().map(move |(j, l)| (i, j, l)).chain(gap)
         })
         .skip(top)
         .take(height)
@@ -174,7 +183,37 @@ fn entry_lines(kind: &EntryKind, app: &App, width: usize) -> Vec<Line<'static>> 
                 add(Line::from(spans), 3);
             }
         }
-        EntryKind::Tool { tool, input, state, output, open, .. } => {
+        EntryKind::Tool { owner: Some(task), tool, input, state, output, open, .. } => {
+            // A finished subagent folds into its task's card.
+            let (task_done, task_open) = app.task_card(task);
+            if task_done && !task_open && !app.expand_tools {
+                return out;
+            }
+            let (icon, icon_style) = match state {
+                ToolState::AwaitingApproval => ("?", theme::fg(ACCENT)),
+                ToolState::Running => (SPINNER[app.tick % SPINNER.len()], theme::fg(ACCENT)),
+                ToolState::Done { ok: true } => ("✓", theme::fg(MUTED)),
+                ToolState::Done { ok: false } => ("✗", theme::fg(ERR)),
+            };
+            add(
+                Line::from(vec![
+                    Span::styled("     ⎿ ", theme::fg(MUTED)),
+                    Span::styled(format!("{icon} "), icon_style),
+                    Span::styled(tool.clone(), theme::fg(MUTED)),
+                    Span::styled(format!("  {}", brief(input)), theme::fg(MUTED)),
+                ]),
+                11,
+            );
+            let failed = matches!(state, ToolState::Done { ok: false });
+            if *open || (failed && !output.is_empty()) {
+                let style = theme::fg(if failed { ERR } else { MUTED });
+                let n = if *open { usize::MAX } else { ERROR_PREVIEW_LINES };
+                for l in output.lines().take(n) {
+                    add(Line::from(vec![Span::styled("         │ ", theme::fg(MUTED)), Span::styled(l.to_owned(), style)]), 11);
+                }
+            }
+        }
+        EntryKind::Tool { tool, input, state, output, open, call_id, .. } => {
             let expanded = app.expand_tools || *open;
             let failed = matches!(state, ToolState::Done { ok: false });
             let done = matches!(state, ToolState::Done { .. });
@@ -190,7 +229,11 @@ fn entry_lines(kind: &EntryKind, app: &App, width: usize) -> Vec<Line<'static>> 
                 Span::styled(format!("  {}", brief(input)), theme::fg(MUTED)),
             ];
             let line_count = output.lines().count();
-            if done && !failed && line_count > 0 && !expanded {
+            let uses = app.subagent_calls(call_id);
+            if uses > 0 {
+                let s = if uses == 1 { "" } else { "s" };
+                header.push(Span::styled(format!("  {uses} tool use{s}"), theme::fg(MUTED)));
+            } else if done && !failed && line_count > 0 && !expanded {
                 let s = if line_count == 1 { "" } else { "s" };
                 header.push(Span::styled(format!("  {line_count} line{s}"), theme::fg(MUTED)));
             }

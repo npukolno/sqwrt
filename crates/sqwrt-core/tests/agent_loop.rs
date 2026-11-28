@@ -81,12 +81,13 @@ fn agent(
         tools: ToolRegistry::builtins(),
         policy: Policy::default(),
         system: None,
-        ctx: ToolContext { cwd: PathBuf::from(env!("CARGO_MANIFEST_DIR")) },
+        ctx: ToolContext::new(PathBuf::from(env!("CARGO_MANIFEST_DIR"))),
         max_tokens: 1024,
         journal,
         mode: Mode::Default,
         context_window: None,
         hooks: None,
+        approved: Default::default(),
     };
     (agent, requests)
 }
@@ -159,7 +160,7 @@ async fn until_turn_end_all(rx: &mut UnboundedReceiver<Event>) -> Vec<EventKind>
 #[tokio::test]
 async fn text_only_turn() {
     let (s, mut rx, _) = start(vec![vec![text("hel"), text("lo"), done(StopReason::EndTurn)]]);
-    assert_eq!(next(&mut rx).await, EventKind::SessionStarted { parent: None });
+    assert_eq!(next(&mut rx).await, EventKind::SessionStarted { parent: None, call_id: None });
 
     s.ops.send(Op::UserInput { text: "hi".into() }).unwrap();
     assert_eq!(
@@ -477,4 +478,128 @@ async fn hooks_shape_prompts_tools_and_stopping() {
     let seen = hooks.0.lock().unwrap().clone();
     assert_eq!(seen.iter().filter(|e| *e == "Stop").count(), 2);
     assert_eq!(seen[0], "SessionStart");
+}
+
+/// Answers every request with `report: <last prompt>`, after all `width`
+/// requests in flight have arrived, which proves they run side by side.
+struct Echo {
+    barrier: Arc<tokio::sync::Barrier>,
+}
+
+impl Provider for Echo {
+    fn name(&self) -> &str {
+        "echo"
+    }
+
+    fn stream(&self, request: Request) -> BoxStream<'static, Result<StreamEvent, LlmError>> {
+        let last = request.messages.last().map(texts).unwrap_or_default();
+        let barrier = self.barrier.clone();
+        futures::stream::once(async move {
+            barrier.wait().await;
+            Ok(StreamEvent::TextDelta(format!("report: {last}")))
+        })
+        .chain(stream::iter([Ok(done(StopReason::EndTurn))]))
+        .boxed()
+    }
+}
+
+fn task_tool(provider: Option<Arc<dyn Provider>>) -> Arc<sqwrt_core::TaskTool> {
+    use sqwrt_core::{AgentDef, TaskTool};
+    let def = |name: &str| AgentDef {
+        name: name.into(),
+        description: format!("{name} agent"),
+        prompt: String::new(),
+        tools: None,
+        model: None,
+        source: "built-in",
+    };
+    let factory: sqwrt_core::AgentFactory = Arc::new(move |_def, parent_provider, model| {
+        let (mut a, _) = agent(vec![], None);
+        a.provider = provider.clone().unwrap_or(parent_provider);
+        a.model = model;
+        Ok(a)
+    });
+    Arc::new(TaskTool::new(vec![def("general-purpose"), def("explore")], factory))
+}
+
+#[tokio::test]
+async fn subagents_run_in_parallel_and_report_back() {
+    let echo: Arc<dyn Provider> = Arc::new(Echo { barrier: Arc::new(tokio::sync::Barrier::new(2)) });
+    let (mut a, requests) = agent(
+        vec![
+            vec![
+                tool_use("t1", "task", json!({ "description": "find auth", "prompt": "where is auth?", "subagent_type": "explore" })),
+                tool_use("t2", "task", json!({ "description": "find db", "prompt": "where is the db?" })),
+                done(StopReason::ToolUse),
+            ],
+            vec![text("both found"), done(StopReason::EndTurn)],
+        ],
+        None,
+    );
+    a.tools.register(task_tool(Some(echo)));
+    let (tx, mut rx) = unbounded_channel();
+    let s = a.spawn(tx, None);
+    next(&mut rx).await;
+    s.ops.send(Op::UserInput { text: "map the code".into() }).unwrap();
+
+    let mut children = Vec::new();
+    let mut parent_events = Vec::new();
+    loop {
+        let ev = tokio::time::timeout(Duration::from_secs(5), rx.recv()).await.expect("stuck").unwrap();
+        if ev.session != s.id {
+            if let EventKind::SessionStarted { parent, call_id } = &ev.kind {
+                assert_eq!(*parent, Some(s.id));
+                children.push(call_id.clone().unwrap());
+            }
+            continue;
+        }
+        let end = matches!(ev.kind, EventKind::TurnComplete | EventKind::TurnAborted { .. });
+        parent_events.push(ev.kind);
+        if end {
+            break;
+        }
+    }
+    children.sort();
+    assert_eq!(children, ["t1", "t2"], "each child names the call that started it");
+    assert_eq!(parent_events.last(), Some(&EventKind::TurnComplete), "{parent_events:?}");
+    let reqs = requests.lock().unwrap();
+    let results = &reqs[1].messages[2].content;
+    assert!(matches!(&results[0], ContentBlock::ToolResult { tool_use_id, content, is_error: false } if tool_use_id == "t1" && content == "report: where is auth?"));
+    assert!(matches!(&results[1], ContentBlock::ToolResult { content, .. } if content == "report: where is the db?"));
+}
+
+#[tokio::test]
+async fn subagent_approvals_go_through_the_parent() {
+    // Parent and child share the scripted queue: parent, child, child, parent.
+    let (mut a, _) = agent(
+        vec![
+            vec![tool_use("t1", "task", json!({ "description": "list", "prompt": "list files" })), done(StopReason::ToolUse)],
+            vec![tool_use("c1", "bash", json!({ "command": "echo hi" })), done(StopReason::ToolUse)],
+            vec![text("the files are a and b"), done(StopReason::EndTurn)],
+            vec![text("thanks"), done(StopReason::EndTurn)],
+        ],
+        None,
+    );
+    a.tools.register(task_tool(None));
+    let (tx, mut rx) = unbounded_channel();
+    let s = a.spawn(tx, None);
+    next(&mut rx).await;
+    s.ops.send(Op::UserInput { text: "go".into() }).unwrap();
+
+    loop {
+        let ev = tokio::time::timeout(Duration::from_secs(5), rx.recv()).await.expect("stuck").unwrap();
+        match ev.kind {
+            EventKind::ApprovalRequest { call_id, tool, .. } if ev.session != s.id => {
+                assert_eq!(tool, "bash");
+                // The client answers through the session it knows.
+                s.ops.send(Op::Approval { call_id, decision: ApprovalDecision::Approve }).unwrap();
+            }
+            EventKind::ToolCallEnd { call_id, output, is_error } if ev.session == s.id => {
+                assert_eq!((call_id.as_str(), output.as_str(), is_error), ("t1", "the files are a and b", false));
+            }
+            EventKind::TurnComplete if ev.session == s.id => break,
+            EventKind::TurnAborted { reason } => panic!("aborted: {reason}"),
+            _ => {}
+        }
+    }
 }

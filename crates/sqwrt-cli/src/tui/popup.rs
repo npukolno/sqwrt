@@ -36,6 +36,7 @@ pub fn draw(f: &mut Frame, app: &App, area: Rect, hits: &mut Hits) -> Option<Rec
         Overlay::Skills(sel) => (plain("skills"), skills(app, *sel, inner_w)),
         Overlay::Mcp(sel) => (plain("mcp"), mcp(app, *sel, inner_w)),
         Overlay::Hooks(sel) => (plain("hooks"), hooks(app, *sel, inner_w)),
+        Overlay::Agents(defs, sel) => (plain("agents"), agents(defs, *sel, inner_w)),
     };
 
     let h = (body.lines.len() as u16 + 4).min(area.height.saturating_sub(2));
@@ -281,6 +282,37 @@ fn skills(app: &App, selected: usize, width: usize) -> Body {
     }
     b.blank();
     b.line(Line::from(dim("enter puts /name in the prompt · the agent also loads them by itself")));
+    b
+}
+
+// ── agents ──────────────────────────────────────────────────────────────
+
+fn agents(defs: &[sqwrt_core::AgentDef], selected: usize, width: usize) -> Body {
+    let mut b = Body::default();
+    let w = defs.iter().map(|d| d.name.width()).max().unwrap_or(0).min(20);
+    let first = selected.saturating_sub(SKILL_ROWS - 1);
+    for (i, d) in defs.iter().enumerate().skip(first).take(SKILL_ROWS) {
+        let sel = i == selected;
+        let tag = format!("  {:>8}", d.source);
+        let room = width.saturating_sub(2 + w + 2 + tag.width());
+        b.row(
+            Line::from(vec![
+                marker(sel),
+                item(format!("{:<w$}  ", cut(&d.name, w)), sel),
+                dim(format!("{:<room$}", cut(&d.description, room))),
+                dim(tag),
+            ]),
+            Hit::Row(i),
+        );
+    }
+    if let Some(d) = defs.get(selected) {
+        b.blank();
+        let tools = d.tools.as_ref().map_or("all tools".to_owned(), |t| t.join(", "));
+        let model = d.model.clone().unwrap_or_else(|| "the current model".into());
+        b.line(Line::from(dim(cut(&format!("{tools} · {model}"), width))));
+    }
+    b.blank();
+    b.line(Line::from(dim("the model starts them with its task tool · .sqwrt/agents/*.md")));
     b
 }
 

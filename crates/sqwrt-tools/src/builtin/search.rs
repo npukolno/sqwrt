@@ -213,7 +213,7 @@ mod tests {
         std::fs::write(root.join("target/gen.rs"), "fn hello() {}\n").unwrap();
         // The ignore crate only honours .gitignore inside a git repository.
         std::fs::create_dir_all(root.join(".git")).unwrap();
-        let ctx = ToolContext { cwd: root.to_owned() };
+        let ctx = ToolContext::new(root);
 
         let out = Grep.run(json!({ "pattern": "hello" }), &ctx).await;
         assert!(!out.is_error);

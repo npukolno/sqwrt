@@ -171,6 +171,7 @@ async fn approval_buttons_by_keys_and_mouse() {
             state: ToolState::AwaitingApproval,
             output: String::new(),
             open: false,
+            owner: None,
         },
         rev: 0,
     });
@@ -321,6 +322,7 @@ async fn shift_tab_cycles_permission_modes() {
             state: ToolState::AwaitingApproval,
             output: String::new(),
             open: false,
+            owner: None,
         },
         rev: 0,
     });
@@ -503,4 +505,52 @@ async fn hooks_popup_lists_hooks_and_trusts_the_project() {
     let s = screen(&mut app);
     assert!(!app.hooks.untrusted() && s.contains("project  ") && !s.contains("· off"), "{s}");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn subagent_calls_hang_under_their_task_and_fold_when_done() {
+    use serde_json::json;
+    use sqwrt_protocol::{Event, EventKind, SessionId};
+
+    let store = store(&[("openrouter", &["default"], &["claude"])]);
+    let mut config = store.load_config().unwrap();
+    config.default_model = Some("openrouter/claude".into());
+    store.save_config(&config).unwrap();
+    let mut app = app(store);
+    let main = app.session_id().unwrap();
+    let child = SessionId::new();
+    let ev = |app: &mut App, session, kind| app.on_event(Event { session, kind });
+
+    let task = json!({ "description": "find auth", "prompt": "where is auth?", "subagent_type": "explore" });
+    ev(&mut app, main, EventKind::ToolCallBegin { call_id: "t1".into(), tool: "task".into(), input: task });
+    ev(&mut app, main, EventKind::ToolCallBegin { call_id: "x".into(), tool: "read_file".into(), input: json!({ "path": "README.md" }) });
+    ev(&mut app, child, EventKind::SessionStarted { parent: Some(main), call_id: Some("t1".into()) });
+    // Child ids may repeat the parent's; they stay apart.
+    ev(&mut app, child, EventKind::ToolCallBegin { call_id: "x".into(), tool: "grep".into(), input: json!({ "pattern": "login" }) });
+    ev(&mut app, child, EventKind::ToolCallEnd { call_id: "x".into(), output: "src/auth.rs:3".into(), is_error: false });
+    ev(&mut app, child, EventKind::ApprovalRequest { call_id: "c2".into(), tool: "bash".into(), input: json!({ "command": "ls src" }), reason: None });
+    ev(&mut app, child, EventKind::TextDelta { text: "not shown".into() });
+
+    let s = screen(&mut app);
+    println!("{s}");
+    assert!(s.contains("task  explore · find auth"));
+    assert!(s.contains("⎿ ✓ grep  login") && s.contains("⎿ ? bash  ls src"));
+    assert!(!s.contains("not shown"));
+    let lines: Vec<&str> = s.lines().collect();
+    let at = |needle: &str| lines.iter().position(|l| l.contains(needle)).unwrap();
+    assert!(at("find auth") < at("grep  login") && at("grep  login") < at("read_file"), "children sit under their task");
+    assert!(app.approval().is_some_and(|(tool, _)| tool == "bash"), "the child's approval is the one shown");
+
+    key(&mut app, KeyCode::Enter);
+    ev(&mut app, child, EventKind::ToolCallEnd { call_id: "c2".into(), output: "auth.rs".into(), is_error: false });
+    ev(&mut app, child, EventKind::TurnComplete);
+    assert!(app.busy() || app.turns_pending == 0, "a child's turn end is not the main turn's");
+    ev(&mut app, main, EventKind::ToolCallEnd { call_id: "t1".into(), output: "auth lives in src/auth.rs".into(), is_error: false });
+    let s = screen(&mut app);
+    println!("{s}");
+    assert!(s.contains("explore · find auth  2 tool uses") && !s.contains("grep  login"), "folded when done");
+
+    let (x, y) = hit_spot(&app, Hit::Tool(1));
+    click(&mut app, x, y);
+    assert!(screen(&mut app).contains("⎿ ✓ grep  login"), "opening the task shows its calls again");
 }

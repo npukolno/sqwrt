@@ -8,6 +8,7 @@ rust-version.workspace = true
 
 [dependencies]
 sqwrt-llm.workspace = true
+sqwrt-protocol.workspace = true
 futures.workspace = true
 globset.workspace = true
 ignore.workspace = true

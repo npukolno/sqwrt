@@ -1,10 +1,11 @@
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 use futures::StreamExt;
+use futures::future::join_all;
 use sqwrt_llm::{ContentBlock, LlmError, Message, Provider, Request, Role, StreamEvent};
 use sqwrt_protocol::{ApprovalDecision, Event, EventKind, Mode, Op, SessionId};
-use sqwrt_tools::{ToolContext, ToolRegistry};
+use sqwrt_tools::{Children, Risk, SessionLink, Tool, ToolContext, ToolOutput, ToolRegistry};
 use serde_json::Value;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::task::JoinHandle;
@@ -50,6 +51,9 @@ pub struct Agent {
     pub context_window: Option<u64>,
     /// User commands run at the loop's hook points.
     pub hooks: Option<Arc<dyn Hooks>>,
+    /// Tools already allowed for the whole session (a subagent inherits
+    /// its parent's).
+    pub approved: HashSet<String>,
 }
 
 /// How many times Stop hooks may send the model back to work in one turn.
@@ -70,29 +74,38 @@ impl Agent {
     /// Spawn a session task. Events go to `events`, which may be shared by
     /// many sessions (a parent and its subagents).
     pub fn spawn(self, events: UnboundedSender<Event>, parent: Option<SessionId>) -> SessionHandle {
-        self.start(events, parent, SessionId::new(), Vec::new())
+        self.start(events, parent, None, SessionId::new(), Vec::new())
+    }
+
+    /// A subagent session started by `parent`'s tool call `call_id`.
+    pub fn spawn_child(self, events: UnboundedSender<Event>, parent: SessionId, call_id: String) -> SessionHandle {
+        self.start(events, Some(parent), Some(call_id), SessionId::new(), Vec::new())
     }
 
     /// Continue a saved conversation under its old id; new messages go to the
     /// same journal entry.
     pub fn resume(self, events: UnboundedSender<Event>, id: SessionId, history: Vec<Message>) -> SessionHandle {
-        self.start(events, None, id, history)
+        self.start(events, None, None, id, history)
     }
 
     fn start(
-        self,
+        mut self,
         events: UnboundedSender<Event>,
         parent: Option<SessionId>,
+        call_id: Option<String>,
         id: SessionId,
         history: Vec<Message>,
     ) -> SessionHandle {
         let (ops_tx, ops_rx) = unbounded_channel();
+        let approved_tools = std::mem::take(&mut self.approved);
         let session = Session {
             id,
             agent: self,
             events,
             history,
-            approved_tools: HashSet::new(),
+            approved_tools,
+            call_id,
+            children: Children::default(),
             queued: VecDeque::new(),
             usage: None,
             parent,
@@ -124,6 +137,12 @@ struct ToolCall {
     input: Value,
 }
 
+/// A call that passed hooks and permissions, or the result that stopped it.
+enum Prepared {
+    Done(ContentBlock),
+    Ready(ToolCall, Arc<dyn Tool>),
+}
+
 struct Session {
     id: SessionId,
     agent: Agent,
@@ -136,6 +155,10 @@ struct Session {
     /// history length they cover.
     usage: Option<(u64, usize)>,
     parent: Option<SessionId>,
+    /// The parent's tool call that started this session, for a subagent.
+    call_id: Option<String>,
+    /// Running subagents' op channels.
+    children: Children,
     /// SessionStart hook output, added to the first prompt.
     pending_context: Vec<String>,
     /// A PostToolUse hook asked to stop once the tool results are in.
@@ -157,7 +180,7 @@ impl Session {
     }
 
     async fn run(mut self, mut ops: UnboundedReceiver<Op>) {
-        self.emit(EventKind::SessionStarted { parent: self.parent });
+        self.emit(EventKind::SessionStarted { parent: self.parent, call_id: self.call_id.clone() });
         let source = if self.history.is_empty() { "startup" } else { "resume" };
         if let Some(out) = self.hook(HookEvent::SessionStart { source }).await {
             self.pending_context = out.context;
@@ -349,14 +372,30 @@ impl Session {
     }
 
     /// An op that arrives mid-turn: mode changes apply at once, input and
-    /// model switches wait for the turn to end.
+    /// model switches wait for the turn to end. Subagents get the mode,
+    /// approvals that are not ours and interrupts.
     fn midturn(&mut self, op: Option<Op>) -> Result<(), TurnError> {
         match op {
             Some(Op::SetMode { mode }) => {
                 self.set_mode(mode);
+                self.tell_children(Op::SetMode { mode });
                 Ok(())
             }
+            Some(op @ Op::Approval { .. }) => {
+                self.tell_children(op);
+                Ok(())
+            }
+            None | Some(Op::Interrupt) => {
+                self.tell_children(Op::Interrupt);
+                Err(TurnError::Interrupted)
+            }
             op => on_midturn(op, &mut self.queued),
+        }
+    }
+
+    fn tell_children(&self, op: Op) {
+        for c in self.children.lock().unwrap().iter() {
+            let _ = c.send(op.clone());
         }
     }
 
@@ -476,23 +515,10 @@ impl Session {
 
             // Every tool_use needs a tool_result, even when interrupted,
             // or the next request is malformed.
-            let mut results = Vec::with_capacity(calls.len());
-            let mut interrupted = false;
-            for call in calls {
-                if interrupted {
-                    results.push(tool_result(call.id, "interrupted".into(), true));
-                    continue;
-                }
-                let id = call.id.clone();
-                match self.execute(call, ops).await {
-                    Ok(block) => results.push(block),
-                    Err(TurnError::Interrupted) => {
-                        interrupted = true;
-                        results.push(tool_result(id, "interrupted".into(), true));
-                    }
-                    Err(e) => return Err(e),
-                }
-            }
+            let parallel = calls.len() > 1
+                && calls.iter().all(|c| self.agent.tools.get(&c.name).is_some_and(|t| t.risk() == Risk::ReadOnly));
+            let (results, interrupted) =
+                if parallel { self.execute_parallel(calls, ops).await? } else { self.execute_all(calls, ops).await? };
             self.push(Message { role: Role::User, content: results });
             if interrupted {
                 return Err(TurnError::Interrupted);
@@ -503,14 +529,135 @@ impl Session {
         }
     }
 
-    async fn execute(
+    /// One call after another; the results, and whether it was interrupted.
+    async fn execute_all(
         &mut self,
-        mut call: ToolCall,
+        calls: Vec<ToolCall>,
         ops: &mut UnboundedReceiver<Op>,
-    ) -> Result<ContentBlock, TurnError> {
+    ) -> Result<(Vec<ContentBlock>, bool), TurnError> {
+        let mut results = Vec::with_capacity(calls.len());
+        let mut interrupted = false;
+        for call in calls {
+            if interrupted {
+                results.push(tool_result(call.id, "interrupted".into(), true));
+                continue;
+            }
+            let id = call.id.clone();
+            match self.execute(call, ops).await {
+                Ok(block) => results.push(block),
+                Err(TurnError::Interrupted) => {
+                    interrupted = true;
+                    results.push(tool_result(id, "interrupted".into(), true));
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        Ok((results, interrupted))
+    }
+
+    /// Read-only calls of one response (searches, reads, subagents) run side
+    /// by side. Hooks and permissions still go one at a time, first.
+    async fn execute_parallel(
+        &mut self,
+        calls: Vec<ToolCall>,
+        ops: &mut UnboundedReceiver<Op>,
+    ) -> Result<(Vec<ContentBlock>, bool), TurnError> {
+        let ids: Vec<String> = calls.iter().map(|c| c.id.clone()).collect();
+        let mut done: HashMap<String, ContentBlock> = HashMap::new();
+        let mut ready = Vec::new();
+        let mut interrupted = false;
+        for call in calls {
+            let id = call.id.clone();
+            match self.prepare(call, ops).await {
+                Ok(Prepared::Done(block)) => {
+                    done.insert(id, block);
+                }
+                Ok(Prepared::Ready(call, tool)) => ready.push((call, tool)),
+                Err(TurnError::Interrupted) => {
+                    interrupted = true;
+                    break;
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        if !interrupted && !ready.is_empty() {
+            let ctxs: Vec<ToolContext> = ready.iter().map(|(c, _)| self.tool_ctx(&c.id)).collect();
+            let outs = {
+                let all = join_all(ready.iter().zip(&ctxs).map(|((c, t), ctx)| t.run(c.input.clone(), ctx)));
+                tokio::pin!(all);
+                loop {
+                    tokio::select! {
+                        outs = &mut all => break Some(outs),
+                        op = ops.recv() => if self.midturn(op).is_err() { break None },
+                    }
+                }
+            };
+            match outs {
+                None => interrupted = true,
+                Some(outs) => {
+                    for ((call, _), out) in ready.into_iter().zip(outs) {
+                        let id = call.id.clone();
+                        match self.finish_run(call, out, ops).await {
+                            Ok(block) => {
+                                done.insert(id, block);
+                            }
+                            Err(TurnError::Interrupted) => {
+                                interrupted = true;
+                                break;
+                            }
+                            Err(e) => return Err(e),
+                        }
+                    }
+                }
+            }
+        }
+        let results = ids
+            .into_iter()
+            .map(|id| done.remove(&id).unwrap_or_else(|| tool_result(id, "interrupted".into(), true)))
+            .collect();
+        Ok((results, interrupted))
+    }
+
+    /// The context a call runs in: the session's, plus a link back to it.
+    fn tool_ctx(&self, call_id: &str) -> ToolContext {
+        let mut ctx = self.agent.ctx.clone();
+        ctx.session = Some(SessionLink {
+            id: self.id,
+            call_id: call_id.to_owned(),
+            events: self.events.clone(),
+            mode: self.agent.mode,
+            provider: self.agent.provider.clone(),
+            model: self.agent.model.clone(),
+            approved: self.approved_tools.iter().cloned().collect(),
+            children: self.children.clone(),
+        });
+        ctx
+    }
+
+    async fn execute(&mut self, call: ToolCall, ops: &mut UnboundedReceiver<Op>) -> Result<ContentBlock, TurnError> {
+        let (call, tool) = match self.prepare(call, ops).await? {
+            Prepared::Done(block) => return Ok(block),
+            Prepared::Ready(call, tool) => (call, tool),
+        };
+        let ctx = self.tool_ctx(&call.id);
+        let out = {
+            let fut = tool.run(call.input.clone(), &ctx);
+            tokio::pin!(fut);
+            loop {
+                tokio::select! {
+                    out = &mut fut => break out,
+                    op = ops.recv() => self.midturn(op)?,
+                }
+            }
+        };
+        self.finish_run(call, out, ops).await
+    }
+
+    /// Hooks, permission and approval for a call; announces it when it may run.
+    async fn prepare(&mut self, mut call: ToolCall, ops: &mut UnboundedReceiver<Op>) -> Result<Prepared, TurnError> {
         let Some(tool) = self.agent.tools.get(&call.name) else {
             let msg = format!("unknown tool `{}`", call.name);
-            return Ok(self.finish(call.id, msg, true));
+            return Ok(Prepared::Done(self.finish(call.id, msg, true)));
         };
 
         let pre = self.hook_in_turn(HookEvent::PreToolUse { tool: &call.name, input: &call.input }, ops).await?;
@@ -518,7 +665,7 @@ impl Session {
             call.input = input;
         }
         if let Some(why) = pre.block {
-            return Ok(self.finish(call.id, format!("blocked by a PreToolUse hook: {why}"), true));
+            return Ok(Prepared::Done(self.finish(call.id, format!("blocked by a PreToolUse hook: {why}"), true)));
         }
 
         let mut decision = self.agent.policy.decide(tool.as_ref(), &call.input, self.agent.mode, &self.agent.ctx.cwd);
@@ -528,7 +675,7 @@ impl Session {
         }
         match pre.permission {
             Some(Permission::Deny(why)) => {
-                return Ok(self.finish(call.id, format!("denied by a PreToolUse hook: {why}"), true));
+                return Ok(Prepared::Done(self.finish(call.id, format!("denied by a PreToolUse hook: {why}"), true)));
             }
             // A hook's yes does not lift plan mode's read-only rule.
             Some(Permission::Allow) if decision.verdict != Verdict::Deny => decision.verdict = Verdict::Allow,
@@ -542,7 +689,7 @@ impl Session {
             Verdict::Allow => {}
             Verdict::Deny => {
                 let why = decision.reason.unwrap_or_else(|| "denied by policy".into());
-                return Ok(self.finish(call.id, why, true));
+                return Ok(Prepared::Done(self.finish(call.id, why, true)));
             }
             Verdict::Ask => {
                 self.emit(EventKind::ApprovalRequest {
@@ -557,7 +704,7 @@ impl Session {
                         self.approved_tools.insert(call.name.clone());
                     }
                     ApprovalDecision::Deny => {
-                        return Ok(self.finish(call.id, "denied by user".into(), true));
+                        return Ok(Prepared::Done(self.finish(call.id, "denied by user".into(), true)));
                     }
                 }
             }
@@ -568,17 +715,16 @@ impl Session {
             tool: call.name.clone(),
             input: call.input.clone(),
         });
-        let ctx = self.agent.ctx.clone();
-        let mut out = {
-            let fut = tool.run(call.input.clone(), &ctx);
-            tokio::pin!(fut);
-            loop {
-                tokio::select! {
-                    out = &mut fut => break out,
-                    op = ops.recv() => self.midturn(op)?,
-                }
-            }
-        };
+        Ok(Prepared::Ready(call, tool))
+    }
+
+    /// PostToolUse hooks, then the result.
+    async fn finish_run(
+        &mut self,
+        call: ToolCall,
+        mut out: ToolOutput,
+        ops: &mut UnboundedReceiver<Op>,
+    ) -> Result<ContentBlock, TurnError> {
         let event =
             HookEvent::PostToolUse { tool: &call.name, input: &call.input, output: &out.content, is_error: out.is_error };
         match self.hook_in_turn(event, ops).await {

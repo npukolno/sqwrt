@@ -1,0 +1,198 @@
+//! Hyphae: the `task` tool starts a subagent, a session of its own with a
+//! fresh context, gives it one job and returns its final report. Its events
+//! go to the parent's bus under its own session id, so a client can show
+//! what it does; approvals, mode changes and interrupts reach it through
+//! the parent.
+
+use std::sync::Arc;
+
+use futures::future::BoxFuture;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use sqwrt_llm::Provider;
+use sqwrt_protocol::{EventKind, Op};
+use sqwrt_tools::{Children, Risk, Tool, ToolContext, ToolOutput};
+use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
+
+use crate::Agent;
+
+/// A kind of subagent: when to use it, its instructions, what it may use.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentDef {
+    pub name: String,
+    pub description: String,
+    /// Added to the subagent's system prompt.
+    pub prompt: String,
+    /// Tool names it gets; None for all of the parent's.
+    pub tools: Option<Vec<String>>,
+    /// `provider/model`; None runs on the parent's model.
+    pub model: Option<String>,
+    /// Where it was defined: built-in, project, user or claude.
+    pub source: &'static str,
+}
+
+/// Builds the agent for a definition, given the parent's provider and model.
+pub type AgentFactory =
+    Arc<dyn Fn(&AgentDef, Arc<dyn Provider>, String) -> Result<Agent, String> + Send + Sync>;
+
+pub struct TaskTool {
+    defs: Vec<AgentDef>,
+    factory: AgentFactory,
+    description: String,
+}
+
+impl TaskTool {
+    pub fn new(defs: Vec<AgentDef>, factory: AgentFactory) -> Self {
+        let mut description = String::from(
+            "Start a subagent with a fresh context for a self-contained task: a broad search, an investigation, \
+             or a change that takes many steps. It works on its own and returns one final report; only that \
+             report enters your context. Give it everything it needs in `prompt`, since it does not see this \
+             conversation, and say what the report should contain. Several task calls in one message run in \
+             parallel.\n\nAgents:",
+        );
+        for d in &defs {
+            description.push_str(&format!("\n- {}: {}", d.name, d.description));
+        }
+        Self {
+            defs,
+            factory,
+            description,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct Input {
+    #[serde(default)]
+    description: String,
+    prompt: String,
+    subagent_type: Option<String>,
+}
+
+/// Takes a child's op channel back out of the parent's list when the
+/// task ends, however it ends.
+struct Registered {
+    children: Children,
+    ops: UnboundedSender<Op>,
+}
+
+impl Drop for Registered {
+    fn drop(&mut self) {
+        self.children
+            .lock()
+            .unwrap()
+            .retain(|c| !c.same_channel(&self.ops));
+    }
+}
+
+impl Tool for TaskTool {
+    fn name(&self) -> &str {
+        "task"
+    }
+
+    fn description(&self) -> &str {
+        &self.description
+    }
+
+    fn input_schema(&self) -> Value {
+        let names: Vec<&str> = self.defs.iter().map(|d| d.name.as_str()).collect();
+        json!({
+            "type": "object",
+            "properties": {
+                "description": { "type": "string", "description": "What it is for, in 3-6 words" },
+                "prompt": { "type": "string", "description": "The full task for the subagent" },
+                "subagent_type": { "type": "string", "enum": names, "description": "Which agent; general-purpose when omitted" }
+            },
+            "required": ["description", "prompt"]
+        })
+    }
+
+    /// The subagent's own tool calls ask for permission themselves.
+    fn risk(&self) -> Risk {
+        Risk::ReadOnly
+    }
+
+    fn run<'a>(&'a self, input: Value, ctx: &'a ToolContext) -> BoxFuture<'a, ToolOutput> {
+        Box::pin(async move {
+            let input: Input = match serde_json::from_value(input) {
+                Ok(i) => i,
+                Err(e) => return ToolOutput::err(format!("invalid input: {e}")),
+            };
+            let Some(link) = ctx.session.clone() else {
+                return ToolOutput::err("subagents need a running session");
+            };
+            let wanted = input.subagent_type.as_deref().unwrap_or("general-purpose");
+            let Some(def) = self
+                .defs
+                .iter()
+                .find(|d| d.name == wanted)
+                .or_else(|| self.defs.first())
+            else {
+                return ToolOutput::err("no agents are defined");
+            };
+            let mut agent = match (self.factory)(def, link.provider.clone(), link.model.clone()) {
+                Ok(a) => a,
+                Err(e) => return ToolOutput::err(format!("could not start `{}`: {e}", def.name)),
+            };
+            agent.mode = link.mode;
+            agent.approved = link.approved.iter().cloned().collect();
+            agent.journal = None;
+
+            let (tx, mut events) = unbounded_channel();
+            let handle = agent.spawn_child(tx, link.id, link.call_id.clone());
+            link.children.lock().unwrap().push(handle.ops.clone());
+            let _registered = Registered {
+                children: link.children.clone(),
+                ops: handle.ops.clone(),
+            };
+            if handle
+                .ops
+                .send(Op::UserInput { text: input.prompt })
+                .is_err()
+            {
+                return ToolOutput::err("the subagent did not start");
+            }
+
+            // The report is what it says after its last tool call.
+            let mut report = String::new();
+            let mut calls = 0;
+            let ended = loop {
+                let Some(ev) = events.recv().await else {
+                    break Err("the subagent stopped".to_owned());
+                };
+                let kind = ev.kind.clone();
+                let _ = link.events.send(ev);
+                match kind {
+                    EventKind::TextDelta { text } => report.push_str(&text),
+                    EventKind::ToolCallBegin { .. } => {
+                        calls += 1;
+                        report.clear();
+                    }
+                    EventKind::ApprovalRequest { .. } => report.clear(),
+                    EventKind::TurnComplete => break Ok(()),
+                    EventKind::TurnAborted { reason } => break Err(reason),
+                    _ => {}
+                }
+            };
+            let label = if input.description.is_empty() {
+                def.name.clone()
+            } else {
+                input.description
+            };
+            match ended {
+                Ok(()) if report.trim().is_empty() => ToolOutput::err(format!(
+                    "`{label}` finished after {calls} tool calls without a report"
+                )),
+                Ok(()) => ToolOutput::ok(report.trim().to_owned()),
+                Err(why) => {
+                    let partial = if report.trim().is_empty() {
+                        String::new()
+                    } else {
+                        format!("\n\nIt had said:\n{}", report.trim())
+                    };
+                    ToolOutput::err(format!("`{label}` stopped: {why}{partial}"))
+                }
+            }
+        })
+    }
+}

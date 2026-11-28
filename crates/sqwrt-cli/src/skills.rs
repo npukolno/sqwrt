@@ -81,7 +81,7 @@ pub fn render(skills: &[Skill]) -> String {
 }
 
 /// `---\nfront\n---\nbody` → (front, body).
-fn split(text: &str) -> Option<(&str, &str)> {
+pub(crate) fn split(text: &str) -> Option<(&str, &str)> {
     let rest = text.strip_prefix("---")?.trim_start_matches(['\r', '\n']);
     let end = rest.find("\n---")?;
     let body = &rest[end + 4..];
@@ -90,7 +90,7 @@ fn split(text: &str) -> Option<(&str, &str)> {
 
 /// The flat `key: value` part of YAML frontmatter, including `>` and `|`
 /// block values, which is all skills use.
-fn frontmatter(front: &str) -> BTreeMap<String, String> {
+pub(crate) fn frontmatter(front: &str) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
     let mut lines = front.lines().peekable();
     while let Some(line) = lines.next() {

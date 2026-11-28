@@ -56,7 +56,7 @@ fn server(name: &str, transport: Transport) -> ServerConfig {
 
 async fn call(mcp: &Mcp, name: &str, input: Value) -> ToolOutput {
     let tool = mcp.tools().into_iter().find(|t| t.name() == name).unwrap_or_else(|| panic!("no tool {name}"));
-    tool.run(input, &ToolContext { cwd: ".".into() }).await
+    tool.run(input, &ToolContext::new(".")).await
 }
 
 #[tokio::test]

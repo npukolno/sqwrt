@@ -38,6 +38,7 @@ follow the mouse and the wheel scrolls.
 | `/compact [focus]`   | summarize the conversation to free context |
 | `/memory` · `# fact` | instructions and remembered facts |
 | `/skills` · `/name`  | list skills, run one             |
+| `/agents`            | subagents the model can start |
 | `/mcp`               | MCP servers, their tools, reconnect |
 | `/hooks`             | hooks and whether they are on |
 | ctrl+o · click       | expand tool output           |
@@ -73,6 +74,22 @@ then instructions), the same format Claude uses. sqwrt looks in
 `.claude/skills` and `~/.claude/skills`. The model sees the list and loads
 one with its `skill` tool when it fits; you run one with `/name what for`,
 and `/skills` lists them.
+
+### Subagents
+
+The model hands self-contained work to a subagent with its `task` tool: a
+session of its own with a fresh context that returns one report, so the
+main context stays small. Several `task` calls in one response run in
+parallel (so do reads and searches). A subagent's tool calls show under its
+task's card while it works and fold into it when done; its approvals come
+to you as usual, and the permission mode, interrupts and "always allow"
+carry over. Subagents cannot start subagents.
+
+Two are built in: `general-purpose` and the read-only `explore`. Define
+more as Markdown files in `.sqwrt/agents/` or `$SQWRT_HOME/agents/` (Claude
+Code's `.claude/agents/` work too): frontmatter `name`, `description`,
+optional `tools` (sqwrt's or Claude's names) and `model`
+(`provider/model`), then the instructions. `/agents` lists them.
 
 ### MCP servers
 
@@ -213,7 +230,7 @@ to the same bus as their parent.
 - [x] context compaction (auto at 80 %, `/compact`, retry on overflow)
 - [ ] substrate: Landlock + seccomp sandbox for `bash`
 - [x] roots: MCP client (stdio, streamable HTTP, `.mcp.json`)
-- [ ] hyphae: subagents
+- [x] hyphae: subagents (`task`, parallel, `.sqwrt/agents`, Claude-compatible)
 - [x] spores: skills (`SKILL.md`, Claude-compatible)
 - [x] hooks (Claude-compatible, project hooks need trust)
 - [ ] headless mode / JSON-RPC server

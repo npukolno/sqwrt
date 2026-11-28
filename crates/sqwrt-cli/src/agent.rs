@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use anyhow::Result;
-use sqwrt_core::{Agent, ModelResolver, Policy};
+use sqwrt_core::{Agent, AgentDef, AgentFactory, ModelResolver, Policy, TaskTool};
 use sqwrt_mcp::Mcp;
 use sqwrt_protocol::Mode;
 use sqwrt_llm::Provider;
@@ -92,30 +92,85 @@ impl Shared {
 pub fn build(resolver: Arc<StoreResolver>, shared: &Shared, model_ref: &str, cwd: PathBuf) -> Result<Agent> {
     let (provider, model) = resolver.resolve(model_ref).map_err(anyhow::Error::msg)?;
     let context_window = resolver.context_window(model_ref);
-    let journal = Arc::new(sessions(&resolver.store, &cwd));
-    let context = Arc::new(Context::new(resolver.store.dir(), &cwd));
+    let mut agent = assemble(&resolver, shared, provider, model, &cwd, None);
+    agent.context_window = context_window;
+    agent.journal = Some(Arc::new(sessions(&resolver.store, &cwd)));
+    agent.resolver = Some(resolver.clone());
+
+    let defs = crate::agents::discover(resolver.store.dir(), &cwd);
+    let (resolver, shared_for_children, dir) = (resolver.clone(), shared.clone(), cwd.clone());
+    let factory: AgentFactory = Arc::new(move |def, provider, model| {
+        subagent(&resolver, &shared_for_children, def, provider, model, &dir)
+    });
+    agent.tools.register(Arc::new(TaskTool::new(defs, factory)));
+    Ok(agent)
+}
+
+/// A subagent: the same tools minus `task`, so hyphae do not branch
+/// further, narrowed to what its definition lists.
+fn subagent(
+    resolver: &Arc<StoreResolver>,
+    shared: &Shared,
+    def: &AgentDef,
+    provider: Arc<dyn Provider>,
+    model: String,
+    cwd: &std::path::Path,
+) -> Result<Agent, String> {
+    let (provider, model, window) = match &def.model {
+        Some(m) => {
+            let (p, id) = resolver.resolve(m)?;
+            (p, id, resolver.context_window(m))
+        }
+        None => (provider, model, None),
+    };
+    let mut agent = assemble(resolver, shared, provider, model, cwd, Some(def));
+    agent.context_window = window;
+    Ok(agent)
+}
+
+/// Tools, instructions and policy shared by the main agent and subagents.
+fn assemble(
+    resolver: &Arc<StoreResolver>,
+    shared: &Shared,
+    provider: Arc<dyn Provider>,
+    model: String,
+    cwd: &std::path::Path,
+    def: Option<&AgentDef>,
+) -> Agent {
+    let context = Arc::new(Context::new(resolver.store.dir(), cwd));
     let mut tools = ToolRegistry::builtins();
     tools.register(Arc::new(Remember(context.clone())));
     tools.add_source(shared.mcp.clone());
-    let skills = crate::skills::discover(resolver.store.dir(), &cwd);
+    let skills = crate::skills::discover(resolver.store.dir(), cwd);
     let skill_list = crate::skills::render(&skills);
     if !skills.is_empty() {
         tools.register(Arc::new(crate::skills::SkillTool(skills)));
     }
-    Ok(Agent {
+    let mut system = format!("{}{}{skill_list}", system_prompt(cwd), context.render());
+    if let Some(def) = def {
+        if let Some(only) = &def.tools {
+            tools.restrict(only.iter().cloned());
+        }
+        if !def.prompt.is_empty() {
+            system.push_str(&format!("\n\n# Agent: {}\n\n{}", def.name, def.prompt));
+        }
+        system.push_str(crate::agents::NOTE);
+    }
+    Agent {
         provider,
         model,
-        resolver: Some(resolver),
+        resolver: None,
         tools,
         policy: Policy::default(),
-        system: Some(format!("{}{}{skill_list}", system_prompt(&cwd), context.render())),
-        ctx: ToolContext { cwd },
+        system: Some(system),
+        ctx: ToolContext::new(cwd),
         max_tokens: MAX_TOKENS,
-        journal: Some(journal),
+        journal: None,
         mode: Mode::Default,
-        context_window,
+        context_window: None,
         hooks: Some(shared.hooks.clone()),
-    })
+        approved: Default::default(),
+    }
 }
 
 fn system_prompt(cwd: &std::path::Path) -> String {
@@ -124,7 +179,8 @@ fn system_prompt(cwd: &std::path::Path) -> String {
          change files with edit (exact text replacement) or write_file; run builds, tests and other \
          commands with bash. Read a file before editing it. When you learn something worth keeping \
          for later sessions (a preference, a convention, a working command), save it with remember. \
-         Be concise.",
+         Hand broad searches and self-contained subtasks to a subagent with task, which keeps your \
+         context small; start several in one message to run them in parallel. Be concise.",
         cwd.display(),
         std::env::consts::OS
     )

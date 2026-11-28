@@ -94,6 +94,9 @@ pub struct Event {
 pub enum EventKind {
     SessionStarted {
         parent: Option<SessionId>,
+        /// The parent's tool call that started this subagent.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        call_id: Option<String>,
     },
     TextDelta {
         text: String,

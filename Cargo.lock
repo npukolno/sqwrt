@@ -2211,6 +2211,7 @@ name = "sqwrt-core"
 version = "0.1.0"
 dependencies = [
  "futures",
+ "serde",
  "serde_json",
  "sqwrt-llm",
  "sqwrt-protocol",
@@ -2279,6 +2280,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sqwrt-llm",
+ "sqwrt-protocol",
  "tempfile",
  "tokio",
 ]

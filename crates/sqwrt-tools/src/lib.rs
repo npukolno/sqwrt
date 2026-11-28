@@ -3,13 +3,15 @@
 
 pub mod builtin;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use futures::future::BoxFuture;
-use sqwrt_llm::ToolSpec;
+use sqwrt_llm::{Provider, ToolSpec};
+use sqwrt_protocol::{Event, Mode, Op, SessionId};
 use serde_json::Value;
+use tokio::sync::mpsc::UnboundedSender;
 
 /// What a tool can do to the world. Approval policies key off this.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -22,6 +24,46 @@ pub enum Risk {
 #[derive(Debug, Clone)]
 pub struct ToolContext {
     pub cwd: PathBuf,
+    /// The session running the call; set by the core, used by tools that
+    /// start sessions of their own (subagents).
+    pub session: Option<SessionLink>,
+}
+
+impl ToolContext {
+    pub fn new(cwd: impl Into<PathBuf>) -> Self {
+        Self { cwd: cwd.into(), session: None }
+    }
+}
+
+/// Op channels of a session's running subagents, so approvals, mode
+/// changes and interrupts reach them.
+pub type Children = Arc<Mutex<Vec<UnboundedSender<Op>>>>;
+
+/// What a tool knows about the session that called it.
+#[derive(Clone)]
+pub struct SessionLink {
+    pub id: SessionId,
+    /// The tool call being run.
+    pub call_id: String,
+    /// The session's event bus; subagents publish to it too.
+    pub events: UnboundedSender<Event>,
+    pub mode: Mode,
+    pub provider: Arc<dyn Provider>,
+    pub model: String,
+    /// Tools the user allowed for the whole session.
+    pub approved: Vec<String>,
+    pub children: Children,
+}
+
+impl std::fmt::Debug for SessionLink {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SessionLink")
+            .field("id", &self.id)
+            .field("call_id", &self.call_id)
+            .field("mode", &self.mode)
+            .field("model", &self.model)
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -58,6 +100,9 @@ pub trait ToolSource: Send + Sync {
 pub struct ToolRegistry {
     tools: BTreeMap<String, Arc<dyn Tool>>,
     sources: Vec<Arc<dyn ToolSource>>,
+    /// When set, only these tools are offered: exact names, or a prefix
+    /// ending in `*` such as `mcp__github__*`.
+    only: Option<HashSet<String>>,
 }
 
 impl ToolRegistry {
@@ -85,7 +130,25 @@ impl ToolRegistry {
         self.sources.push(source);
     }
 
+    pub fn unregister(&mut self, name: &str) {
+        self.tools.remove(name);
+    }
+
+    /// Offer only the named tools from now on.
+    pub fn restrict(&mut self, names: impl IntoIterator<Item = String>) {
+        self.only = Some(names.into_iter().collect());
+    }
+
+    fn allowed(&self, name: &str) -> bool {
+        self.only.as_ref().is_none_or(|only| {
+            only.contains(name) || only.iter().any(|p| p.strip_suffix('*').is_some_and(|p| name.starts_with(p)))
+        })
+    }
+
     pub fn get(&self, name: &str) -> Option<Arc<dyn Tool>> {
+        if !self.allowed(name) {
+            return None;
+        }
         self.tools.get(name).cloned().or_else(|| self.sources.iter().flat_map(|s| s.tools()).find(|t| t.name() == name))
     }
 
@@ -93,6 +156,7 @@ impl ToolRegistry {
     pub fn all(&self) -> Vec<Arc<dyn Tool>> {
         let mut out: Vec<_> = self.tools.values().cloned().collect();
         out.extend(self.sources.iter().flat_map(|s| s.tools()).filter(|t| !self.tools.contains_key(t.name())));
+        out.retain(|t| self.allowed(t.name()));
         out
     }
 

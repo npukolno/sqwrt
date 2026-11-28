@@ -84,7 +84,16 @@ async fn drive(
                 continue;
             }
         };
+        // A subagent's events: its calls show indented; its text and turn
+        // end are its report's business.
+        let child = event.session != session.id;
         match event.kind {
+            EventKind::TextDelta { .. } | EventKind::TurnComplete | EventKind::TurnAborted { .. } if child => {}
+            EventKind::ToolCallBegin { tool, input, .. } if child => eprintln!("  ↳ {tool} {}", brief(&input)),
+            EventKind::ToolCallEnd { is_error: true, output, .. } if child => {
+                eprintln!("    ✗ {}", output.lines().next().unwrap_or_default())
+            }
+            EventKind::ToolCallEnd { .. } if child => {}
             EventKind::TextDelta { text } => {
                 print!("{text}");
                 std::io::stdout().flush()?;
@@ -137,6 +146,10 @@ async fn drive(
 
 pub(crate) fn brief(input: &serde_json::Value) -> String {
     let field = |k: &str| input.get(k).and_then(|v| v.as_str());
+    // A subagent's task: `explore · find the auth code`.
+    if let Some(d) = field("description").filter(|_| input.get("prompt").is_some()) {
+        return field("subagent_type").map_or(d.to_owned(), |t| format!("{t} · {d}"));
+    }
     let s = match (field("command"), field("pattern"), field("path")) {
         (Some(c), ..) => c.to_owned(),
         (None, Some(p), Some(path)) => format!("{p}  in {path}"),
