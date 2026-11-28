@@ -153,7 +153,9 @@ impl Inner {
             Secret::ApiKey { key } => Ok(key),
             Secret::ChatGpt(t) if !t.expires_soon() => Ok(t.access_token),
             Secret::ChatGpt(_) => self.renew(account, false).await,
-            Secret::Google(t) if !t.expires_soon() && !t.project.is_empty() => Ok(t.access_token),
+            Secret::Google(t) if !t.expires_soon() && !t.project.is_empty() && !t.tier.is_empty() => {
+                Ok(t.access_token)
+            }
             Secret::Google(_) => self.renew(account, false).await,
         }
     }

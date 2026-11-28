@@ -27,6 +27,19 @@ use crate::{ModelInfo, finish_tool_call};
 pub const BASE: &str = "https://daily-cloudcode-pa.googleapis.com";
 /// Where users see their plan's limits.
 pub const USAGE_URL: &str = "https://aistudio.google.com/usage";
+/// The subscription an account pays for is not on the Cloud Code host.
+const LICENSES: &str = "https://aicode.googleapis.com";
+static LICENSES_BASE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// Point the licence lookup at a fake server. Tests only.
+#[doc(hidden)]
+pub fn use_licenses_server_for_tests(base: String) {
+    let _ = LICENSES_BASE.set(base);
+}
+
+fn licenses_url() -> &'static str {
+    LICENSES_BASE.get().map_or(LICENSES, |b| b.as_str())
+}
 
 const AUTHORIZE: &str = "https://accounts.google.com/o/oauth2/v2/auth";
 const TOKEN_PATH: &str = "/token";
@@ -81,6 +94,7 @@ fn token_url() -> String {
 const CLIENT_ID: &str = "1071006060591-tmhssin2h21lcre235vtolojh4g403ep.apps.googleusercontent.com";
 const CLIENT_SECRET: &str = "REDACTED";
 const SCOPES: &str = "openid \
+                      https://www.googleapis.com/auth/aicode \
                       https://www.googleapis.com/auth/cloud-platform \
                       https://www.googleapis.com/auth/cclog \
                       https://www.googleapis.com/auth/experimentsandconfigs \
@@ -429,7 +443,7 @@ pub(crate) async fn project_at(http: &reqwest::Client, base: &str, t: &GoogleTok
     });
     let access = t.access_token.as_str();
     let load = call(http, base, access, "v1internal:loadCodeAssist", json!({ "metadata": metadata })).await?;
-    let tier = tier_name(&load);
+    let tier = license(http, t).await.unwrap_or_else(|| tier_name(&load));
     let plan = |project: String| Plan { project, tier: tier.clone() };
     if let Some(p) = project_of(&load) {
         return Ok(plan(p));
@@ -463,6 +477,20 @@ pub(crate) async fn project_at(http: &reqwest::Client, base: &str, t: &GoogleTok
         op = get(http, base, access, name).await?;
     }
     bail!("Google created no Cloud Code Assist project for this account (tier `{tier_id}`): loadCodeAssist {load}, onboardUser {op}")
+}
+
+/// The subscription the account actually pays for. `loadCodeAssist` does not
+/// know it: it answers the free tier even for an account on Google AI Pro, so
+/// the licence is asked for separately and wins when it names a plan.
+pub async fn license(http: &reqwest::Client, t: &GoogleToken) -> Option<String> {
+    let resp = fingerprint(http.get(format!("{}/v1alpha:fetchLicenses", licenses_url())).bearer_auth(&t.access_token))
+        .send()
+        .await
+        .ok()?
+        .error_for_status()
+        .ok()?;
+    let v: Value = resp.json().await.ok()?;
+    v["licenses"].as_array()?.first()?["tierDisplayName"].as_str().filter(|n| !n.is_empty()).map(str::to_owned)
 }
 
 /// The plan an account is on, in words a user recognises. `loadCodeAssist`

@@ -44,6 +44,10 @@ async fn server(seen: Arc<Mutex<Seen>>) -> String {
                     ("/v1internal:loadCodeAssist", "Bearer fresh") => {
                         json_resp("200 OK", json!({ "cloudaicompanionProject": "proj-1" }))
                     }
+                    ("/v1alpha:fetchLicenses", "Bearer fresh") => json_resp(
+                        "200 OK",
+                        json!({ "licenses": [{ "userTier": "g1-pro-tier", "tierDisplayName": "Google AI Pro" }] }),
+                    ),
                     ("/v1internal:loadCodeAssist", "Bearer newbie") => {
                         json_resp("200 OK", json!({ "allowedTiers": [{ "id": "free-tier", "isDefault": true }] }))
                     }
@@ -174,6 +178,7 @@ async fn google_accounts_renew_find_a_project_and_rotate_past_a_quota() {
     let seen = Arc::new(Mutex::new(Seen { requests: vec![] }));
     let base = server(seen.clone()).await;
     google::use_auth_server_for_tests(base.clone());
+    google::use_licenses_server_for_tests(base.clone());
     let far = u64::MAX / 2;
 
     // An expired token with no project yet: renew, then find the project.
@@ -192,6 +197,8 @@ async fn google_accounts_renew_find_a_project_and_rotate_past_a_quota() {
     // The renewed token and the discovered project are saved for next time.
     let Some(Secret::Google(saved)) = store.load_credentials().unwrap().get("antigravity", "me").cloned() else { panic!() };
     assert_eq!((saved.access_token.as_str(), saved.project.as_str()), ("fresh", "proj-1"));
+    // The licence names the subscription; loadCodeAssist would say free-tier.
+    assert_eq!(saved.tier, "Google AI Pro");
 
     // The request is Gemini's, wrapped with the project.
     let sent: Value = {
