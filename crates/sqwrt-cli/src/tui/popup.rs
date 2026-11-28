@@ -263,7 +263,8 @@ fn title(d: &Providers) -> Vec<Span<'static>> {
     match &d.view {
         View::List => vec![Span::styled(" providers ", theme::bold(TEXT))],
         View::Detail(id) => crumb("providers".into(), id.clone()),
-        View::AddProvider(_) => crumb("providers".into(), "add".into()),
+        View::Catalog(_) | View::AddProvider(_, None) => crumb("providers".into(), "add".into()),
+        View::AddProvider(_, Some(p)) => crumb("providers".into(), p.name.into()),
         View::AddKey(id, _) => crumb(id.clone(), "add key".into()),
     }
 }
@@ -276,10 +277,22 @@ fn providers(d: &Providers, tick: usize) -> Body {
             Some(p) => detail(&mut b, d, p),
             None => b.line(Line::from(dim(format!("`{id}` is gone")))),
         },
-        View::AddProvider(form) => {
+        View::Catalog(q) => catalog(&mut b, d, q),
+        View::AddProvider(form, preset) => {
+            let tip = match preset {
+                Some(p) => {
+                    b.line(Line::from(vec![Span::raw("  "), dim(p.url)]));
+                    b.blank();
+                    match p.key_url {
+                        Some(url) => format!("get a key: {url}"),
+                        None => format!("start {} first; no key needed", p.name),
+                    }
+                }
+                None => "OpenAI-compatible or Anthropic · models are fetched automatically".to_owned(),
+            };
             fields(&mut b, form);
             b.blank();
-            footer(&mut b, d, tick, "OpenAI-compatible or Anthropic · models are fetched automatically");
+            footer(&mut b, d, tick, &tip);
             b.blank();
             button(&mut b, "connect", "tab next · enter connect · esc back");
         }
@@ -322,6 +335,37 @@ fn footer(b: &mut Body, d: &Providers, tick: usize, hint: &str) {
     } else {
         b.line(Line::from(dim(hint.to_owned())));
     }
+}
+
+const CATALOG_ROWS: usize = 12;
+
+fn catalog(b: &mut Body, d: &Providers, query: &str) {
+    let q = if query.is_empty() { dim("search…") } else { Span::raw(query.to_owned()) };
+    b.cursor = Some((query.width() as u16, b.y()));
+    b.line(Line::from(q));
+    b.blank();
+    let presets = dialog::catalog(query);
+    let w = presets.iter().map(|p| p.name.width()).max().unwrap_or(0).max(14);
+    // The custom row is always there, after the presets.
+    let total = presets.len() + 1;
+    let first = d.selected.saturating_sub(CATALOG_ROWS - 1).min(total.saturating_sub(CATALOG_ROWS));
+    for i in (first..total).take(CATALOG_ROWS) {
+        let sel = i == d.selected;
+        let line = match presets.get(i) {
+            Some(p) => {
+                let how = if p.local() { "local, no key" } else { "api key" };
+                Line::from(vec![marker(sel), item(format!("{:<w$}  ", p.name), sel), dim(how)])
+            }
+            None => Line::from(vec![
+                marker(sel),
+                Span::styled("+ custom URL", if sel { theme::bold(ACCENT) } else { theme::fg(ACCENT) }),
+                dim("  any OpenAI-compatible or Anthropic endpoint"),
+            ]),
+        };
+        b.row(line, Hit::Row(i));
+    }
+    b.blank();
+    footer(b, d, 0, "type to search · enter pick · esc back");
 }
 
 fn list(b: &mut Body, d: &Providers) {

@@ -1,0 +1,79 @@
+//! Well-known providers: where their API lives, which protocol it speaks and
+//! where to get a key. Still data, not code: picking one only fills in the
+//! URL and protocol that discovery would otherwise have to find.
+
+use crate::Protocol;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Preset {
+    /// Default provider id, as in `openai/gpt-5`.
+    pub id: &'static str,
+    pub name: &'static str,
+    pub url: &'static str,
+    pub protocol: Protocol,
+    /// Where to create an API key; None for local servers that need none.
+    pub key_url: Option<&'static str>,
+}
+
+impl Preset {
+    pub fn local(&self) -> bool {
+        self.key_url.is_none()
+    }
+}
+
+const fn cloud(id: &'static str, name: &'static str, url: &'static str, key_url: &'static str) -> Preset {
+    Preset { id, name, url, protocol: Protocol::OpenAi, key_url: Some(key_url) }
+}
+
+/// Most used first.
+pub const CATALOG: &[Preset] = &[
+    cloud("openai", "OpenAI", "https://api.openai.com/v1", "https://platform.openai.com/api-keys"),
+    Preset {
+        id: "anthropic",
+        name: "Anthropic",
+        url: "https://api.anthropic.com/v1",
+        protocol: Protocol::Anthropic,
+        key_url: Some("https://console.anthropic.com/settings/keys"),
+    },
+    // Gemini speaks the OpenAI protocol on this endpoint, tools and streaming included.
+    cloud(
+        "google",
+        "Google Gemini",
+        "https://generativelanguage.googleapis.com/v1beta/openai",
+        "https://aistudio.google.com/apikey",
+    ),
+    cloud("xai", "xAI Grok", "https://api.x.ai/v1", "https://console.x.ai"),
+    cloud("openrouter", "OpenRouter", "https://openrouter.ai/api/v1", "https://openrouter.ai/keys"),
+    cloud("deepseek", "DeepSeek", "https://api.deepseek.com/v1", "https://platform.deepseek.com/api_keys"),
+    cloud("mistral", "Mistral", "https://api.mistral.ai/v1", "https://console.mistral.ai/api-keys"),
+    cloud("groq", "Groq", "https://api.groq.com/openai/v1", "https://console.groq.com/keys"),
+    cloud("moonshot", "Moonshot Kimi", "https://api.moonshot.ai/v1", "https://platform.moonshot.ai/console/api-keys"),
+    cloud("zai", "Z.ai GLM", "https://api.z.ai/api/paas/v4", "https://z.ai/manage-apikey/apikey-list"),
+    cloud(
+        "qwen",
+        "Qwen (Alibaba Cloud)",
+        "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
+        "https://modelstudio.console.alibabacloud.com/?tab=playground#/api-key",
+    ),
+    cloud("minimax", "MiniMax", "https://api.minimax.io/v1", "https://platform.minimax.io/user-center/basic-information/interface-key"),
+    cloud("cerebras", "Cerebras", "https://api.cerebras.ai/v1", "https://cloud.cerebras.ai/platform"),
+    cloud("together", "Together AI", "https://api.together.xyz/v1", "https://api.together.ai/settings/api-keys"),
+    cloud("fireworks", "Fireworks", "https://api.fireworks.ai/inference/v1", "https://fireworks.ai/account/api-keys"),
+    Preset { id: "ollama", name: "Ollama", url: "http://localhost:11434/v1", protocol: Protocol::OpenAi, key_url: None },
+    Preset { id: "lmstudio", name: "LM Studio", url: "http://localhost:1234/v1", protocol: Protocol::OpenAi, key_url: None },
+];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ids_are_unique_and_usable() {
+        let mut ids: Vec<_> = CATALOG.iter().map(|p| p.id).collect();
+        ids.sort();
+        ids.dedup();
+        assert_eq!(ids.len(), CATALOG.len());
+        assert!(CATALOG.iter().all(|p| !p.id.contains('/') && p.url.starts_with("http")));
+        assert!(!CATALOG.iter().find(|p| p.id == "openai").unwrap().local());
+    }
+}

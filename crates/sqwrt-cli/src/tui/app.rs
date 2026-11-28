@@ -516,8 +516,12 @@ impl App {
         match ev {
             TermEvent::Key(key) if key.kind != KeyEventKind::Release => self.on_key(key),
             TermEvent::Paste(text) => match &mut self.overlay {
-                Some(Overlay::Providers(Providers { view: View::AddProvider(f) | View::AddKey(_, f), .. })) => {
+                Some(Overlay::Providers(Providers { view: View::AddProvider(f, _) | View::AddKey(_, f), .. })) => {
                     f.paste(&text)
+                }
+                Some(Overlay::Providers(Providers { view: View::Catalog(q), selected, .. })) => {
+                    q.push_str(text.trim());
+                    *selected = 0;
                 }
                 Some(Overlay::Providers(_)) => {}
                 Some(Overlay::Models(p)) => {
@@ -855,7 +859,22 @@ impl App {
         if d.busy.is_some() {
             return;
         }
-        if let View::AddProvider(form) | View::AddKey(_, form) = &mut d.view {
+        if matches!(d.view, View::Catalog(_)) {
+            match key.code {
+                KeyCode::Up => d.select(d.selected.saturating_sub(1)),
+                KeyCode::Down => d.select(d.selected + 1),
+                KeyCode::Enter => self.activate_row(),
+                _ => {
+                    if let View::Catalog(q) = &mut d.view
+                        && dialog::edit_query(q, key)
+                    {
+                        d.select(0);
+                    }
+                }
+            }
+            return;
+        }
+        if let View::AddProvider(form, _) | View::AddKey(_, form) = &mut d.view {
             if key.code == KeyCode::Enter {
                 self.submit_form();
             } else {
@@ -905,7 +924,11 @@ impl App {
                     Some(Row::Key(_)) | None => {}
                 }
             }
-            View::AddProvider(_) | View::AddKey(..) => self.submit_form(),
+            View::Catalog(q) => {
+                let preset = dialog::catalog(q).get(d.selected).map(|p| **p);
+                d.choose(preset);
+            }
+            View::AddProvider(..) | View::AddKey(..) => self.submit_form(),
         }
     }
 
@@ -990,17 +1013,33 @@ impl App {
         let tx = self.bg_tx.clone();
         let Some(d) = self.providers() else { return };
         match &mut d.view {
-            View::AddProvider(form) => {
-                let (url, key, name) = (form.value(0), form.value(1), form.value(2));
-                if url.is_empty() {
+            View::AddProvider(form, preset) => {
+                let preset = *preset;
+                // What the form asks depends on the provider; see `Providers::choose`.
+                let (url, key, name, protocol) = match preset {
+                    None => (form.value(0), form.value(1), form.value(2), None),
+                    Some(p) if p.local() => (form.value(0), String::new(), form.value(1), Some(p.protocol)),
+                    Some(p) => (p.url.to_owned(), form.value(0), form.value(1), Some(p.protocol)),
+                };
+                let name = match (name.is_empty(), preset) {
+                    (true, Some(p)) => p.id.to_owned(),
+                    _ => name,
+                };
+                let missing = match preset {
+                    Some(p) if !p.local() && key.is_empty() => Some("paste your API key"),
+                    _ if url.is_empty() => Some("endpoint URL is required"),
+                    _ => None,
+                };
+                if let Some(e) = missing {
                     form.focus = 0;
-                    d.error = Some("endpoint URL is required".into());
+                    d.error = Some(e.into());
                     return;
                 }
                 d.busy = Some("probing the endpoint, fetching models".into());
                 d.error = None;
                 tokio::spawn(async move {
-                    let result = sqwrt_providers::discover(&client(), &url, &key, None).await.map_err(|e| format!("{e:#}"));
+                    let result =
+                        sqwrt_providers::discover(&client(), &url, &key, protocol).await.map_err(|e| format!("{e:#}"));
                     let _ = tx.send(Bg::Probed { result, key, name });
                 });
             }
@@ -1160,7 +1199,7 @@ impl App {
                 _ => {}
             },
             Hit::Field(i) => {
-                if let Some(Providers { view: View::AddProvider(f) | View::AddKey(_, f), .. }) = self.providers() {
+                if let Some(Providers { view: View::AddProvider(f, _) | View::AddKey(_, f), .. }) = self.providers() {
                     f.focus = i;
                 }
             }

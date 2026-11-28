@@ -42,7 +42,11 @@ follow the mouse and the wheel scrolls.
 
 ## Providers
 
-No per-vendor code and no config files to hand-edit. Give sqwrt a URL and a key;
+No per-vendor code and no config files to hand-edit. In the TUI, `/providers` →
+`+ add provider` lists the popular ones — OpenAI, Anthropic, Google Gemini,
+xAI Grok, OpenRouter, DeepSeek, Mistral, Groq, Moonshot, Z.ai, Qwen, MiniMax,
+Cerebras, Together, Fireworks, Ollama, LM Studio — with their URL and protocol
+filled in and a link to get a key. Anything else: give sqwrt a URL and a key;
 it finds the API base, detects the protocol and pulls the model list.
 
 ```sh

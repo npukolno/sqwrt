@@ -5,6 +5,7 @@
 //! accounts, discovered and stored at runtime — no code per vendor.
 
 mod anthropic;
+mod catalog;
 mod discover;
 mod openai;
 mod pool;
@@ -13,6 +14,7 @@ mod store;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+pub use catalog::{CATALOG, Preset};
 pub use discover::{Discovered, discover, list_models};
 pub use pool::Pool;
 pub use store::{Config, Credentials, ModelInfo, ProviderConfig, Secret, Store, Strategy};

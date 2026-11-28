@@ -121,6 +121,23 @@ async fn add_provider_form_and_model_popup() {
     let mut app = app(store(&[]));
     typed(&mut app, "/prov");
     key(&mut app, KeyCode::Enter);
+    // Known providers come first, searchable.
+    let s = screen(&mut app);
+    println!("{s}");
+    assert!(s.contains("› OpenAI") && s.contains("Anthropic") && s.contains("api key"));
+    typed(&mut app, "gem");
+    key(&mut app, KeyCode::Enter);
+    let s = screen(&mut app);
+    println!("{s}");
+    assert!(s.contains("providers › Google Gemini") && s.contains("get a key: https://aistudio.google.com/apikey"));
+    assert!(s.contains("paste your API key") && !s.contains("url "));
+    key(&mut app, KeyCode::Enter);
+    assert!(screen(&mut app).contains("paste your API key"), "no request without a key");
+
+    // Back to the list; a search with no match leaves the custom URL row.
+    key(&mut app, KeyCode::Esc);
+    typed(&mut app, "zzz");
+    key(&mut app, KeyCode::Enter);
     typed(&mut app, "http://localhost:1");
     key(&mut app, KeyCode::Tab);
     typed(&mut app, "secret");

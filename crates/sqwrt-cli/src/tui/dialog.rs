@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use sqwrt_providers::{ProviderConfig, Secret, Store, Strategy};
+use sqwrt_providers::{CATALOG, Preset, ProviderConfig, Secret, Store, Strategy};
 
 use crate::providers::mask_key;
 use crate::sessions::Summary;
@@ -21,6 +21,11 @@ pub struct Field {
 impl Field {
     fn new(label: &'static str, placeholder: impl Into<String>, secret: bool) -> Self {
         Self { label, value: String::new(), placeholder: placeholder.into(), secret }
+    }
+
+    fn filled(mut self, value: &str) -> Self {
+        self.value = value.to_owned();
+        self
     }
 
     /// What the field shows: dots for secrets.
@@ -66,8 +71,20 @@ impl Form {
 pub enum View {
     List,
     Detail(String),
-    AddProvider(Form),
+    /// Pick a known provider (or a custom URL); the search text.
+    Catalog(String),
+    /// The form for a known provider, or for any URL when None.
+    AddProvider(Form, Option<Preset>),
     AddKey(String, Form),
+}
+
+/// Known providers matching a search, in catalog order.
+pub fn catalog(query: &str) -> Vec<&'static Preset> {
+    let q = query.to_lowercase();
+    CATALOG
+        .iter()
+        .filter(|p| q.split_whitespace().all(|t| p.name.to_lowercase().contains(t) || p.id.contains(t)))
+        .collect()
 }
 
 /// Selectable rows of a provider's page, top to bottom.
@@ -146,7 +163,9 @@ impl Providers {
         match &self.view {
             View::List => self.list.len() + 1,
             View::Detail(id) => self.rows(id).len(),
-            View::AddProvider(_) | View::AddKey(..) => 0,
+            // "+ custom URL" comes last.
+            View::Catalog(q) => catalog(q).len() + 1,
+            View::AddProvider(..) | View::AddKey(..) => 0,
         }
     }
 
@@ -163,14 +182,22 @@ impl Providers {
     }
 
     pub fn add_provider(&mut self) {
-        self.go(View::AddProvider(Form {
-            fields: vec![
+        self.go(View::Catalog(String::new()));
+    }
+
+    /// The form for a picked provider: a key for cloud ones, the address for
+    /// local ones, everything for a custom URL.
+    pub fn choose(&mut self, preset: Option<Preset>) {
+        let fields = match preset {
+            None => vec![
                 Field::new("url", "https://openrouter.ai/api, http://localhost:11434, …", false),
                 Field::new("key", "empty for local servers", true),
                 Field::new("name", "from the url", false),
             ],
-            focus: 0,
-        }));
+            Some(p) if p.local() => vec![Field::new("url", p.url, false).filled(p.url), Field::new("name", p.id, false)],
+            Some(p) => vec![Field::new("key", "paste your API key", true), Field::new("name", p.id, false)],
+        };
+        self.go(View::AddProvider(Form { fields, focus: 0 }, preset));
     }
 
     pub fn add_key(&mut self, provider: String) {
@@ -189,7 +216,11 @@ impl Providers {
         let to = match &self.view {
             View::List => return false,
             View::Detail(id) => self.list.iter().position(|p| &p.id == id).map(|i| (View::List, i)),
-            View::AddProvider(_) => Some((View::List, self.list.len())),
+            View::Catalog(_) => Some((View::List, self.list.len())),
+            View::AddProvider(_, preset) => {
+                let i = preset.and_then(|p| CATALOG.iter().position(|c| *c == p)).unwrap_or(CATALOG.len());
+                Some((View::Catalog(String::new()), i))
+            }
             View::AddKey(id, _) => {
                 let i = self.rows(id).iter().position(|r| *r == Row::AddKey);
                 Some((View::Detail(id.clone()), i.unwrap_or(0)))
