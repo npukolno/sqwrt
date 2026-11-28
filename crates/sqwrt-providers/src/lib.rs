@@ -64,10 +64,10 @@ impl std::str::FromStr for Protocol {
 
 const ANTHROPIC_VERSION: &str = "2023-06-01";
 
-/// The efforts `model` offers over `protocol`, lowest first. Empty when it
-/// takes none. Model lists do not say, so this goes by the protocol (and,
-/// for Google, the model family); a level a model refuses comes back as
-/// the API's error.
+/// The efforts `model` can be sent over `protocol`, lowest first, for a
+/// model whose list did not declare its own: every level, except that
+/// Cloud Code Assist maps them for Gemini only. A level the model refuses
+/// comes back as the API's error.
 pub fn efforts(protocol: Protocol, model: &str) -> &'static [sqwrt_llm::Effort] {
     match protocol {
         Protocol::Google => google::efforts(model),

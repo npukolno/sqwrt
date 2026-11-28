@@ -2,7 +2,7 @@
 //! detect the protocol and fetch the model list.
 
 use anyhow::{Result, bail};
-use sqwrt_llm::LlmError;
+use sqwrt_llm::{Effort, LlmError};
 use serde_json::Value;
 
 use crate::{ModelInfo, Protocol, authorize};
@@ -101,12 +101,40 @@ fn parse_models(text: &str) -> Result<Vec<ModelInfo>, LlmError> {
                 .iter()
                 .find_map(|k| m[*k].as_u64())
                 .filter(|n| *n > 0);
-            Some(ModelInfo { id, name, context })
+            let (efforts, default_effort) = efforts(m);
+            Some(ModelInfo { id, name, context, efforts, default_effort })
         })
         .collect();
     models.sort_by(|a, b| a.id.cmp(&b.id));
     models.dedup_by(|a, b| a.id == b.id);
     Ok(models)
+}
+
+/// The efforts a model list entry declares, and its default. Anthropic says
+/// `capabilities.effort.{supported, low: {supported}, …}`; OpenRouter
+/// `reasoning.supported_efforts` and `default_effort`, and leaves
+/// `reasoning` out of `supported_parameters` for a model that cannot think.
+/// None when the entry does not say (most servers).
+fn efforts(m: &Value) -> (Option<Vec<Effort>>, Option<Effort>) {
+    let parse = |v: &Value| v.as_str().and_then(|s| s.parse::<Effort>().ok());
+    let anthropic = &m["capabilities"]["effort"];
+    if let Some(supported) = anthropic["supported"].as_bool() {
+        let levels = Effort::ALL.into_iter().filter(|e| anthropic[e.name()]["supported"].as_bool() == Some(true));
+        return (Some(if supported { levels.collect() } else { Vec::new() }), None);
+    }
+    if let Some(listed) = m["reasoning"]["supported_efforts"].as_array() {
+        let mut levels: Vec<Effort> = listed.iter().filter_map(parse).collect();
+        levels.sort();
+        levels.dedup();
+        return (Some(levels), parse(&m["reasoning"]["default_effort"]));
+    }
+    if let Some(params) = m["supported_parameters"].as_array() {
+        let thinks = params.iter().any(|p| matches!(p.as_str(), Some("reasoning" | "reasoning_effort")));
+        if !thinks {
+            return (Some(Vec::new()), None);
+        }
+    }
+    (None, None)
 }
 
 fn snippet(s: &str) -> String {
@@ -140,5 +168,29 @@ mod tests {
         let plan = r#"{"models":[{"slug":"gpt-6.1","display_name":"GPT-6.1"},{"slug":"hidden","visibility":"hide"}]}"#;
         let found = parse_models(plan).unwrap();
         assert_eq!((found.len(), found[0].id.as_str(), found[0].name.as_deref()), (1, "gpt-6.1", Some("GPT-6.1")));
+        assert_eq!(found[0].efforts, None, "a list that does not say leaves it open");
+    }
+
+    #[test]
+    fn efforts_come_from_lists_that_declare_them() {
+        use Effort::*;
+        let of = |text: &str| {
+            let m = &parse_models(text).unwrap()[0];
+            (m.efforts.clone(), m.default_effort)
+        };
+        let anthropic = r#"{"data":[{"id":"claude-x","capabilities":{"effort":{"supported":true,
+            "low":{"supported":true},"medium":{"supported":true},"high":{"supported":true},
+            "xhigh":null,"max":{"supported":true}}}}]}"#;
+        assert_eq!(of(anthropic), (Some(vec![Low, Medium, High, Max]), None));
+        let old = r#"{"data":[{"id":"claude-old","capabilities":{"effort":{"supported":false,"low":{"supported":false}}}}]}"#;
+        assert_eq!(of(old), (Some(vec![]), None));
+
+        let router = r#"{"data":[{"id":"deepseek/v4","supported_parameters":["reasoning","tools"],
+            "reasoning":{"supported_efforts":["none","high","low","max"],"default_effort":"high"}}]}"#;
+        assert_eq!(of(router), (Some(vec![Low, High, Max]), Some(High)));
+        let plain = r#"{"data":[{"id":"qwen/coder","supported_parameters":["tools","top_p"]}]}"#;
+        assert_eq!(of(plain), (Some(vec![]), None));
+        let vague = r#"{"data":[{"id":"cohere/n","supported_parameters":["reasoning"],"reasoning":{"mandatory":false}}]}"#;
+        assert_eq!(of(vague), (None, None));
     }
 }

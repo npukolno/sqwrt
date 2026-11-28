@@ -28,7 +28,7 @@ fn store(providers: &[(&str, &[&str], &[&str])]) -> Store {
                     base_url: format!("https://{id}.example/v1"),
                     strategy: Strategy::FillFirst,
                     accounts: accounts.iter().map(|a| a.to_string()).collect(),
-                    models: models.iter().map(|m| ModelInfo { id: m.to_string(), name: None, context: None }).collect(),
+                    models: models.iter().map(|m| ModelInfo { id: m.to_string(), ..Default::default() }).collect(),
                 }
             })
             .collect(),
@@ -585,7 +585,7 @@ async fn chatgpt_accounts_show_as_signed_in_with_an_active_one() {
         base_url: "https://api.openai.com/v1".into(),
         strategy: Strategy::FillFirst,
         accounts: vec!["me@home.dev".into(), "me@work.dev".into()],
-        models: vec![ModelInfo { id: "gpt-6.1".into(), name: None, context: None }],
+        models: vec![ModelInfo { id: "gpt-6.1".into(), ..Default::default() }],
     });
     config.default_model = Some("chatgpt/gpt-6.1".into());
     store.save_config(&config).unwrap();
@@ -714,6 +714,23 @@ async fn effort_slider_sets_and_keeps_the_effort_per_model() {
     assert_eq!(app.effort, None);
     assert!(store.load_config().unwrap().effort.is_empty());
     assert!(!screen(&mut app).contains("high ·"));
+
+    // A model whose list declared its levels shows only those.
+    let mut config = store.load_config().unwrap();
+    let gpt = config.providers[0].models.iter_mut().find(|m| m.id == "gpt").unwrap();
+    gpt.efforts = Some(vec![sqwrt_llm::Effort::Low, sqwrt_llm::Effort::High, sqwrt_llm::Effort::Max]);
+    gpt.default_effort = Some(sqwrt_llm::Effort::High);
+    config.default_model = Some("or/gpt".into());
+    store.save_config(&config).unwrap();
+    let mut app = self::app(store);
+    typed(&mut app, "/effort medium");
+    key(&mut app, KeyCode::Enter);
+    assert!(screen(&mut app).contains("or/gpt has no medium · auto, low, high, max"));
+    app.on_terminal(Event::Key(KeyEvent::new(KeyCode::Char('t'), KeyModifiers::CONTROL)));
+    let s = screen(&mut app);
+    println!("{s}");
+    assert!(s.contains("auto            low             high            max") && !s.contains("xhigh"));
+    assert!(s.contains("the model's own default (high)"));
 }
 
 #[tokio::test]

@@ -179,12 +179,9 @@ fn models(p: &Picker, app: &App) -> Body {
 
 // ── effort ──────────────────────────────────────────────────────────────
 
-/// Cells `auto` takes left of the ramp, gap included.
-const AUTO_W: usize = 8;
-/// Eighths of a cell, from empty to full.
-const EIGHTHS: [char; 9] = [' ', '▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
+const BAR_W: usize = 5;
 
-/// The glyph the status line shows for a level: the ramp's height there.
+/// The glyph the status line shows for a level: its bar's height.
 pub fn effort_glyph(e: sqwrt_llm::Effort) -> char {
     use sqwrt_llm::Effort::*;
     match e {
@@ -196,99 +193,86 @@ pub fn effort_glyph(e: sqwrt_llm::Effort) -> char {
     }
 }
 
-fn effort_note(e: Option<sqwrt_llm::Effort>) -> &'static str {
+fn effort_note(e: sqwrt_llm::Effort) -> &'static str {
     use sqwrt_llm::Effort::*;
     match e {
-        None => "the model's own default · sqwrt sends no effort",
-        Some(Low) => "quick and terse: little thinking, few tool calls",
-        Some(Medium) => "a balance of speed and depth for everyday work",
-        Some(High) => "thinks hard problems through and checks its work",
-        Some(XHigh) => "for long agentic runs · much more thinking, up to 32k out",
-        Some(Max) => "no holding back · slowest and costliest, up to 64k out",
+        Low => "quick and terse: little thinking, few tool calls",
+        Medium => "a balance of speed and depth for everyday work",
+        High => "thinks hard problems through and checks its work",
+        XHigh => "for long agentic runs · much more thinking, up to 32k out",
+        Max => "no holding back · slowest and costliest, up to 64k out",
     }
 }
 
-/// A ramp that rises left to right, two rows of eighths tall, lit up to
-/// the chosen level; `auto` sits apart on the left, off the scale.
+/// One column per stop: `auto`, then a bar per level that grows like a
+/// signal meter, lit up to the choice, its name underneath.
 fn effort(p: &EffortPicker, width: usize) -> Body {
     let mut b = Body::default();
     let (provider, model) = p.model.split_once('/').unwrap_or(("", p.model.as_str()));
-    b.line(Line::from(vec![Span::styled(provider.to_owned(), theme::fg(ACCENT)), dim("/"), Span::raw(model.to_owned())]));
+    b.line(Line::from(vec![Span::styled(provider.to_owned(), theme::fg(ACCENT)), dim(" / "), Span::raw(model.to_owned())]));
     b.blank();
     if p.levels.is_empty() {
-        b.line(Line::from(dim("this model takes no effort setting here; it thinks as it likes")));
+        b.line(Line::from(dim("this model takes no effort setting; it thinks as it likes")));
         b.blank();
         b.line(Line::from(dim("esc close")));
         return b;
     }
 
     let n = p.levels.len();
-    let ramp = width.saturating_sub(AUTO_W).max(n * 8);
-    // Where level j's stop sits on the ramp.
-    let stop = |j: usize| if n == 1 { ramp - 1 } else { j * (ramp - 1) / (n - 1) };
-    let lit = p.choice.checked_sub(1).map(stop);
-    // The level a ramp cell belongs to, for the mouse: the nearest stop.
-    let nearest = |x: usize| (0..n).min_by_key(|j| stop(*j).abs_diff(x)).unwrap_or(0);
+    let col = (width / (n + 1)).max(BAR_W + 1);
+    // Text centered in column `i`, padded to the column's width.
+    let centered = |text: &str| {
+        let w = text.width();
+        let left = col.saturating_sub(w) / 2;
+        format!("{}{text}{}", " ".repeat(left), " ".repeat(col.saturating_sub(w + left)))
+    };
+    let lit = |j: usize| j < p.choice;
 
+    // Each level is half a row taller than the one before it.
+    let halves = |j: usize| j + 2;
+    let rows = halves(n - 1).div_ceil(2);
     let top = b.y();
-    for row in [1, 0] {
-        let mut spans = Vec::new();
-        let auto = if row == 1 {
-            String::new()
-        } else if p.choice == 0 {
-            " ◆".into()
-        } else {
-            " ◇".into()
-        };
-        let auto_style = if p.choice == 0 { theme::bold(ACCENT) } else { theme::fg(MUTED) };
-        spans.push(Span::styled(format!("{auto:<AUTO_W$}"), auto_style));
-        let mut run = String::new();
-        let mut run_lit = false;
-        for x in 0..ramp {
-            let height = 1 + x * 15 / (ramp - 1).max(1);
-            let eighths = if row == 1 { height.saturating_sub(8) } else { height.min(8) };
-            let on = lit.is_some_and(|l| x <= l);
-            if on != run_lit && !run.is_empty() {
-                spans.push(Span::styled(std::mem::take(&mut run), theme::fg(if run_lit { ACCENT } else { MUTED })));
-            }
-            run_lit = on;
-            run.push(EIGHTHS[eighths]);
+    for row in 0..rows {
+        let mut spans = vec![Span::raw(" ".repeat(col))];
+        for j in 0..n {
+            let below = (rows - 1 - row) * 2;
+            let glyph = match halves(j).saturating_sub(below) {
+                0 => ' ',
+                1 => '▄',
+                _ => '█',
+            };
+            let bar: String = std::iter::repeat_n(glyph, BAR_W).collect();
+            spans.push(Span::styled(centered(&bar), theme::fg(if lit(j) { ACCENT } else { MUTED })));
         }
-        spans.push(Span::styled(run, theme::fg(if run_lit { ACCENT } else { MUTED })));
         b.line(Line::from(spans));
     }
-
-    // Labels under their stops, the chosen one lit.
-    let mut spans = Vec::new();
-    let mut at = 0;
-    let mut place = |spans: &mut Vec<Span<'static>>, x: usize, label: &str, chosen: bool| {
-        let x = x.max(at);
-        spans.push(Span::raw(" ".repeat(x - at)));
-        spans.push(Span::styled(label.to_owned(), if chosen { theme::bold(ACCENT) } else { theme::fg(TEXT) }));
-        at = x + label.width();
-    };
-    place(&mut spans, 1, "auto", p.choice == 0);
-    for (j, level) in p.levels.iter().enumerate() {
-        let label = level.name();
-        let x = (AUTO_W + stop(j)).saturating_sub(label.width() / 2).min(AUTO_W + ramp - label.width());
-        place(&mut spans, x, label, p.choice == j + 1);
+    let names = std::iter::once("auto").chain(p.levels.iter().map(|l| l.name()));
+    let mut labels = Vec::new();
+    let mut marks = Vec::new();
+    for (i, name) in names.enumerate() {
+        let chosen = i == p.choice;
+        labels.push(Span::styled(centered(name), if chosen { theme::bold(ACCENT) } else { theme::fg(TEXT) }));
+        let mark = if chosen { "━".repeat(name.width() + 2) } else { String::new() };
+        marks.push(Span::styled(centered(&mark), theme::fg(ACCENT)));
     }
-    b.line(Line::from(spans));
-
-    // The ramp and the labels click to the nearest stop; auto to itself.
+    b.line(Line::from(labels));
+    b.line(Line::from(marks));
+    // A column clicks to its stop, bars and name alike.
     for line in top..b.y() {
-        b.hits.push((line, 0, AUTO_W as u16, Hit::Row(0)));
-        let mut start = 0;
-        for x in 1..=ramp {
-            if x == ramp || nearest(x) != nearest(start) {
-                b.hits.push((line, (AUTO_W + start) as u16, (x - start) as u16, Hit::Row(nearest(start) + 1)));
-                start = x;
-            }
+        for i in 0..=n {
+            b.hits.push((line, (i * col) as u16, col as u16, Hit::Row(i)));
         }
     }
 
     b.blank();
-    b.line(Line::from(Span::raw(effort_note(p.effort()))));
+    let note = match p.effort() {
+        Some(e) => vec![Span::styled(e.name(), theme::bold(TEXT)), Span::raw(format!(" · {}", effort_note(e)))],
+        None => {
+            let default = p.default.map_or(String::new(), |d| format!(" ({d})"));
+            vec![Span::styled("auto", theme::bold(TEXT)), Span::raw(format!(" · the model's own default{default}; sqwrt sends nothing"))]
+        }
+    };
+    b.line(Line::from(note));
     b.blank();
     b.line(Line::from(dim("← → choose · enter set · kept for this model")));
     b

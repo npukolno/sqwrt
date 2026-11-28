@@ -45,15 +45,23 @@ impl Config {
     /// The effort chosen for `provider/model`, if it still takes it.
     pub fn effort(&self, model_ref: &str) -> Option<sqwrt_llm::Effort> {
         let chosen = *self.effort.get(model_ref)?;
-        chosen.within(self.efforts(model_ref))
+        chosen.within(&self.efforts(model_ref))
     }
 
-    /// The efforts `provider/model` offers; empty for an unknown provider.
-    pub fn efforts(&self, model_ref: &str) -> &'static [sqwrt_llm::Effort] {
-        match self.resolve(model_ref) {
-            Ok((p, model)) => crate::efforts(p.protocol, model),
-            Err(_) => &[],
+    /// The efforts `provider/model` offers: what its model list said, else
+    /// every level the protocol can carry. Empty for an unknown provider.
+    pub fn efforts(&self, model_ref: &str) -> Vec<sqwrt_llm::Effort> {
+        let Ok((p, model)) = self.resolve(model_ref) else { return Vec::new() };
+        match p.models.iter().find(|m| m.id == model).and_then(|m| m.efforts.clone()) {
+            Some(listed) => listed,
+            None => crate::efforts(p.protocol, model).to_vec(),
         }
+    }
+
+    /// The effort `provider/model` runs at when none is sent, when its list said.
+    pub fn default_effort(&self, model_ref: &str) -> Option<sqwrt_llm::Effort> {
+        let (p, model) = self.resolve(model_ref).ok()?;
+        p.models.iter().find(|m| m.id == model)?.default_effort
     }
 
     /// Split `provider/model`. Model ids may themselves contain `/`
@@ -93,7 +101,7 @@ pub enum Strategy {
     RoundRobin,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModelInfo {
     pub id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -101,6 +109,13 @@ pub struct ModelInfo {
     /// Context window in tokens, when the model list says.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context: Option<u64>,
+    /// The efforts the model takes, when the model list says (Anthropic,
+    /// OpenRouter); empty when it says there are none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub efforts: Option<Vec<sqwrt_llm::Effort>>,
+    /// The effort it runs at when none is sent, when the list says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_effort: Option<sqwrt_llm::Effort>,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -257,7 +272,7 @@ mod tests {
             base_url: "https://openrouter.ai/api/v1".into(),
             strategy: Strategy::RoundRobin,
             accounts: vec!["main".into()],
-            models: vec![ModelInfo { id: "anthropic/claude".into(), name: None, context: None }],
+            models: vec![ModelInfo { id: "anthropic/claude".into(), ..Default::default() }],
         });
         store.save_config(&config).unwrap();
 

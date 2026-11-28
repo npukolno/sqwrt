@@ -332,18 +332,20 @@ pub fn other_strategy(s: Strategy) -> Strategy {
 pub struct EffortPicker {
     /// `provider/model`
     pub model: String,
-    pub levels: &'static [Effort],
+    pub levels: Vec<Effort>,
+    /// What auto means for this model, when its list said.
+    pub default: Option<Effort>,
     /// 0 is auto; `i` is `levels[i - 1]`.
     pub choice: usize,
 }
 
 impl EffortPicker {
-    pub fn new(model: String, levels: &'static [Effort], current: Option<Effort>) -> Self {
+    pub fn new(model: String, levels: Vec<Effort>, default: Option<Effort>, current: Option<Effort>) -> Self {
         let choice = current
-            .and_then(|e| e.within(levels))
+            .and_then(|e| e.within(&levels))
             .and_then(|e| levels.iter().position(|l| *l == e))
             .map_or(0, |i| i + 1);
-        Self { model, levels, choice }
+        Self { model, levels, default, choice }
     }
 
     /// What the choice means: None is auto.

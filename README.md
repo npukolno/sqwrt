@@ -70,8 +70,10 @@ sqwrt sends it as `output_config.effort` to Anthropic, `reasoning.effort`
 to the Responses API and ChatGPT plans, `reasoning_effort` to
 OpenAI-compatible servers, and as a thinking level (Gemini 3 and later) or
 budget (Gemini 2) to Google. `xhigh` and `max` raise the output limit to
-32k and 64k tokens, since thinking counts toward it. Which levels a model
-takes is not in its model list; one it refuses comes back as the API's error.
+32k and 64k tokens, since thinking counts toward it. The levels shown are
+the ones the model list declares (Anthropic and OpenRouter say, refreshed
+in `/providers`); where it does not, all five are offered and a level the
+model refuses comes back as the API's error.
 
 ### Instructions and memory
 

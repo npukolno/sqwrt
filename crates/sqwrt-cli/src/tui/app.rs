@@ -1301,11 +1301,11 @@ impl App {
             self.nudge("pick a model first — /model");
             return self.open_models();
         };
-        let levels = match self.store.load_config() {
-            Ok(c) => c.efforts(&model),
+        let (levels, default) = match self.store.load_config() {
+            Ok(c) => (c.efforts(&model), c.default_effort(&model)),
             Err(e) => return self.toast(format!("{e:#}"), Level::Error),
         };
-        self.overlay = Some(Overlay::Effort(EffortPicker::new(model, levels, self.effort)));
+        self.overlay = Some(Overlay::Effort(EffortPicker::new(model, levels, default, self.effort)));
     }
 
     /// `/effort high`, `/effort auto`.

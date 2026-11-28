@@ -486,7 +486,7 @@ fn from_catalogue(v: &Value) -> Vec<ModelInfo> {
         }
         let name = m["displayName"].as_str().filter(|n| *n != id).map(str::to_owned);
         let context = m["maxTokens"].as_u64().or_else(|| m["maxInputTokens"].as_u64()).filter(|n| *n > 0);
-        out.push(ModelInfo { id: id.to_owned(), name, context });
+        out.push(ModelInfo { id: id.to_owned(), name, context, ..Default::default() });
     };
     match &v["models"] {
         Value::Object(map) => {
@@ -514,7 +514,7 @@ fn from_quota(v: &Value) -> Vec<ModelInfo> {
         .flatten()
         .filter_map(|b| b["modelId"].as_str())
         .filter(|id| !id.is_empty() && !id.starts_with("tab_"))
-        .map(|id| ModelInfo { id: id.to_owned(), name: None, context: None })
+        .map(|id| ModelInfo { id: id.to_owned(), ..Default::default() })
         .collect();
     tidy(out)
 }
