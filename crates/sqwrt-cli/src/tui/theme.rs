@@ -1,10 +1,10 @@
 //! Only the terminal's own 16 colors, so sqwrt wears the user's theme.
-//! Yellow is reserved for Sqwrtik and the prompt; the header alone uses a
-//! truecolor amber gradient when the terminal supports it.
+//! Light blue is the one accent: prompt, selection, buttons. The header alone
+//! uses a truecolor blue-to-cyan gradient when the terminal supports it.
 
 use ratatui::style::{Color, Modifier, Style};
 
-pub const ACCENT: Color = Color::Yellow;
+pub const ACCENT: Color = Color::LightBlue;
 pub const MUTED: Color = Color::DarkGray;
 pub const TEXT: Color = Color::Reset;
 pub const ERR: Color = Color::Red;

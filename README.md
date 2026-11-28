@@ -16,8 +16,8 @@ accounts, routed around rate limits.
 Sqwrtik is a pixel-art drop drawn with half blocks: every terminal cell holds
 two pixels. He greets you in the header next to the SQWRT wordmark, blinks,
 glances around while the model thinks and sways while a tool runs. He and the
-wordmark share one soft amber gradient that flows across the header on
-truecolor terminals, and fall back to your terminal's yellow elsewhere.
+wordmark share one blue-to-cyan gradient that flows across the header on
+truecolor terminals, and fall back to your terminal's light blue elsewhere.
 
 ## Usage
 

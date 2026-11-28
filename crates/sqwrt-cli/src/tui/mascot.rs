@@ -17,7 +17,7 @@ pub enum Mood {
     Sad,
 }
 
-const COLOR: Color = Color::Yellow;
+const COLOR: Color = Color::LightBlue;
 
 // `#` is body, `.` is empty; the eyes are holes. 12×6 pixels → 12×3 cells.
 type Bitmap = [&'static str; 6];
@@ -92,19 +92,20 @@ fn truecolor() -> bool {
     *ON.get_or_init(|| std::env::var("COLORTERM").is_ok_and(|v| v == "truecolor" || v == "24bit"))
 }
 
-const WARM: [(f32, f32, f32); 2] = [(232.0, 190.0, 80.0), (220.0, 150.0, 70.0)];
+/// Blue to cyan.
+const GRADIENT: [(f32, f32, f32); 2] = [(143.0, 179.0, 255.0), (127.0, 216.0, 230.0)];
 
-/// Colour of header column `x` at `tick`: a soft amber gradient flowing left
+/// Colour of header column `x` at `tick`: a soft blue-to-cyan gradient flowing left
 /// to right.
 fn shade(x: usize, tick: usize) -> Color {
     let wave = 0.5 + 0.5 * ((x as f32 * 0.16) - tick as f32 * 0.12).sin();
-    let [a, b] = WARM;
+    let [a, b] = GRADIENT;
     let mix = |p: f32, q: f32| (p + (q - p) * wave) as u8;
     Color::Rgb(mix(a.0, b.0), mix(a.1, b.1), mix(a.2, b.2))
 }
 
 /// One header row whose first cell sits at column `x0`. The gradient needs
-/// truecolor and falls back to the accent yellow.
+/// truecolor and falls back to the accent blue.
 fn paint(row: String, x0: usize, tick: usize) -> Line<'static> {
     if !truecolor() {
         return Line::from(Span::styled(row, Style::new().fg(COLOR)));
