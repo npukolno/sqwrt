@@ -51,6 +51,22 @@ async fn server(seen: Arc<Mutex<Seen>>) -> String {
                         "200 OK",
                         json!({ "done": true, "response": { "cloudaicompanionProject": { "id": "proj-2" } } }),
                     ),
+                    // A fresh free-tier account: onboarding is a long-running
+                    // operation, polled by name, and answers with a bare string.
+                    ("/v1internal:loadCodeAssist", "Bearer patient") => {
+                        json_resp("200 OK", json!({ "allowedTiers": [{ "id": "free-tier", "isDefault": true }] }))
+                    }
+                    ("/v1internal:onboardUser", "Bearer patient") => {
+                        json_resp("200 OK", json!({ "name": "operations/abc", "done": false }))
+                    }
+                    ("/operations/abc", "Bearer patient") => json_resp(
+                        "200 OK",
+                        json!({ "done": true, "response": { "cloudaicompanionProject": "projects/2" } }),
+                    ),
+                    ("/v1internal:streamGenerateContent?alt=sse", "Bearer patient") => format!(
+                        "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\n\r\n{SSE}",
+                        SSE.len()
+                    ),
                     ("/v1internal:streamGenerateContent?alt=sse", "Bearer newbie") => format!(
                         "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\n\r\n{SSE}",
                         SSE.len()
@@ -198,6 +214,13 @@ async fn google_accounts_renew_find_a_project_and_rotate_past_a_quota() {
     assert!(pool.stream(request()).next().await.unwrap().is_ok());
     let Some(Secret::Google(saved)) = store.load_credentials().unwrap().get("antigravity", "newbie").cloned() else { panic!() };
     assert_eq!(saved.project, "proj-2");
+
+    // Onboarding that comes back as a long-running operation is polled by
+    // name, and its project may be a bare string.
+    let (pool, store) = setup(&base, &[("patient", token("p@x", "patient", "r5", far, ""))]);
+    assert!(pool.stream(request()).next().await.unwrap().is_ok());
+    let Some(Secret::Google(saved)) = store.load_credentials().unwrap().get("antigravity", "patient").cloned() else { panic!() };
+    assert_eq!(saved.project, "projects/2");
 
     // A refresh token Google refuses means signing in again, not retrying.
     let (pool, _) = setup(&base, &[("gone", token("e@x", "stale", "dead-refresh", 0, "proj-1"))]);

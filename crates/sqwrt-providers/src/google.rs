@@ -53,8 +53,9 @@ const CALLBACK: &str = "/oauth2callback";
 const PORT: u16 = 8085;
 const REFRESH_AHEAD: u64 = 300;
 const LOGIN_TIMEOUT: Duration = Duration::from_secs(600);
-/// How long to wait for a new account's project to be created.
-const ONBOARD_ATTEMPTS: usize = 10;
+/// Onboarding a new account is a long-running operation; poll it by name.
+const ONBOARD_POLLS: usize = 60;
+const ONBOARD_INTERVAL: Duration = Duration::from_secs(1);
 
 /// One signed-in Google account.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -330,6 +331,17 @@ async fn call(http: &reqwest::Client, base: &str, access: &str, method: &str, bo
     Ok(serde_json::from_str(&text).unwrap_or(Value::Null))
 }
 
+/// A long-running operation is fetched by the name it came back with.
+async fn get(http: &reqwest::Client, base: &str, access: &str, name: &str) -> Result<Value> {
+    let resp = http.get(format!("{}/{name}", base.trim_end_matches('/'))).bearer_auth(access).send().await?;
+    let status = resp.status();
+    let text = resp.text().await?;
+    if !status.is_success() {
+        bail!("{name}: HTTP {status}: {text}");
+    }
+    Ok(serde_json::from_str(&text).unwrap_or(Value::Null))
+}
+
 /// The project an account bills against: the one it already has, or a new
 /// one made by onboarding it.
 pub async fn project(http: &reqwest::Client, t: &GoogleToken) -> Result<String> {
@@ -337,52 +349,61 @@ pub async fn project(http: &reqwest::Client, t: &GoogleToken) -> Result<String> 
 }
 
 pub(crate) async fn project_at(http: &reqwest::Client, base: &str, t: &GoogleToken) -> Result<String> {
-    let v = call(http, base, &t.access_token, "v1internal:loadCodeAssist", json!({ "metadata": { "pluginType": "GEMINI" } })).await?;
-    if let Some(p) = v["cloudaicompanionProject"].as_str().filter(|p| !p.is_empty()) {
-        return Ok(p.to_owned());
+    // What the Gemini CLI identifies itself with; the backend uses it to pick
+    // a tier, and an empty one gets no managed project at all.
+    let metadata = json!({
+        "ideType": "IDE_UNSPECIFIED",
+        "platform": "PLATFORM_UNSPECIFIED",
+        "pluginType": "GEMINI",
+    });
+    let access = t.access_token.as_str();
+    let load = call(http, base, access, "v1internal:loadCodeAssist", json!({ "metadata": metadata })).await?;
+    if let Some(p) = project_of(&load) {
+        return Ok(p);
     }
-    if let Some(p) = v.pointer("/cloudaicompanionProject/id").and_then(Value::as_str) {
-        return Ok(p.to_owned());
+    // A project this account used before is remembered in its global setting.
+    if let Ok(setting) = get(http, base, access, "v1internal:getCodeAssistGlobalUserSetting").await
+        && let Some(p) = project_of(&setting)
+    {
+        return Ok(p);
     }
-    let tier = v["allowedTiers"]
+    // The default tier, or the legacy one that expects a user's own project.
+    let tier = load["allowedTiers"]
         .as_array()
         .and_then(|tiers| tiers.iter().find(|t| t["isDefault"].as_bool() == Some(true)).or_else(|| tiers.first()))
         .and_then(|t| t["id"].as_str())
-        .unwrap_or("free-tier")
+        .unwrap_or("legacy-tier")
         .to_owned();
-    let op = call(
-        http,
-        base,
-        &t.access_token,
-        "v1internal:onboardUser",
-        json!({ "tierId": tier, "metadata": { "pluginType": "GEMINI" } }),
-    )
-    .await?;
-    let project = |v: &Value| v.pointer("/response/cloudaicompanionProject/id").and_then(Value::as_str).map(str::to_owned);
-    if let Some(p) = project(&op) {
-        return Ok(p);
-    }
-    // Onboarding is a long-running operation; asking again until it is done
-    // is the whole wait. Bounded, because a stuck one is Google's problem.
-    let mut last = op;
-    for _ in 0..ONBOARD_ATTEMPTS {
-        if last["done"].as_bool() == Some(true) {
-            break;
-        }
-        tokio::time::sleep(Duration::from_secs(1)).await;
-        last = call(
-            http,
-            base,
-            &t.access_token,
-            "v1internal:onboardUser",
-            json!({ "tierId": tier, "metadata": { "pluginType": "GEMINI" } }),
-        )
-        .await?;
-        if let Some(p) = project(&last) {
+    // The free tier refuses a project in the request; a paid one needs ours,
+    // which is exactly what is missing here, so neither is named.
+    let mut op = call(http, base, access, "v1internal:onboardUser", json!({ "tierId": tier, "metadata": metadata })).await?;
+    for _ in 0..ONBOARD_POLLS {
+        if let Some(p) = project_of(&op) {
             return Ok(p);
         }
+        // Onboarding is done when the operation says so; asking the same
+        // operation again is the whole wait.
+        let Some(name) = op["name"].as_str().filter(|_| op["done"].as_bool() != Some(true)) else {
+            break;
+        };
+        tokio::time::sleep(ONBOARD_INTERVAL).await;
+        op = get(http, base, access, name).await?;
     }
-    bail!("Google did not create a Cloud Code Assist project for this account")
+    bail!("Google created no Cloud Code Assist project for this account (tier `{tier}`): loadCodeAssist {load}, onboardUser {op}")
+}
+
+/// The project id, wherever the answer put it: a bare string, or an object
+/// with an `id`, at the top level or inside an operation's `response`.
+fn project_of(v: &Value) -> Option<String> {
+    let id = |p: &Value| {
+        p.as_str()
+            .or_else(|| p["id"].as_str())
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+    };
+    v.get("cloudaicompanionProject")
+        .and_then(id)
+        .or_else(|| v.pointer("/response/cloudaicompanionProject").and_then(id))
 }
 
 /// The models this account may use.
