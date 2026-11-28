@@ -134,7 +134,7 @@ fn models(p: &Picker, app: &App) -> Body {
         let (provider, model) = id.split_once('/').unwrap_or(("", id));
         if provider != group {
             group = provider;
-            rows.push((Line::from(dim(provider.to_owned())), None));
+            rows.push((Line::from(Span::styled(provider.to_owned(), theme::fg(ACCENT))), None));
         }
         let sel = i == p.selected;
         let mut spans = vec![marker(sel), item(model.to_owned(), sel)];
