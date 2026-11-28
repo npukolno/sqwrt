@@ -123,7 +123,11 @@ impl Pool {
                     continue;
                 }
             };
-            match list_models(&inner.client, inner.protocol, &inner.base_url, &key).await {
+            let project = match account.secret.lock().unwrap().clone() {
+                Secret::Google(t) => t.project,
+                _ => String::new(),
+            };
+            match list_models(&inner.client, inner.protocol, &inner.base_url, &key, &project).await {
                 Ok(m) => return Ok(m),
                 Err(e) => last = Some(e),
             }
@@ -255,6 +259,7 @@ impl Inner {
             Protocol::Responses => ("responses", responses::body(req, false)),
         };
         let rb = self.client.post(format!("{}/{path}", self.base_url)).json(&body);
+        let rb = if self.protocol == Protocol::Google { google::fingerprint(rb) } else { rb };
         authorize(rb, if plan { Protocol::Responses } else { self.protocol }, key)
     }
 

@@ -182,7 +182,7 @@ pub async fn account_add(store: &Store, provider: &str, label: Option<String>, k
         None => prompt_key("API key")?,
     };
 
-    list_models(&client(), p.protocol, &p.base_url, &key)
+    list_models(&client(), p.protocol, &p.base_url, &key, "")
         .await
         .with_context(|| format!("key rejected by {}", p.base_url))?;
 

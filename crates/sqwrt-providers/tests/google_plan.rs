@@ -18,7 +18,7 @@ const SSE: &str = concat!(
 );
 
 struct Seen {
-    requests: Vec<(String, String, String)>,
+    requests: Vec<(String, String, String, String)>,
 }
 
 async fn server(seen: Arc<Mutex<Seen>>) -> String {
@@ -29,8 +29,8 @@ async fn server(seen: Arc<Mutex<Seen>>) -> String {
             let (mut sock, _) = listener.accept().await.unwrap();
             let seen = seen.clone();
             tokio::spawn(async move {
-                let (path, auth, body) = read(&mut sock).await;
-                seen.lock().unwrap().requests.push((path.clone(), auth.clone(), body.clone()));
+                let (path, auth, body, ua) = read(&mut sock).await;
+                seen.lock().unwrap().requests.push((path.clone(), auth.clone(), body.clone(), ua.clone()));
                 let json_resp = |status: &str, v: Value| {
                     let b = v.to_string();
                     format!("HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{b}", b.len())
@@ -93,7 +93,7 @@ async fn server(seen: Arc<Mutex<Seen>>) -> String {
     format!("http://{addr}")
 }
 
-async fn read(sock: &mut tokio::net::TcpStream) -> (String, String, String) {
+async fn read(sock: &mut tokio::net::TcpStream) -> (String, String, String, String) {
     let mut buf = Vec::new();
     let mut chunk = [0u8; 8192];
     loop {
@@ -107,11 +107,12 @@ async fn read(sock: &mut tokio::net::TcpStream) -> (String, String, String) {
                 .unwrap_or(0);
             if body.len() >= len || n == 0 {
                 let path = head.split_whitespace().nth(1).unwrap_or("").to_owned();
-                let auth = head
-                    .lines()
-                    .find_map(|l| l.split_once(": ").filter(|(k, _)| k.eq_ignore_ascii_case("authorization")).map(|(_, v)| v.to_owned()))
-                    .unwrap_or_default();
-                return (path, auth, body.to_owned());
+                let header = |name: &str| {
+                    head.lines()
+                        .find_map(|l| l.split_once(": ").filter(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.to_owned()))
+                        .unwrap_or_default()
+                };
+                return (path, header("authorization"), body.to_owned(), header("user-agent"));
             }
         }
     }
@@ -183,19 +184,28 @@ async fn google_accounts_renew_find_a_project_and_rotate_past_a_quota() {
     // The request is Gemini's, wrapped with the project.
     let sent: Value = {
         let reqs = &seen.lock().unwrap().requests;
-        let (_, _, body) = reqs.iter().find(|(p, _, _)| p.starts_with("/v1internal:streamGenerateContent")).unwrap();
+        let (_, _, body, _) = reqs.iter().find(|(p, ..)| p.starts_with("/v1internal:streamGenerateContent")).unwrap();
         serde_json::from_str(body).unwrap()
     };
     assert_eq!((sent["model"].as_str(), sent["project"].as_str()), (Some("gemini-3-pro"), Some("proj-1")));
     assert_eq!(sent["request"]["contents"][0]["parts"][0]["text"], "list files");
     assert_eq!(sent["request"]["systemInstruction"]["parts"][0]["text"], "sys");
 
-    // The model list comes from the same account.
+    // The model list comes from the same account, and names its project.
     let (pool, _) = setup(&base, &[("listed", token("l@x", "fresh", "r", far, "proj-1"))]);
     let models = pool.models().await.unwrap();
     assert_eq!(models[0].id, "gemini-3-pro");
     assert_eq!(models[0].name.as_deref(), Some("Gemini 3 Pro"));
     assert_eq!(models[0].context, Some(1_000_000));
+    let listed: Value = {
+        let reqs = &seen.lock().unwrap().requests;
+        let (_, _, body, _) = reqs.iter().find(|(p, ..)| p.starts_with("/v1internal:fetchAvailableModels")).unwrap();
+        serde_json::from_str(body).unwrap()
+    };
+    assert_eq!(listed["project"], "proj-1");
+    // Cloud Code Assist refuses anything that is not Antigravity's client.
+    let ua = seen.lock().unwrap().requests.iter().find(|(p, ..)| p.starts_with("/v1internal:fetchAvailableModels")).unwrap().3.clone();
+    assert_eq!(ua, "antigravity");
 
     // A quota limit rotates to the next account.
     let (pool, _) = setup(

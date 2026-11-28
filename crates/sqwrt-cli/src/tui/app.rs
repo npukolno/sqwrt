@@ -1766,7 +1766,7 @@ impl App {
                 d.busy = Some("checking the key".into());
                 d.error = None;
                 tokio::spawn(async move {
-                    let result = sqwrt_providers::list_models(&client(), protocol, &base_url, &key)
+                    let result = sqwrt_providers::list_models(&client(), protocol, &base_url, &key, "")
                         .await
                         .map(|_| ())
                         .map_err(|e| format!("key rejected: {e}"));

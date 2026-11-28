@@ -315,12 +315,17 @@ async fn userinfo(http: &reqwest::Client, access: &str) -> Result<String> {
     Ok(v["email"].as_str().map(str::to_owned).unwrap_or_else(|| "google-account".into()))
 }
 
+/// Antigravity's client fingerprint. Cloud Code Assist answers 403
+/// `PERMISSION_DENIED` to anything that does not present it.
+pub(crate) fn fingerprint(rb: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+    rb.header("user-agent", "antigravity")
+        .header("x-client-name", "antigravity")
+        .header("x-client-version", "2.24.0")
+}
+
 /// A call to the Cloud Code Assist backend.
 async fn call(http: &reqwest::Client, base: &str, access: &str, method: &str, body: Value) -> Result<Value> {
-    let resp = http
-        .post(format!("{}/{method}", base.trim_end_matches('/')))
-        .bearer_auth(access)
-        .json(&body)
+    let resp = fingerprint(http.post(format!("{}/{method}", base.trim_end_matches('/'))).bearer_auth(access).json(&body))
         .send()
         .await?;
     let status = resp.status();
@@ -333,7 +338,7 @@ async fn call(http: &reqwest::Client, base: &str, access: &str, method: &str, bo
 
 /// A long-running operation is fetched by the name it came back with.
 async fn get(http: &reqwest::Client, base: &str, access: &str, name: &str) -> Result<Value> {
-    let resp = http.get(format!("{}/{name}", base.trim_end_matches('/'))).bearer_auth(access).send().await?;
+    let resp = fingerprint(http.get(format!("{}/{name}", base.trim_end_matches('/'))).bearer_auth(access)).send().await?;
     let status = resp.status();
     let text = resp.text().await?;
     if !status.is_success() {
@@ -406,13 +411,18 @@ fn project_of(v: &Value) -> Option<String> {
         .or_else(|| v.pointer("/response/cloudaicompanionProject").and_then(id))
 }
 
-/// The models this account may use.
-pub async fn models(http: &reqwest::Client, base: &str, access: &str) -> Result<Vec<ModelInfo>, LlmError> {
-    let v = call(http, base, access, "v1internal:fetchAvailableModels", json!({}))
+/// The models this account may use. Cloud Code Assist wants the project the
+/// account bills against, or it answers 403.
+pub async fn models(http: &reqwest::Client, base: &str, access: &str, project: &str) -> Result<Vec<ModelInfo>, LlmError> {
+    let v = call(http, base, access, "v1internal:fetchAvailableModels", json!({ "project": project }))
         .await
         .map_err(|e| LlmError::Transport(e.to_string()))?;
     let mut out = Vec::new();
     let mut push = |id: &str, m: &Value| {
+        // Internal and not-provisioned entries are listed but cannot be called.
+        if m["isInternal"].as_bool() == Some(true) || id.contains("-disabled") || id.starts_with("tab_") {
+            return;
+        }
         let name = m["displayName"].as_str().filter(|n| *n != id).map(str::to_owned);
         let context = m["maxTokens"].as_u64().or_else(|| m["maxInputTokens"].as_u64()).filter(|n| *n > 0);
         out.push(ModelInfo { id: id.to_owned(), name, context });

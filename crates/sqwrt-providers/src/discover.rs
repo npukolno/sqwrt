@@ -38,7 +38,7 @@ pub async fn discover(
     let mut failures = Vec::new();
     for protocol in &protocols {
         for base in &bases {
-            match list_models(client, *protocol, base, key).await {
+            match list_models(client, *protocol, base, key, "").await {
                 Ok(models) => {
                     return Ok(Discovered { protocol: *protocol, base_url: base.clone(), models });
                 }
@@ -54,9 +54,10 @@ pub async fn list_models(
     protocol: Protocol,
     base_url: &str,
     key: &str,
+    project: &str,
 ) -> Result<Vec<ModelInfo>, LlmError> {
     if protocol == Protocol::Google {
-        return crate::google::models(client, base_url, key).await;
+        return crate::google::models(client, base_url, key, project).await;
     }
     let url = match protocol {
         Protocol::OpenAi | Protocol::Responses => format!("{base_url}/models"),
