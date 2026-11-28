@@ -39,6 +39,34 @@ pub enum Op {
     Interrupt,
     /// Switch to another `provider/model`. History is kept; it is provider-agnostic.
     SetModel { model: String },
+    /// Change how tool calls are approved from the next call on.
+    SetMode { mode: Mode },
+}
+
+/// How tool calls get permission.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Mode {
+    /// Reading is free; writing and running commands ask.
+    #[default]
+    Default,
+    /// Runs what looks safe, asks before anything risky.
+    Auto,
+    /// Read-only: the agent investigates and proposes, changes nothing.
+    Plan,
+    /// Everything runs without asking.
+    Bypass,
+}
+
+impl Mode {
+    pub fn name(self) -> &'static str {
+        match self {
+            Mode::Default => "default",
+            Mode::Auto => "auto",
+            Mode::Plan => "plan",
+            Mode::Bypass => "bypass permissions",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -71,6 +99,9 @@ pub enum EventKind {
         call_id: String,
         tool: String,
         input: Value,
+        /// Why it needs a yes, when a rule flagged it (auto mode).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
     },
     ToolCallBegin {
         call_id: String,
@@ -88,6 +119,9 @@ pub enum EventKind {
     },
     ModelChanged {
         model: String,
+    },
+    ModeChanged {
+        mode: Mode,
     },
     /// Something went wrong outside a turn (e.g. an unknown model).
     Error {

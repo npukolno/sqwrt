@@ -6,20 +6,23 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use sqwrt_core::SessionHandle;
-use sqwrt_protocol::{ApprovalDecision, Event, EventKind, Op};
+use sqwrt_protocol::{ApprovalDecision, Event, EventKind, Mode, Op};
 use sqwrt_providers::Store;
 use tokio::io::{AsyncBufReadExt, BufReader, Lines, Stdin};
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
 use crate::agent::{self, StoreResolver};
 
-pub async fn run(store: &Store, model: Option<String>, prompt: Option<String>) -> Result<()> {
+pub async fn run(store: &Store, model: Option<String>, prompt: Option<String>, yolo: bool) -> Result<()> {
     let config = store.load_config()?;
     let model_ref = model
         .or_else(|| config.default_model.clone())
         .context("no model selected — pass `-m provider/model` or set one with `sqwrt use`")?;
     let resolver = Arc::new(StoreResolver::new(store.clone()));
-    let agent = agent::build(resolver, &model_ref, std::env::current_dir()?)?;
+    let mut agent = agent::build(resolver, &model_ref, std::env::current_dir()?)?;
+    if yolo {
+        agent.mode = Mode::Bypass;
+    }
     let (tx, mut events) = unbounded_channel();
     let session = agent.spawn(tx, None);
     let mut stdin = BufReader::new(tokio::io::stdin()).lines();
@@ -62,8 +65,9 @@ async fn drive(
                 print!("{text}");
                 std::io::stdout().flush()?;
             }
-            EventKind::ApprovalRequest { call_id, tool, input } => {
-                eprint!("\n? allow {tool} {}  [y]es / [a]lways / [N]o: ", brief(&input));
+            EventKind::ApprovalRequest { call_id, tool, input, reason } => {
+                let why = reason.map(|r| format!("  ({r})")).unwrap_or_default();
+                eprint!("\n? allow {tool} {}{why}  [y]es / [a]lways / [N]o: ", brief(&input));
                 std::io::stderr().flush()?;
                 let answer = stdin.next_line().await?.unwrap_or_default();
                 let decision = match answer.trim() {
@@ -93,7 +97,7 @@ async fn drive(
                 return Ok(());
             }
             EventKind::Error { message } => eprintln!("\n[error: {message}]"),
-            EventKind::SessionStarted { .. } | EventKind::ModelChanged { .. } => {}
+            EventKind::SessionStarted { .. } | EventKind::ModelChanged { .. } | EventKind::ModeChanged { .. } => {}
         }
     }
 }

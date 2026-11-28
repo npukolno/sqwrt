@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 
 use anyhow::Result;
 use sqwrt_core::{Agent, ModelResolver, Policy};
+use sqwrt_protocol::Mode;
 use sqwrt_llm::Provider;
 use sqwrt_providers::{Pool, Store};
 use sqwrt_tools::{ToolContext, ToolRegistry};
@@ -71,6 +72,7 @@ pub fn build(resolver: Arc<StoreResolver>, model_ref: &str, cwd: PathBuf) -> Res
         ctx: ToolContext { cwd },
         max_tokens: MAX_TOKENS,
         journal: Some(journal),
+        mode: Mode::Default,
     })
 }
 

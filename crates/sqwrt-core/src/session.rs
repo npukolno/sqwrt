@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use futures::StreamExt;
 use sqwrt_llm::{ContentBlock, LlmError, Message, Provider, Request, Role, StreamEvent};
-use sqwrt_protocol::{ApprovalDecision, Event, EventKind, Op, SessionId};
+use sqwrt_protocol::{ApprovalDecision, Event, EventKind, Mode, Op, SessionId};
 use sqwrt_tools::{ToolContext, ToolRegistry};
 use serde_json::Value;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
@@ -34,7 +34,14 @@ pub struct Agent {
     pub ctx: ToolContext,
     pub max_tokens: u32,
     pub journal: Option<Arc<dyn Journal>>,
+    /// How tool calls get permission; [`Op::SetMode`] changes it.
+    pub mode: Mode,
 }
+
+/// Told to the model while plan mode is on.
+const PLAN_NOTE: &str = "Plan mode is on. Only read-only tools will run; anything that writes or \
+executes is refused. Investigate, then answer with a concrete step-by-step plan and wait for the user \
+to switch modes before changing anything.";
 
 pub struct SessionHandle {
     pub id: SessionId,
@@ -134,6 +141,10 @@ impl Session {
                     self.set_model(model);
                     continue;
                 }
+                Op::SetMode { mode } => {
+                    self.set_mode(mode);
+                    continue;
+                }
                 // Approvals and interrupts outside a turn are stale.
                 Op::Approval { .. } | Op::Interrupt => continue,
             };
@@ -146,6 +157,23 @@ impl Session {
                 }
                 Err(TurnError::Llm(e)) => self.emit(EventKind::TurnAborted { reason: e.to_string() }),
             }
+        }
+    }
+
+    fn set_mode(&mut self, mode: Mode) {
+        self.agent.mode = mode;
+        self.emit(EventKind::ModeChanged { mode });
+    }
+
+    /// An op that arrives mid-turn: mode changes apply at once, input and
+    /// model switches wait for the turn to end.
+    fn midturn(&mut self, op: Option<Op>) -> Result<(), TurnError> {
+        match op {
+            Some(Op::SetMode { mode }) => {
+                self.set_mode(mode);
+                Ok(())
+            }
+            op => on_midturn(op, &mut self.queued),
         }
     }
 
@@ -169,7 +197,11 @@ impl Session {
         loop {
             let request = Request {
                 model: self.agent.model.clone(),
-                system: self.agent.system.clone(),
+                system: match (self.agent.mode, &self.agent.system) {
+                    (Mode::Plan, Some(s)) => Some(format!("{s}\n\n{PLAN_NOTE}")),
+                    (Mode::Plan, None) => Some(PLAN_NOTE.into()),
+                    (_, s) => s.clone(),
+                },
                 messages: self.history.clone(),
                 tools: self.agent.tools.specs(),
                 max_tokens: self.agent.max_tokens,
@@ -192,7 +224,7 @@ impl Session {
                         Some(Err(e)) => return Err(e.into()),
                     },
                     op = ops.recv() => {
-                        if let Err(e) = on_midturn(op, &mut self.queued) {
+                        if let Err(e) = self.midturn(op) {
                             // Keep what the model already said; drop half-formed tool calls.
                             if !text.is_empty() {
                                 self.push(Message {
@@ -260,19 +292,23 @@ impl Session {
             return Ok(self.finish(call.id, msg, true));
         };
 
-        let verdict = if self.approved_tools.contains(&call.name) {
-            Verdict::Allow
-        } else {
-            self.agent.policy.check(tool.as_ref())
-        };
-        match verdict {
+        let mut decision = self.agent.policy.decide(tool.as_ref(), &call.input, self.agent.mode, &self.agent.ctx.cwd);
+        // "Always allow" from earlier holds, except in plan mode.
+        if self.approved_tools.contains(&call.name) && self.agent.mode != Mode::Plan {
+            decision.verdict = Verdict::Allow;
+        }
+        match decision.verdict {
             Verdict::Allow => {}
-            Verdict::Deny => return Ok(self.finish(call.id, "denied by policy".into(), true)),
+            Verdict::Deny => {
+                let why = decision.reason.unwrap_or_else(|| "denied by policy".into());
+                return Ok(self.finish(call.id, why, true));
+            }
             Verdict::Ask => {
                 self.emit(EventKind::ApprovalRequest {
                     call_id: call.id.clone(),
                     tool: call.name.clone(),
                     input: call.input.clone(),
+                    reason: decision.reason,
                 });
                 match self.await_approval(&call.id, ops).await? {
                     ApprovalDecision::Approve => {}
@@ -291,13 +327,14 @@ impl Session {
             tool: call.name.clone(),
             input: call.input.clone(),
         });
+        let ctx = self.agent.ctx.clone();
         let out = {
-            let fut = tool.run(call.input, &self.agent.ctx);
+            let fut = tool.run(call.input, &ctx);
             tokio::pin!(fut);
             loop {
                 tokio::select! {
                     out = &mut fut => break out,
-                    op = ops.recv() => on_midturn(op, &mut self.queued)?,
+                    op = ops.recv() => self.midturn(op)?,
                 }
             }
         };
@@ -312,7 +349,7 @@ impl Session {
         loop {
             match ops.recv().await {
                 Some(Op::Approval { call_id: id, decision }) if id == call_id => return Ok(decision),
-                op => on_midturn(op, &mut self.queued)?,
+                op => self.midturn(op)?,
             }
         }
     }
@@ -331,7 +368,7 @@ impl Session {
 fn on_midturn(op: Option<Op>, queued: &mut VecDeque<Op>) -> Result<(), TurnError> {
     match op {
         None | Some(Op::Interrupt) => Err(TurnError::Interrupted),
-        Some(op @ (Op::UserInput { .. } | Op::SetModel { .. })) => {
+        Some(op @ (Op::UserInput { .. } | Op::SetModel { .. } | Op::SetMode { .. })) => {
             queued.push_back(op);
             Ok(())
         }

@@ -218,11 +218,12 @@ fn cut(s: &str, width: usize) -> String {
 
 // ── help ────────────────────────────────────────────────────────────────
 
-const KEYS: [(&str, &str); 10] = [
+const KEYS: [(&str, &str); 11] = [
     ("enter", "send"),
     ("shift+enter", "newline"),
     ("esc", "stop the agent"),
     ("ctrl+c", "clear · quit"),
+    ("shift+tab", "permission mode"),
     ("ctrl+p", "switch model"),
     ("ctrl+o", "all tool output"),
     ("↑ ↓", "history"),

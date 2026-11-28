@@ -6,7 +6,7 @@ use std::time::Duration;
 use futures::stream::{self, BoxStream, StreamExt};
 use sqwrt_core::{Agent, Journal, Policy, SessionHandle};
 use sqwrt_llm::{ContentBlock, LlmError, Message, Provider, Request, Role, StopReason, StreamEvent};
-use sqwrt_protocol::{ApprovalDecision, Event, EventKind, Op, SessionId};
+use sqwrt_protocol::{ApprovalDecision, Event, EventKind, Mode, Op, SessionId};
 use sqwrt_tools::{ToolContext, ToolRegistry};
 use serde_json::json;
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
@@ -77,6 +77,7 @@ fn agent(
         ctx: ToolContext { cwd: PathBuf::from(env!("CARGO_MANIFEST_DIR")) },
         max_tokens: 1024,
         journal,
+        mode: Mode::Default,
     };
     (agent, requests)
 }
@@ -239,4 +240,65 @@ async fn interrupt_while_awaiting_approval_aborts_turn_and_keeps_history_valid()
     let results = &requests[1].messages[2];
     assert_eq!(results.role, Role::User);
     assert_eq!(results.content.len(), 2);
+}
+
+/// Runs `cmd` once in `mode`; returns the events of that turn.
+async fn in_mode(mode: Mode, cmd: &str) -> (SessionHandle, UnboundedReceiver<Event>, Vec<EventKind>, Arc<Mutex<Vec<Request>>>) {
+    let (s, mut rx, requests) = start(vec![
+        vec![tool_use("c1", "bash", json!({ "command": cmd })), done(StopReason::ToolUse)],
+        vec![text("ok"), done(StopReason::EndTurn)],
+    ]);
+    next(&mut rx).await;
+    s.ops.send(Op::SetMode { mode }).unwrap();
+    assert_eq!(next(&mut rx).await, EventKind::ModeChanged { mode });
+    s.ops.send(Op::UserInput { text: "go".into() }).unwrap();
+    let first = next(&mut rx).await;
+    let mut events = vec![first];
+    if !matches!(events[0], EventKind::ApprovalRequest { .. }) {
+        events.extend(until_turn_end(&mut rx).await);
+    }
+    (s, rx, events, requests)
+}
+
+#[tokio::test]
+async fn bypass_runs_without_asking() {
+    let (_s, _rx, events, _) = in_mode(Mode::Bypass, "echo free").await;
+    assert!(matches!(&events[0], EventKind::ToolCallBegin { .. }));
+    assert!(events.iter().any(|e| matches!(e, EventKind::ToolCallEnd { output, .. } if output.trim() == "free")));
+}
+
+#[tokio::test]
+async fn plan_refuses_commands_and_tells_the_model() {
+    let (_s, _rx, events, requests) = in_mode(Mode::Plan, "echo nope").await;
+    assert!(matches!(&events[0], EventKind::ToolCallEnd { is_error: true, output, .. } if output.starts_with("plan mode is on")));
+    let requests = requests.lock().unwrap();
+    assert!(requests[0].system.as_deref().unwrap().contains("Plan mode is on"));
+}
+
+#[tokio::test]
+async fn auto_runs_safe_commands_and_asks_with_a_reason() {
+    let (_s, _rx, events, _) = in_mode(Mode::Auto, "echo safe").await;
+    assert!(matches!(&events[0], EventKind::ToolCallBegin { .. }));
+
+    let (s, mut rx, events, _) = in_mode(Mode::Auto, "rm -rf build").await;
+    assert!(matches!(&events[0], EventKind::ApprovalRequest { reason: Some(r), .. } if r == "rm -r"));
+    s.ops.send(Op::Approval { call_id: "c1".into(), decision: ApprovalDecision::Deny }).unwrap();
+    until_turn_end(&mut rx).await;
+}
+
+#[tokio::test]
+async fn switching_to_bypass_mid_turn_skips_later_prompts() {
+    let (s, mut rx, _) = start(vec![
+        vec![tool_use("c1", "bash", json!({ "command": "echo one" })), done(StopReason::ToolUse)],
+        vec![tool_use("c2", "bash", json!({ "command": "echo two" })), done(StopReason::ToolUse)],
+        vec![done(StopReason::EndTurn)],
+    ]);
+    next(&mut rx).await;
+    s.ops.send(Op::UserInput { text: "go".into() }).unwrap();
+    assert!(matches!(next(&mut rx).await, EventKind::ApprovalRequest { .. }));
+    s.ops.send(Op::SetMode { mode: Mode::Bypass }).unwrap();
+    assert_eq!(next(&mut rx).await, EventKind::ModeChanged { mode: Mode::Bypass });
+    s.ops.send(Op::Approval { call_id: "c1".into(), decision: ApprovalDecision::Approve }).unwrap();
+    let events = until_turn_end(&mut rx).await;
+    assert!(!events.iter().any(|e| matches!(e, EventKind::ApprovalRequest { .. })));
 }

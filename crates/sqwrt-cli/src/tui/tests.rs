@@ -48,7 +48,7 @@ fn app(store: Store) -> App {
     let (tx, _rx) = unbounded_channel();
     let (bg, _bg_rx) = unbounded_channel();
     std::mem::forget((_rx, _bg_rx));
-    App::new(store, None, tx, bg).unwrap()
+    App::new(store, None, false, tx, bg).unwrap()
 }
 
 fn key(app: &mut App, code: KeyCode) {
@@ -272,4 +272,55 @@ async fn resume_lists_this_folders_sessions_and_replays_one() {
     println!("{s}");
     assert!(app.overlay.is_none());
     assert!(s.contains("› what is in this repo?") && s.contains("bash") && s.contains("A Rust crate.") && s.contains("resumed · 1 prompt"));
+}
+
+#[tokio::test]
+async fn shift_tab_cycles_permission_modes() {
+    use sqwrt_protocol::Mode;
+
+    let mut app = app(store(&[]));
+    assert!(screen(&mut app).contains("/help · shift+tab mode"));
+    let order: Vec<Mode> = (0..3)
+        .map(|_| {
+            key(&mut app, KeyCode::BackTab);
+            app.mode
+        })
+        .collect();
+    assert_eq!(order, [Mode::Auto, Mode::Plan, Mode::Default], "no bypass without --yolo");
+
+    key(&mut app, KeyCode::BackTab);
+    let s = screen(&mut app);
+    println!("{s}");
+    assert!(s.contains("⏵ auto  auto · runs what looks safe"));
+
+    // The badge is a button too.
+    let (x, y) = hit_spot(&app, Hit::Mode);
+    click(&mut app, x, y);
+    assert_eq!(app.mode, Mode::Plan);
+
+    // --yolo starts in bypass and keeps it in the cycle.
+    let (tx, _rx) = unbounded_channel();
+    let (bg, _bg_rx) = unbounded_channel();
+    let mut yolo = App::new(store(&[]), None, true, tx, bg).unwrap();
+    assert_eq!(yolo.mode, Mode::Bypass);
+    assert!(screen(&mut yolo).contains("⏵⏵ bypass permissions"));
+    key(&mut yolo, KeyCode::BackTab);
+    assert_eq!(yolo.mode, Mode::Default);
+
+    // Auto mode's reason shows in the approval panel.
+    app.entries.push(Entry {
+        kind: EntryKind::Tool {
+            call_id: "c1".into(),
+            tool: "bash".into(),
+            input: serde_json::json!({ "command": "rm -rf build" }),
+            state: ToolState::AwaitingApproval,
+            output: String::new(),
+            open: false,
+        },
+        rev: 0,
+    });
+    app.approval_reason = Some("rm -r".into());
+    let s = screen(&mut app);
+    println!("{s}");
+    assert!(s.contains("⚠ rm -r"));
 }

@@ -37,8 +37,26 @@ follow the mouse and the wheel scrolls.
 | `/resume`            | pick up a past session from this folder |
 | ctrl+o · click       | expand tool output           |
 | y · a · n            | approve / always / deny a tool |
+| shift+tab            | cycle the permission mode    |
 
 `sqwrt "prompt"` runs once with plain output, for scripts and pipes.
+
+### Permission modes
+
+shift+tab cycles how tool calls get permission; the mode shows at the start
+of the status line (click it to cycle) and colours the prompt's border.
+
+| mode     | does                                                              |
+|----------|-------------------------------------------------------------------|
+| default  | reading is free; writing and running commands ask                 |
+| auto     | runs what looks safe, asks before risky commands and says why     |
+| plan     | read-only: the agent investigates and proposes a plan             |
+| bypass   | everything runs without asking — only with `--yolo`, which starts in it |
+
+Auto mode's rules ask about `sudo`, `rm -r`, piping into a shell, `git push`,
+`git reset --hard` and other history rewrites, system tools (`chmod`, `dd`,
+`systemctl`, package managers, `ssh`/`scp`…), global installs and anything
+that writes outside the project. They are plain rules, not a sandbox.
 
 ## Providers
 

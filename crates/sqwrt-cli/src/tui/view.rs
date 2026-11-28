@@ -11,6 +11,8 @@ use ratatui::widgets::{Block, BorderType, Paragraph};
 use serde_json::Value;
 use unicode_width::UnicodeWidthStr;
 
+use sqwrt_protocol::Mode;
+
 use super::app::{APPROVAL_CHOICES, App, Cached, EntryKind, Hit, Level, ToolState};
 use super::mascot::{self, Mood, SPINNER};
 use super::theme::{self, *};
@@ -23,7 +25,7 @@ const ERROR_PREVIEW_LINES: usize = 3;
 type Hits = Vec<(Rect, Hit)>;
 
 enum Panel<'a> {
-    Approval { tool: &'a str, input: &'a Value, choice: usize },
+    Approval { tool: &'a str, input: &'a Value, choice: usize, reason: Option<&'a str> },
     Commands { cmds: Vec<(&'static str, &'static str)>, choice: usize },
 }
 
@@ -61,7 +63,7 @@ fn panel(app: &App) -> Option<Panel<'_>> {
         return None;
     }
     if let Some((tool, input)) = app.approval() {
-        return Some(Panel::Approval { tool, input, choice: app.approval_choice });
+        return Some(Panel::Approval { tool, input, choice: app.approval_choice, reason: app.approval_reason.as_deref() });
     }
     let cmds = app.suggestions();
     let choice = app.command_choice.min(cmds.len().saturating_sub(1));
@@ -225,8 +227,19 @@ fn home_relative(path: &std::path::Path) -> String {
 
 // ── prompt and status ───────────────────────────────────────────────────
 
+/// How a permission mode looks: its badge and colour. Default has no badge.
+pub fn mode_style(mode: Mode) -> (&'static str, ratatui::style::Color) {
+    match mode {
+        Mode::Default => ("", MUTED),
+        Mode::Auto => ("⏵ auto", ACCENT),
+        Mode::Plan => ("⏸ plan", PLAN),
+        Mode::Bypass => ("⏵⏵ bypass permissions", ERR),
+    }
+}
+
 fn draw_input(f: &mut Frame, app: &App, area: Rect, show_cursor: bool) {
-    let block = Block::bordered().border_type(BorderType::Rounded).border_style(theme::fg(MUTED));
+    // The prompt's border wears the mode's colour.
+    let block = Block::bordered().border_type(BorderType::Rounded).border_style(theme::fg(mode_style(app.mode).1));
     let inner = block.inner(area).inner(Margin { horizontal: 1, vertical: 0 });
     f.render_widget(block, area);
 
@@ -269,8 +282,20 @@ fn draw_status(f: &mut Frame, app: &App, area: Rect, hits: &mut Hits) {
         }
         Mood::Idle | Mood::Happy | Mood::Sad => match &app.toast {
             Some(t) => vec![Span::styled(t.text.clone(), theme::fg(if t.level == Level::Error { ERR } else { MUTED }))],
-            None => vec![dim("/help".into())],
+            None if app.mode == Mode::Default => vec![dim("/help · shift+tab mode".into())],
+            None => vec![dim("shift+tab to cycle".into())],
         },
+    };
+    // The mode's badge leads the line and is clickable.
+    let (badge, color) = mode_style(app.mode);
+    let left = if badge.is_empty() {
+        left
+    } else {
+        let w = badge.width() as u16;
+        hits.push((Rect { x: area.x, y: area.y, width: w.min(area.width), height: 1 }, Hit::Mode));
+        let mut with = vec![Span::styled(badge, theme::bold(color)), Span::raw("  ")];
+        with.extend(left);
+        with
     };
     let model = app.model.as_deref().unwrap_or("no model").to_owned();
     let w = (model.width() as u16).min(area.width);
@@ -283,7 +308,7 @@ fn draw_status(f: &mut Frame, app: &App, area: Rect, hits: &mut Hits) {
 
 fn panel_height(panel: &Panel, width: u16) -> u16 {
     let body = match panel {
-        Panel::Approval { input, .. } => command_lines(input, width).len() + 2,
+        Panel::Approval { input, reason, .. } => command_lines(input, width).len() + 2 + usize::from(reason.is_some()),
         Panel::Commands { cmds, .. } => cmds.len(),
     };
     body as u16 + 2
@@ -303,12 +328,15 @@ fn hint(text: &str) -> Line<'_> {
 
 fn draw_panel(f: &mut Frame, panel: &Panel, area: Rect, hits: &mut Hits) {
     match panel {
-        Panel::Approval { tool, input, choice } => {
+        Panel::Approval { tool, input, choice, reason } => {
             let title = format!("allow {tool}?");
             let block = frame(&title, true).title_bottom(hint("← → choose · enter"));
             let inner = block.inner(area).inner(Margin { horizontal: 1, vertical: 0 });
             f.render_widget(block, area);
             let mut lines: Vec<Line> = command_lines(input, area.width).into_iter().map(Line::raw).collect();
+            if let Some(why) = reason {
+                lines.push(Line::from(Span::styled(format!("⚠ {why}"), theme::fg(ERR))));
+            }
             lines.push(Line::default());
             // Filled buttons, the highlighted one in the accent; y / a / n still work.
             let y = inner.y + lines.len() as u16;

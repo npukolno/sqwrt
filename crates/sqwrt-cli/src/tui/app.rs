@@ -12,7 +12,7 @@ use ratatui::text::Line;
 use serde_json::Value;
 use sqwrt_core::SessionHandle;
 use sqwrt_llm::{ContentBlock, Message, Role};
-use sqwrt_protocol::{ApprovalDecision, Event, EventKind, Op, SessionId};
+use sqwrt_protocol::{ApprovalDecision, Event, EventKind, Mode, Op, SessionId};
 use sqwrt_providers::{Discovered, ModelInfo, Store};
 use tokio::sync::mpsc::UnboundedSender;
 
@@ -68,6 +68,8 @@ pub enum Hit {
     Model,
     /// Sqwrtik himself.
     Mascot,
+    /// The permission mode in the status line.
+    Mode,
 }
 
 pub struct Entry {
@@ -151,6 +153,12 @@ pub struct App {
     pub quit: bool,
 
     pub has_providers: bool,
+    /// How tool calls get permission; shift+tab cycles it.
+    pub mode: Mode,
+    /// Started with --yolo, so bypass is one of the modes.
+    pub yolo: bool,
+    /// Why the pending approval was asked for (auto mode's rules).
+    pub approval_reason: Option<String>,
     /// The highlighted button of the approval panel.
     pub approval_choice: usize,
     /// The highlighted row of the command suggestions.
@@ -165,6 +173,7 @@ impl App {
     pub fn new(
         store: Store,
         model: Option<String>,
+        yolo: bool,
         events_tx: UnboundedSender<Event>,
         bg_tx: UnboundedSender<Bg>,
     ) -> anyhow::Result<Self> {
@@ -192,6 +201,9 @@ impl App {
             tick: 0,
             quit: false,
             has_providers: false,
+            mode: if yolo { Mode::Bypass } else { Mode::Default },
+            yolo,
+            approval_reason: None,
             approval_choice: 0,
             command_choice: 0,
             hits: Vec::new(),
@@ -308,7 +320,8 @@ impl App {
 
     fn start_session(&mut self, model_ref: &str) -> bool {
         match agent::build(self.resolver.clone(), model_ref, self.cwd.clone()) {
-            Ok(agent) => {
+            Ok(mut agent) => {
+                agent.mode = self.mode;
                 self.session = Some(agent.spawn(self.events_tx.clone(), None));
                 self.model = Some(model_ref.to_owned());
                 true
@@ -370,8 +383,9 @@ impl App {
                 }
                 _ => self.push(EntryKind::Assistant(text)),
             },
-            EventKind::ApprovalRequest { call_id, tool, input } => {
+            EventKind::ApprovalRequest { call_id, tool, input, reason } => {
                 self.approval_choice = 0;
+                self.approval_reason = reason;
                 self.push(EntryKind::Tool {
                     call_id,
                     tool,
@@ -422,6 +436,7 @@ impl App {
                 }
                 self.notice(reason, level);
             }
+            EventKind::ModeChanged { mode } => self.mode = mode,
             EventKind::ModelChanged { model } => {
                 self.toast(format!("model → {model}"), Level::Info);
                 self.model = Some(model);
@@ -542,6 +557,14 @@ impl App {
     fn on_key(&mut self, key: KeyEvent) {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
 
+        // shift+tab cycles the permission mode from anywhere outside a popup,
+        // even while a tool waits for approval.
+        let shift_tab = key.code == KeyCode::BackTab
+            || (key.code == KeyCode::Tab && key.modifiers.contains(KeyModifiers::SHIFT));
+        if shift_tab && self.overlay.is_none() {
+            return self.cycle_mode();
+        }
+
         if ctrl && key.code == KeyCode::Char('c') {
             if self.overlay.is_some() {
                 self.overlay = None;
@@ -563,7 +586,7 @@ impl App {
         if self.awaiting_approval().is_some() {
             let n = APPROVAL_CHOICES.len();
             let decision = match key.code {
-                KeyCode::Left | KeyCode::BackTab => return self.approval_choice = (self.approval_choice + n - 1) % n,
+                KeyCode::Left => return self.approval_choice = (self.approval_choice + n - 1) % n,
                 KeyCode::Right | KeyCode::Tab => return self.approval_choice = (self.approval_choice + 1) % n,
                 KeyCode::Enter => APPROVAL_CHOICES[self.approval_choice.min(n - 1)],
                 KeyCode::Char('y') => ApprovalDecision::Approve,
@@ -614,6 +637,33 @@ impl App {
             self.input.submit();
             self.command(cmd);
         }
+    }
+
+    /// The modes shift+tab walks through; bypass only after --yolo.
+    pub fn modes(&self) -> Vec<Mode> {
+        let mut modes = vec![Mode::Default, Mode::Auto, Mode::Plan];
+        if self.yolo {
+            modes.push(Mode::Bypass);
+        }
+        modes
+    }
+
+    fn cycle_mode(&mut self) {
+        let modes = self.modes();
+        let i = modes.iter().position(|m| *m == self.mode).map_or(0, |i| (i + 1) % modes.len());
+        self.set_mode(modes[i]);
+    }
+
+    fn set_mode(&mut self, mode: Mode) {
+        self.mode = mode;
+        self.send(Op::SetMode { mode });
+        let what = match mode {
+            Mode::Default => "asks before writing or running commands",
+            Mode::Auto => "runs what looks safe, asks before risky commands",
+            Mode::Plan => "read-only: the agent investigates and proposes a plan",
+            Mode::Bypass => "everything runs without asking",
+        };
+        self.toast(format!("{} · {what}", mode.name()), Level::Info);
     }
 
     fn decide(&mut self, decision: ApprovalDecision) {
@@ -799,10 +849,11 @@ impl App {
             Ok(h) => h,
             Err(e) => return self.toast(format!("{e:#}"), Level::Error),
         };
-        let agent = match agent::build(self.resolver.clone(), &model, self.cwd.clone()) {
+        let mut agent = match agent::build(self.resolver.clone(), &model, self.cwd.clone()) {
             Ok(a) => a,
             Err(e) => return self.toast(format!("{e:#}"), Level::Error),
         };
+        agent.mode = self.mode;
         self.session = Some(agent.resume(self.events_tx.clone(), id, history.clone()));
         self.entries.truncate(1);
         self.cache.clear();
@@ -1223,6 +1274,7 @@ impl App {
                 }
             }
             Hit::Mascot => self.poked_at = Some(self.tick),
+            Hit::Mode => self.cycle_mode(),
             Hit::Model => {
                 if self.has_providers {
                     self.open_models();

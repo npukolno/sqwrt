@@ -22,6 +22,11 @@ struct Cli {
     /// Model as `provider/model`. Defaults to the one set with `sqwrt use`.
     #[arg(short, long, global = true)]
     model: Option<String>,
+
+    /// Bypass permissions: every tool call runs without asking. Also makes
+    /// the bypass mode reachable with shift+tab in the TUI.
+    #[arg(long, global = true)]
+    yolo: bool,
 }
 
 #[derive(Subcommand)]
@@ -98,9 +103,9 @@ async fn main() -> anyhow::Result<()> {
 
     match cli.command {
         None if cli.prompt.is_none() && std::io::stdout().is_terminal() && std::io::stdin().is_terminal() => {
-            tui::run(store, cli.model).await
+            tui::run(store, cli.model, cli.yolo).await
         }
-        None => run::run(&store, cli.model, cli.prompt).await,
+        None => run::run(&store, cli.model, cli.prompt, cli.yolo).await,
         Some(Command::Models { provider }) => providers::models(&store, provider.as_deref()),
         Some(Command::Use { model }) => providers::use_model(&store, &model),
         Some(Command::Provider(cmd)) => match cmd {

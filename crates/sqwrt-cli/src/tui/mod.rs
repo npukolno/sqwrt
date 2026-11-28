@@ -38,20 +38,20 @@ use app::App;
 /// gradient alone is a few KiB of colour codes per frame.
 type Term = Terminal<CrosstermBackend<BufWriter<Stdout>>>;
 
-pub async fn run(store: Store, model: Option<String>) -> Result<()> {
+pub async fn run(store: Store, model: Option<String>, yolo: bool) -> Result<()> {
     let keyboard_enhanced = supports_keyboard_enhancement().unwrap_or(false);
     install_panic_hook(keyboard_enhanced);
     let mut terminal = setup(keyboard_enhanced)?;
-    let result = event_loop(&mut terminal, store, model).await;
+    let result = event_loop(&mut terminal, store, model, yolo).await;
     restore(keyboard_enhanced);
     terminal.show_cursor()?;
     result
 }
 
-async fn event_loop(terminal: &mut Term, store: Store, model: Option<String>) -> Result<()> {
+async fn event_loop(terminal: &mut Term, store: Store, model: Option<String>, yolo: bool) -> Result<()> {
     let (events_tx, mut events) = unbounded_channel();
     let (bg_tx, mut bg) = unbounded_channel();
-    let mut app = App::new(store, model, events_tx, bg_tx)?;
+    let mut app = App::new(store, model, yolo, events_tx, bg_tx)?;
     let mut input = EventStream::new();
     let mut tick = tokio::time::interval(Duration::from_millis(80));
     let mut dirty = true;

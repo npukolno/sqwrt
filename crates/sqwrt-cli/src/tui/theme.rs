@@ -9,6 +9,8 @@ pub const MUTED: Color = Color::DarkGray;
 pub const TEXT: Color = Color::Reset;
 pub const ERR: Color = Color::Red;
 pub const CODE: Color = Color::Cyan;
+/// Plan mode: calm, clearly not the default.
+pub const PLAN: Color = Color::Cyan;
 
 pub fn fg(c: Color) -> Style {
     Style::new().fg(c)
