@@ -30,6 +30,7 @@ follow the mouse and the wheel scrolls.
 | key                  | does                         |
 |----------------------|------------------------------|
 | enter                | send                         |
+| ↑ · ↓                | past prompts and commands, from every session |
 | shift+enter · ctrl+j | newline                      |
 | esc · ctrl+c         | interrupt the agent          |
 | ctrl+p · `/model`    | pick model (keeps history)   |

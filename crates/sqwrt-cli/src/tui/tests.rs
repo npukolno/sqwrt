@@ -479,7 +479,10 @@ async fn compaction_shows_as_a_card_and_context_fills_the_status() {
     ev(&mut app, EventKind::TurnComplete);
     let s = screen(&mut app);
     println!("{s}");
-    assert!(s.contains("✓ context compacted") && s.contains("2 lines") && s.contains("1% context"));
+    assert!(s.contains("✓ context compacted") && s.contains("2 lines") && s.contains("1.0% context"));
+    // A million-token window does not read 0% while it fills.
+    ev(&mut app, EventKind::Usage { used: 4_000, window: 1_048_576 });
+    assert!(screen(&mut app).contains("0.4% context"));
 }
 
 #[tokio::test]
@@ -711,4 +714,45 @@ async fn effort_slider_sets_and_keeps_the_effort_per_model() {
     assert_eq!(app.effort, None);
     assert!(store.load_config().unwrap().effort.is_empty());
     assert!(!screen(&mut app).contains("high ·"));
+}
+
+#[tokio::test]
+async fn running_tools_say_esc_cancels_and_ended_turns_say_why() {
+    use sqwrt_protocol::{Event, EventKind};
+
+    let store = store(&[("antigravity", &["me@gmail.com"], &["gemini-4"])]);
+    let mut config = store.load_config().unwrap();
+    config.default_model = Some("antigravity/gemini-4".into());
+    store.save_config(&config).unwrap();
+    let mut app = app(store);
+    let session = app.session_id().expect("a session");
+    let ev = |app: &mut App, kind| app.on_event(Event { session, kind });
+
+    let s = screen(&mut app);
+    assert!(s.contains("Google plan · antigravity/gemini-4") && !s.contains("ChatGPT"), "{s}");
+
+    typed(&mut app, "look around");
+    key(&mut app, KeyCode::Enter);
+    let input = serde_json::json!({ "pattern": "**/*.rs" });
+    ev(&mut app, EventKind::ToolCallBegin { call_id: "c1".into(), tool: "glob".into(), input: input.clone() });
+    assert!(screen(&mut app).contains("glob  **/*.rs  (esc to cancel)"));
+    ev(&mut app, EventKind::ToolCallEnd { call_id: "c1".into(), output: "a.rs".into(), is_error: false });
+    ev(&mut app, EventKind::TurnAborted { reason: "interrupted".into() });
+    let s = screen(&mut app);
+    println!("{s}");
+    assert!(!s.contains("esc to cancel") && s.contains("■ canceled by user"));
+
+    typed(&mut app, "again");
+    key(&mut app, KeyCode::Enter);
+    ev(&mut app, EventKind::TurnAborted { reason: "api error 400: INVALID_ARGUMENT".into() });
+    assert!(screen(&mut app).contains("■ stopped · api error 400: INVALID_ARGUMENT"));
+
+    // ↑ walks past a command in the history instead of opening its suggestions.
+    typed(&mut app, "/providers");
+    key(&mut app, KeyCode::Enter);
+    key(&mut app, KeyCode::Esc);
+    for _ in 0..3 {
+        key(&mut app, KeyCode::Up);
+    }
+    assert_eq!(app.input.text(), "look around");
 }

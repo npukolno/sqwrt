@@ -675,3 +675,19 @@ async fn effort_goes_out_with_requests_and_raises_the_output_room() {
     let sent: Vec<_> = requests.lock().unwrap().iter().map(|r| (r.effort, r.max_tokens)).collect();
     assert_eq!(sent, [(None, 1024), (Some(Effort::Max), 65_536), (None, 1024)]);
 }
+
+#[tokio::test]
+async fn a_reply_cut_short_says_why_instead_of_finishing() {
+    let (s, mut rx, _) = start(vec![
+        vec![text("half an ans"), done(StopReason::MaxTokens)],
+        vec![done(StopReason::Other("SAFETY".into()))],
+    ]);
+    next(&mut rx).await;
+    s.ops.send(Op::UserInput { text: "a".into() }).unwrap();
+    let events = until_turn_end(&mut rx).await;
+    let Some(EventKind::TurnAborted { reason }) = events.last() else { panic!("{events:?}") };
+    assert!(reason.contains("output limit (1024 tokens)"), "{reason}");
+    s.ops.send(Op::UserInput { text: "b".into() }).unwrap();
+    let events = until_turn_end(&mut rx).await;
+    assert_eq!(events.last(), Some(&EventKind::TurnAborted { reason: "the model stopped: SAFETY".into() }));
+}

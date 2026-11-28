@@ -206,6 +206,7 @@ fn entry_lines(kind: &EntryKind, app: &App, width: usize) -> Vec<Line<'static>> 
                     Span::styled(format!("{icon} "), icon_style),
                     Span::styled(tool.clone(), theme::fg(MUTED)),
                     Span::styled(format!("  {}", brief(input)), theme::fg(MUTED)),
+                    Span::styled(if *state == ToolState::Running { "  (esc to cancel)" } else { "" }, theme::fg(MUTED)),
                 ]),
                 11,
             );
@@ -233,6 +234,10 @@ fn entry_lines(kind: &EntryKind, app: &App, width: usize) -> Vec<Line<'static>> 
                 Span::styled(tool.clone(), if done { theme::fg(MUTED) } else { theme::bold(TEXT) }),
                 Span::styled(format!("  {}", brief(input)), theme::fg(MUTED)),
             ];
+            // Esc stops the turn, and with it whatever is running.
+            if *state == ToolState::Running {
+                header.push(Span::styled("  (esc to cancel)", theme::fg(MUTED)));
+            }
             let line_count = output.lines().count();
             let uses = app.subagent_calls(call_id);
             if uses > 0 {
@@ -367,12 +372,15 @@ fn draw_status(f: &mut Frame, app: &App, area: Rect, hits: &mut Hits) {
     let mut right = Vec::new();
     if let Some((used, window)) = app.context.filter(|(_, w)| *w > 0) {
         let pct = (used * 100 / window).min(100);
-        right.push(Span::styled(format!("{pct}% context"), theme::fg(if pct >= 70 { ACCENT } else { MUTED })));
+        // A million-token window fills by tenths of a percent at first.
+        let shown = if pct < 10 { format!("{:.1}", used as f64 * 100.0 / window as f64) } else { pct.to_string() };
+        right.push(Span::styled(format!("{shown}% context"), theme::fg(if pct >= 70 { ACCENT } else { MUTED })));
         right.push(dim(" · ".into()));
     }
-    // OpenAI asks apps to say when a request uses the ChatGPT plan.
-    if app.on_plan() {
-        right.push(Span::styled("ChatGPT plan", theme::fg(ACCENT)));
+    // OpenAI asks apps to say when a request uses the ChatGPT plan; the
+    // Google one is named the same way.
+    if let Some(plan) = app.plan() {
+        right.push(Span::styled(plan, theme::fg(ACCENT)));
         right.push(dim(" · ".into()));
     }
     if let Some(e) = effort {

@@ -1,4 +1,9 @@
-//! Multi-line prompt editor with history.
+//! Multi-line prompt editor with history. The history is shared by every
+//! session and folder: each submitted line is appended to a file, so ↑
+//! reaches what was typed in earlier launches too.
+
+use std::io::Write;
+use std::path::PathBuf;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use unicode_width::UnicodeWidthChar;
@@ -11,9 +16,40 @@ pub struct Input {
     history: Vec<String>,
     history_pos: Option<usize>,
     draft: String,
+    /// Where the history is kept, one JSON string per line.
+    history_file: Option<PathBuf>,
 }
 
+/// Lines of history kept; the file is trimmed back to this when it doubles.
+const HISTORY_MAX: usize = 1000;
+
 impl Input {
+    /// An editor whose history lives in `file`.
+    pub fn with_history(file: PathBuf) -> Self {
+        let lines: Vec<String> = std::fs::read_to_string(&file)
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|l| serde_json::from_str(l).ok())
+            .collect();
+        if lines.len() > 2 * HISTORY_MAX {
+            let keep = &lines[lines.len() - HISTORY_MAX..];
+            let text: String = keep.iter().filter_map(|l| serde_json::to_string(l).ok()).map(|l| l + "\n").collect();
+            let _ = std::fs::write(&file, text);
+        }
+        let mut history: Vec<String> = Vec::new();
+        for l in lines.into_iter().rev().take(HISTORY_MAX).rev() {
+            if history.last() != Some(&l) {
+                history.push(l);
+            }
+        }
+        Self { history, history_file: Some(file), ..Self::default() }
+    }
+
+    /// Whether ↑/↓ are walking the history.
+    pub fn browsing(&self) -> bool {
+        self.history_pos.is_some()
+    }
+
     pub fn text(&self) -> &str {
         &self.text
     }
@@ -39,8 +75,21 @@ impl Input {
         self.history_pos = None;
         if !text.trim().is_empty() && self.history.last() != Some(&text) {
             self.history.push(text.clone());
+            self.save(&text);
         }
         text
+    }
+
+    /// Append to the history file; losing a line must not get in the way.
+    fn save(&self, text: &str) {
+        let Some(file) = &self.history_file else { return };
+        let Ok(line) = serde_json::to_string(text) else { return };
+        if let Some(dir) = file.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(file) {
+            let _ = writeln!(f, "{line}");
+        }
     }
 
     pub fn insert_str(&mut self, s: &str) {
@@ -55,6 +104,16 @@ impl Input {
 
     /// Handle an editing key. Returns false if the key is not an editing key.
     pub fn handle(&mut self, key: KeyEvent) -> bool {
+        let before = self.text.len();
+        let handled = self.edit(key);
+        // Editing a recalled line makes it a new one.
+        if !matches!(key.code, KeyCode::Up | KeyCode::Down) && self.text.len() != before {
+            self.history_pos = None;
+        }
+        handled
+    }
+
+    fn edit(&mut self, key: KeyEvent) -> bool {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let alt = key.modifiers.contains(KeyModifiers::ALT);
         match key.code {
@@ -249,6 +308,31 @@ mod tests {
         input.handle(key(KeyCode::Down));
         input.handle(key(KeyCode::Down));
         assert_eq!(input.text(), "draft");
+    }
+
+    #[test]
+    fn history_is_shared_through_its_file() {
+        let file = std::env::temp_dir().join(format!("sqwrt-history-test-{}.jsonl", std::process::id()));
+        let _ = std::fs::remove_file(&file);
+        let mut a = Input::with_history(file.clone());
+        for line in ["fix the bug", "/providers", "two\nlines", "two\nlines"] {
+            a.insert_str(line);
+            a.submit();
+        }
+        // Another launch sees them, newest first, repeats folded.
+        let mut b = Input::with_history(file.clone());
+        let mut seen = Vec::new();
+        for _ in 0..4 {
+            b.handle(key(KeyCode::Up));
+            seen.push(b.text().to_owned());
+            // Up from the first line of a recalled text walks on.
+            b.cursor = 0;
+        }
+        assert_eq!(seen, ["two\nlines", "/providers", "fix the bug", "fix the bug"]);
+        assert!(b.browsing());
+        b.handle(key(KeyCode::Char('!')));
+        assert!(!b.browsing(), "an edited line is a new one");
+        std::fs::remove_file(file).unwrap();
     }
 
     #[test]

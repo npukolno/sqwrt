@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use futures::StreamExt;
 use futures::future::join_all;
-use sqwrt_llm::{ContentBlock, Effort, LlmError, Message, Provider, Request, Role, StreamEvent};
+use sqwrt_llm::{ContentBlock, Effort, LlmError, Message, Provider, Request, Role, StopReason, StreamEvent};
 use sqwrt_protocol::{ApprovalDecision, Event, EventKind, Mode, Op, SessionId};
 use sqwrt_tools::{Children, Risk, SessionLink, Tool, ToolContext, ToolOutput, ToolRegistry};
 use serde_json::Value;
@@ -131,6 +131,8 @@ enum TurnError {
     Llm(LlmError),
     /// A hook ended the turn.
     Halted(String),
+    /// The model stopped short of finishing, and said why.
+    Stopped(String),
 }
 
 impl From<LlmError> for TurnError {
@@ -250,7 +252,7 @@ impl Session {
         let reason = match e {
             TurnError::Interrupted => "interrupted".into(),
             TurnError::Llm(e) => e.to_string(),
-            TurnError::Halted(why) => why,
+            TurnError::Halted(why) | TurnError::Stopped(why) => why,
         };
         self.emit(EventKind::TurnAborted { reason });
     }
@@ -481,11 +483,16 @@ impl Session {
             let mut calls = Vec::new();
             let mut usage = None;
             let mut retry = false;
+            let mut stop = StopReason::EndTurn;
 
             loop {
                 tokio::select! {
                     ev = stream.next() => match ev {
-                        None | Some(Ok(StreamEvent::Done { .. })) => break,
+                        None => break,
+                        Some(Ok(StreamEvent::Done { stop: s })) => {
+                            stop = s;
+                            break;
+                        }
                         Some(Ok(StreamEvent::TextDelta(delta))) => {
                             self.emit(EventKind::TextDelta { text: delta.clone() });
                             text.push_str(&delta);
@@ -538,6 +545,21 @@ impl Session {
                 self.usage = Some((tokens, self.history.len()));
             }
             self.report_usage();
+
+            // A reply cut off or refused would otherwise end the turn as if
+            // it were done.
+            if calls.is_empty() {
+                match stop {
+                    StopReason::MaxTokens => {
+                        return Err(TurnError::Stopped(format!(
+                            "the model hit the output limit ({} tokens) before it finished",
+                            self.max_tokens()
+                        )));
+                    }
+                    StopReason::Other(why) => return Err(TurnError::Stopped(format!("the model stopped: {why}"))),
+                    StopReason::EndTurn | StopReason::ToolUse => {}
+                }
+            }
 
             if calls.is_empty() {
                 let active = stop_continues > 0;

@@ -242,6 +242,7 @@ impl App {
         let hooks = agent::hooks(&store, &cwd);
         // Tests run without one: the probe would start the test binary.
         let sandbox = if cfg!(test) { Err(crate::sandbox::Off::Disabled) } else { agent::sandbox(&store, &cwd) };
+        let input = Input::with_history(store.dir().join("history.jsonl"));
         let mut app = Self {
             store,
             resolver,
@@ -253,7 +254,7 @@ impl App {
             bg_tx,
             entries: vec![Entry { kind: EntryKind::Welcome, rev: 0 }],
             cache: Vec::new(),
-            input: Input::default(),
+            input,
             overlay: None,
             toast: None,
             turns_pending: 0,
@@ -619,11 +620,13 @@ impl App {
             }
             EventKind::TurnAborted { reason } => {
                 self.turn_finished();
-                let level = if reason == "interrupted" { Level::Info } else { Level::Error };
-                if level == Level::Error {
+                // Say why the turn ended: the user, or what went wrong.
+                if reason == "interrupted" {
+                    self.notice("■ canceled by user", Level::Info);
+                } else {
                     self.flash(Mood::Sad);
+                    self.notice(format!("■ stopped · {reason}"), Level::Error);
                 }
-                self.notice(reason, level);
             }
             EventKind::ModeChanged { mode } => self.mode = mode,
             EventKind::EffortChanged { effort } => self.effort = effort,
@@ -952,9 +955,13 @@ impl App {
         }
     }
 
-    /// Whether the current model is paid by a subscription account.
-    pub fn on_plan(&self) -> bool {
-        self.model.as_deref().and_then(|m| m.split('/').next()).is_some_and(crate::signin::signs_in)
+    /// The subscription that pays for the current model, if one does.
+    pub fn plan(&self) -> Option<&'static str> {
+        match self.model.as_deref()?.split('/').next()? {
+            crate::signin::CHATGPT => Some("ChatGPT plan"),
+            crate::signin::ANTIGRAVITY => Some("Google plan"),
+            _ => None,
+        }
     }
 
     // ── terminal input ──────────────────────────────────────────────────
@@ -1118,7 +1125,8 @@ impl App {
     /// Built-in commands, then skills.
     pub fn suggestions(&self) -> Vec<(String, String)> {
         let text = self.input.text();
-        if !text.starts_with('/') || text.contains(char::is_whitespace) || self.overlay.is_some() {
+        // A command recalled from history is walked past, not completed.
+        if !text.starts_with('/') || text.contains(char::is_whitespace) || self.overlay.is_some() || self.input.browsing() {
             return Vec::new();
         }
         let builtins = COMMANDS.iter().map(|(c, d)| (c.to_string(), d.to_string()));

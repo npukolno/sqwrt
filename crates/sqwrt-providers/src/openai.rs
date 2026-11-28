@@ -131,7 +131,8 @@ pub(crate) fn parse(resp: reqwest::Response) -> BoxStream<'static, Result<Stream
             }
             if let Some(reason) = choice["finish_reason"].as_str() {
                 stop = match reason {
-                    "stop" => StopReason::EndTurn,
+                    // Servers that copy the format do not all say `stop`.
+                    "stop" | "end_turn" | "eos" | "stop_sequence" => StopReason::EndTurn,
                     "tool_calls" | "function_call" => StopReason::ToolUse,
                     "length" => StopReason::MaxTokens,
                     other => StopReason::Other(other.to_owned()),
