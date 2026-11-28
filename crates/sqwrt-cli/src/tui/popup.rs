@@ -655,7 +655,7 @@ fn providers(d: &Providers, tick: usize, inner_w: usize) -> Body {
             b.blank();
             button(&mut b, "add key", "tab next · enter add · esc back");
         }
-        View::SignIn(s) => sign_in(&mut b, d, s, tick),
+        View::SignIn(s) => sign_in(&mut b, d, s, tick, inner_w),
         View::Risk(r) => risk(&mut b, r, inner_w),
     }
     if matches!(d.view, View::List | View::Detail(_)) {
@@ -833,7 +833,7 @@ fn detail(b: &mut Body, d: &Providers, p: &ProviderConfig) {
     ]));
 }
 
-fn sign_in(b: &mut Body, d: &Providers, s: &dialog::SignIn, tick: usize) {
+fn sign_in(b: &mut Body, d: &Providers, s: &dialog::SignIn, tick: usize, inner_w: usize) {
     let who = sign_in_as(&s.provider);
     let what = match &s.again {
         Some(label) => format!("Sign {label} in again with {who}."),
@@ -850,13 +850,22 @@ fn sign_in(b: &mut Body, d: &Providers, s: &dialog::SignIn, tick: usize) {
                 Span::styled(format!("{} ", SPINNER[tick % SPINNER.len()]), theme::fg(ACCENT)),
                 Span::raw(format!("{how} · waiting for you to sign in")),
             ]));
-            b.line(Line::from(vec![dim("  ctrl+y copies the link to open it elsewhere")]));
+            b.line(Line::from(vec![dim("  ctrl+y copies the link · it also opens in another browser")]));
         }
     }
     b.blank();
     fields(b, &s.paste);
     b.blank();
     footer(b, d, tick, "enter uses a pasted address · esc cancels");
+    // Last, so a short terminal clips the tail of a long link rather than the
+    // controls. It is here whole so it can be selected by hand when neither
+    // the clipboard nor the default browser cooperates.
+    if let Some(url) = &s.url {
+        b.blank();
+        for line in wrap::wrap(Line::from(Span::styled(url.clone(), theme::fg(MUTED))), inner_w, 0) {
+            b.line(line);
+        }
+    }
 }
 
 fn fields(b: &mut Body, form: &Form) {

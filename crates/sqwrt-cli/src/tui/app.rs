@@ -2181,6 +2181,23 @@ fn replay(history: &[Message]) -> Vec<EntryKind> {
 fn copy(text: &str) {
     use base64::Engine;
     use std::io::Write;
+    use std::process::{Command, Stdio};
+    // A terminal that does not speak OSC 52 drops it silently, which leaves
+    // the old clipboard in place, so the desktop's own tool is asked too.
+    for (tool, args) in [
+        ("wl-copy", &[][..]),
+        ("xclip", &["-selection", "clipboard"][..]),
+        ("xsel", &["--clipboard", "--input"][..]),
+    ] {
+        let Ok(mut child) = Command::new(tool).args(args).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()
+        else {
+            continue;
+        };
+        if let Some(mut pipe) = child.stdin.take() {
+            let _ = pipe.write_all(text.as_bytes());
+        }
+        break;
+    }
     let b64 = base64::engine::general_purpose::STANDARD.encode(text);
     let mut out = std::io::stdout();
     let _ = write!(out, "\x1b]52;c;{b64}\x07");
