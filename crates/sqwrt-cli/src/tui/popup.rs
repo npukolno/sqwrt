@@ -640,7 +640,8 @@ fn mcp(app: &App, selected: usize, width: usize) -> Body {
 
     if let Some(s) = servers.get(selected) {
         b.blank();
-        b.line(Line::from(dim(cut(&s.target, width))));
+        let target = if s.confined { format!("sandboxed · {}", s.target) } else { s.target.clone() };
+        b.line(Line::from(dim(cut(&target, width))));
         let (text, style) = match &s.status {
             Status::Failed(why) => (why.clone(), theme::fg(ERR)),
             Status::Ready if s.tools.is_empty() => ("no tools".to_owned(), theme::fg(MUTED)),

@@ -12,6 +12,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use eventsource_stream::Eventsource;
 use futures::StreamExt;
 use serde_json::{Value, json};
+use sqwrt_tools::Sandbox;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::{mpsc, oneshot};
@@ -43,9 +44,16 @@ enum Inner {
 
 impl Connection {
     /// Start the process or prepare the HTTP client. Notices go to `notices`.
-    pub fn open(transport: &Transport, cwd: &std::path::Path, notices: mpsc::UnboundedSender<Notice>) -> Result<Self> {
+    pub fn open(
+        transport: &Transport,
+        cwd: &std::path::Path,
+        sandbox: Option<&Sandbox>,
+        notices: mpsc::UnboundedSender<Notice>,
+    ) -> Result<Self> {
         let inner = match transport {
-            Transport::Stdio { command, args, env } => Inner::Stdio(Process::spawn(command, args, env, cwd, notices)?),
+            Transport::Stdio { command, args, env } => {
+                Inner::Stdio(Process::spawn(command, args, env, cwd, sandbox, notices)?)
+            }
             Transport::Http { url, headers } => Inner::Http(Http::new(url, headers, notices)?),
         };
         Ok(Self { next_id: AtomicU64::new(1), inner })
@@ -145,10 +153,21 @@ impl Process {
         args: &[String],
         env: &BTreeMap<String, String>,
         cwd: &std::path::Path,
+        sandbox: Option<&Sandbox>,
         notices: mpsc::UnboundedSender<Notice>,
     ) -> Result<Self> {
-        let mut cmd = Command::new(command);
-        cmd.args(args).envs(env).current_dir(cwd).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        let mut cmd = match sandbox {
+            Some(s) => {
+                let argv: Vec<&str> = std::iter::once(command).chain(args.iter().map(String::as_str)).collect();
+                s.command(&argv)
+            }
+            None => {
+                let mut cmd = Command::new(command);
+                cmd.args(args);
+                cmd
+            }
+        };
+        cmd.envs(env).current_dir(cwd).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         let (mut child, group) = sqwrt_tools::Group::spawn(&mut cmd).with_context(|| format!("starting `{command}`"))?;
         let stdin = Arc::new(tokio::sync::Mutex::new(child.stdin.take().context("no stdin")?));
         let stdout = child.stdout.take().context("no stdout")?;

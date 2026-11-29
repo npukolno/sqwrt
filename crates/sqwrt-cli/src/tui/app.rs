@@ -313,10 +313,10 @@ impl App {
     ) -> anyhow::Result<Self> {
         let resolver = Arc::new(StoreResolver::new(store.clone()));
         let cwd = std::env::current_dir()?;
-        let mcp = agent::mcp(&store, &cwd);
         let hooks = agent::hooks(&store, &cwd);
         // Tests run without one: the probe would start the test binary.
         let sandbox = if cfg!(test) { Err(crate::sandbox::Off::Disabled) } else { agent::sandbox(&store, &cwd) };
+        let mcp = agent::mcp(&store, &cwd, sandbox.as_deref().ok());
         let input = Input::with_history(store.dir().join("history.jsonl"));
         let mut app = Self {
             store,

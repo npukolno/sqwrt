@@ -39,8 +39,9 @@ status line.
 
 Terminals 120 columns wide or more get a panel right of the transcript, as in
 opencode: the session's title (its first prompt), the context used against
-the window (the model, effort and plan are on the status line), the MCP servers with their state
-(click one to open it in `/mcp`, click the header to fold the list), and the
+the window (the model, effort and plan are on the status line), the MCP
+servers with their state (click one to open it in `/mcp`, click the header
+to fold the list), and the
 todo list and tokens spent when there are any, with the share of the
 account's rate limit that is left where the provider's responses say
 (OpenAI's and Anthropic's headers). ctrl+b hides or shows it for the rest
@@ -294,6 +295,8 @@ A project's `.mcp.json` is code from the repository, so its servers stay
 off, and its `${VAR}`s unread, until you press `t` in `/mcp`; changing the
 file asks again.
 
+On Linux a server that is a command runs sandboxed: see [Sandbox](#sandbox).
+
 ### Hooks
 
 Hooks are shell commands run at points of the agent loop, configured as in
@@ -328,17 +331,32 @@ that restricts itself and then becomes the command, so nothing needs
 installing; the welcome line says `sandboxed` when the kernel enforces it.
 When a command needs more, the model can rerun it with `"sandbox": false`,
 which is asked about every time, even for an "always allowed" `bash`,
-unless bypass is on. File tools, hooks and MCP servers are not confined;
-permission modes cover the file tools.
+unless bypass is on. File tools and hooks are not confined; permission
+modes cover the file tools.
+
+MCP servers that are commands (`npx …`, `uvx …`) run in the same sandbox
+and, being other people's code, are also kept from reading where logins
+live: sqwrt's own folder, `~/.ssh`, `~/.gnupg`, cloud and `gh` logins,
+browser profiles, shell history and the like. `/mcp` marks such a server
+`sandboxed`. They keep the network, whatever `"network"` says: most need
+it. A server that has to write elsewhere or read one of those folders
+fails with "Permission denied"; add the folder to `"writable"`, or name
+the server in `"unconfined"` to run it as before. This narrows what a
+server can reach; it is not a jail. A server still has the environment
+sqwrt was started with and can talk to local sockets such as the ssh
+agent, and the folders around a hidden one (`~`, `~/.config`) can be
+passed through but not listed.
 
 Settings live in `$SQWRT_HOME/settings.json` only, so a repository cannot
 loosen its own sandbox:
 
 ```json
-{ "sandbox": { "enabled": true, "network": true, "writable": ["~/notes"] } }
+{ "sandbox": { "enabled": true, "network": true, "writable": ["~/notes"],
+               "mcp": { "enabled": true, "hidden": ["~/keys"], "unconfined": ["browser"] } } }
 ```
 
-`"network": false` also blocks TCP connections (Landlock ABI 4, Linux 6.7+).
+`"network": false` also blocks TCP connections for `bash` (Landlock ABI 4,
+Linux 6.7+). `"hidden"` adds to what servers may not read.
 
 ### Permission modes
 
@@ -498,6 +516,7 @@ to the same bus as their parent.
 - [x] context compaction (auto at 80 %, `/compact`, retry on overflow)
 - [x] checkpoints: `/rewind` to before a prompt, conversation and files
 - [x] substrate: Landlock sandbox for `bash` (writes, optional TCP block)
+- [x] MCP servers run in the sandbox, kept from credentials
 - [x] roots: MCP client (stdio, streamable HTTP, `.mcp.json`)
 - [x] hyphae: subagents (`task`, parallel, `.sqwrt/agents`, Claude-compatible)
 - [x] spores: skills (`SKILL.md`, Claude-compatible)

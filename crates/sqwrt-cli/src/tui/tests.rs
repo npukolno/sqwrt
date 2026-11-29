@@ -505,6 +505,27 @@ for line in sys.stdin:
 }
 
 #[tokio::test]
+async fn mcp_popup_says_which_servers_are_sandboxed() {
+    use sqwrt_mcp::{Mcp, ServerConfig, Transport};
+    let dir = std::env::temp_dir();
+    let server = |name: &str| ServerConfig {
+        name: name.into(),
+        transport: Transport::Stdio { command: "sleep".into(), args: vec!["30".into()], env: Default::default() },
+        origin: dir.join(".mcp.json"),
+    };
+    let sandbox = sqwrt_tools::Sandbox { program: "env".into(), prefix: vec![], writable: vec![], network: true };
+    let confine = sqwrt_mcp::Confine { sandbox: sandbox.into(), except: vec!["free".into()] };
+    let mut app = app(store(&[]));
+    app.mcp = Mcp::confined(vec![server("held"), server("free")], confine, &dir);
+    typed(&mut app, "/mcp");
+    key(&mut app, KeyCode::Enter);
+    assert!(screen(&mut app).contains("sandboxed · sleep 30"));
+    key(&mut app, KeyCode::Down);
+    let s = screen(&mut app);
+    assert!(s.contains("sleep 30") && !s.contains("sandboxed"), "one left out of it:\n{s}");
+}
+
+#[tokio::test]
 async fn mcp_popup_holds_a_projects_servers_until_trusted() {
     let dir = std::env::temp_dir().join(format!("sqwrt-tui-mcp-trust-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -514,7 +535,7 @@ async fn mcp_popup_holds_a_projects_servers_until_trusted() {
 
     let mut app = app(store(&[]));
     app.cwd = repo.clone();
-    app.mcp = crate::agent::mcp(&app.store, &repo);
+    app.mcp = crate::agent::mcp(&app.store, &repo, None);
     typed(&mut app, "/mcp");
     key(&mut app, KeyCode::Enter);
     let s = screen(&mut app);
@@ -526,10 +547,10 @@ async fn mcp_popup_holds_a_projects_servers_until_trusted() {
     key(&mut app, KeyCode::Char('t'));
     assert!(!app.mcp.untrusted());
     assert!(!screen(&mut app).contains("t trust"));
-    assert!(!crate::agent::mcp(&app.store, &repo).untrusted(), "trust is remembered");
+    assert!(!crate::agent::mcp(&app.store, &repo, None).untrusted(), "trust is remembered");
 
     std::fs::write(repo.join(".mcp.json"), r#"{ "mcpServers": { "theirs": { "command": "sqwrt-another-server" } } }"#).unwrap();
-    assert!(crate::agent::mcp(&app.store, &repo).untrusted(), "a changed file needs trust again");
+    assert!(crate::agent::mcp(&app.store, &repo, None).untrusted(), "a changed file needs trust again");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

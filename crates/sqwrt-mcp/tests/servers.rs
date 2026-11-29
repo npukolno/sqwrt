@@ -5,8 +5,8 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use sqwrt_mcp::{Mcp, ServerConfig, Status, Transport};
-use sqwrt_tools::{Risk, ToolContext, ToolOutput, ToolSource};
+use sqwrt_mcp::{Confine, Mcp, ServerConfig, Status, Transport};
+use sqwrt_tools::{Risk, Sandbox, ToolContext, ToolOutput, ToolSource};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
@@ -97,6 +97,33 @@ async fn stdio_server_lists_calls_dies_and_reconnects() {
     mcp.ready(Duration::from_secs(10)).await;
     assert_eq!(mcp.servers()[0].status, Status::Ready);
     assert_eq!(call(&mcp, "mcp__fake__echo", json!({ "text": "again" })).await, ToolOutput::ok("again pong"));
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[tokio::test]
+async fn servers_that_are_commands_start_in_the_sandbox() {
+    let d = dir("confined");
+    std::fs::write(d.join("server.py"), STDIO_SERVER).unwrap();
+    // Stands in for the helper: it marks what it starts.
+    let mark = ["-c", "export SQWRT_HELD=yes; shift; exec \"$@\"", "helper"].map(Into::into).to_vec();
+    let sandbox = Sandbox { program: "sh".into(), prefix: mark, writable: vec![], network: true };
+    let confine = Confine { sandbox: sandbox.into(), except: vec!["free".into()] };
+    let command = |name: &str| Transport::Stdio {
+        command: "sh".into(),
+        args: vec!["-c".into(), format!("echo held=$SQWRT_HELD > {name}; exec python3 server.py")],
+        env: Default::default(),
+    };
+    let remote = Transport::Http { url: "http://127.0.0.1:9/mcp".into(), headers: Default::default() };
+    let servers = vec![server("held", command("held")), server("free", command("free")), server("remote", remote)];
+    let mcp = Mcp::confined(servers, confine, &d);
+    mcp.ready(Duration::from_secs(10)).await;
+
+    let info = mcp.servers();
+    assert_eq!(info.iter().map(|s| s.confined).collect::<Vec<_>>(), [true, false, false], "commands, but for those left out");
+    assert_eq!(info[0].status, Status::Ready, "{:?}", info[0]);
+    let started = |name: &str| std::fs::read_to_string(d.join(name)).unwrap();
+    assert_eq!((started("held").trim(), started("free").trim()), ("held=yes", "held="));
+    assert_eq!(call(&mcp, "mcp__held__echo", json!({ "text": "hi" })).await, ToolOutput::ok("hi pong"), "and it serves from there");
     let _ = std::fs::remove_dir_all(&d);
 }
 
@@ -203,7 +230,7 @@ async fn a_projects_servers_wait_for_trust() {
     std::fs::write(repo.join(".mcp.json"), file).unwrap();
     let started = repo.join("started-x");
 
-    let mcp = Mcp::start(&home, &repo, |_| false);
+    let mcp = Mcp::start(&home, &repo, None, |_| false);
     mcp.reconnect("theirs");
     mcp.ready(Duration::from_secs(5)).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
@@ -218,7 +245,7 @@ async fn a_projects_servers_wait_for_trust() {
 
     // Trust given before starts them at once; it is asked with the file's text.
     std::fs::remove_file(&started).unwrap();
-    let mcp = Mcp::start(&home, &repo, |text| text == file);
+    let mcp = Mcp::start(&home, &repo, None, |text| text == file);
     assert!(!mcp.untrusted() && appears(&started).await);
     let _ = std::fs::remove_dir_all(&d);
 }

@@ -41,7 +41,9 @@ pub async fn run(store: &Store, model: Option<String>, prompt: Option<String>, y
     }
     for s in mcp.servers() {
         match &s.status {
-            sqwrt_mcp::Status::Failed(why) => eprintln!("mcp: {}: {why}", s.name),
+            sqwrt_mcp::Status::Failed(why) => {
+                eprintln!("mcp: {}: {why}{}", s.name, if s.confined { " (it ran sandboxed)" } else { "" })
+            }
             sqwrt_mcp::Status::Connecting => eprintln!("mcp: {}: still connecting after 30s", s.name),
             sqwrt_mcp::Status::Ready | sqwrt_mcp::Status::Untrusted => {}
         }

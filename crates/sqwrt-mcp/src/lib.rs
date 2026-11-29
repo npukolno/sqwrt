@@ -13,7 +13,7 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use futures::future::BoxFuture;
 use serde_json::{Value, json};
-use sqwrt_tools::{Image, Risk, Tool, ToolContext, ToolOutput, ToolSource};
+use sqwrt_tools::{Image, Risk, Sandbox, Tool, ToolContext, ToolOutput, ToolSource};
 use tokio::sync::mpsc;
 
 pub use config::{ServerConfig, Transport};
@@ -37,6 +37,16 @@ pub enum Status {
     Failed(String),
 }
 
+/// How servers started as commands are confined: other people's code,
+/// run with the user's rights.
+#[derive(Debug, Clone)]
+pub struct Confine {
+    /// What each is started in.
+    pub sandbox: Arc<Sandbox>,
+    /// The servers, by name, left out of it.
+    pub except: Vec<String>,
+}
+
 /// One server as the UI shows it.
 #[derive(Debug, Clone)]
 pub struct ServerInfo {
@@ -50,6 +60,8 @@ pub struct ServerInfo {
     pub tools: Vec<String>,
     /// `name version` the server reported.
     pub version: Option<String>,
+    /// It is a command, and runs in the sandbox.
+    pub confined: bool,
 }
 
 struct Server {
@@ -68,17 +80,18 @@ pub struct Mcp {
     errors: Vec<String>,
     /// The project's `.mcp.json` as it was read: its path and text.
     project: Option<(PathBuf, String)>,
+    confine: Option<Confine>,
 }
 
 impl Mcp {
     /// Read the server config visible from `cwd` and start connecting to the
     /// user's own servers. A project's `.mcp.json` is code from the
     /// repository: its servers start only if `trusted` says yes to the
-    /// file's text, and otherwise wait for [`Mcp::trust_project`]. Needs a
-    /// tokio runtime.
-    pub fn start(home: &Path, cwd: &Path, trusted: impl FnOnce(&str) -> bool) -> Arc<Self> {
+    /// file's text, and otherwise wait for [`Mcp::trust_project`]. Servers
+    /// that are commands run as `confine` says. Needs a tokio runtime.
+    pub fn start(home: &Path, cwd: &Path, confine: Option<Confine>, trusted: impl FnOnce(&str) -> bool) -> Arc<Self> {
         let config::Loaded { servers, errors, project } = config::load(home, cwd);
-        let mcp = Self::build(servers, errors, project, cwd);
+        let mcp = Self::build(servers, errors, project, cwd, confine);
         if mcp.project_file().is_some_and(trusted) {
             mcp.trust_project();
         }
@@ -86,7 +99,12 @@ impl Mcp {
     }
 
     pub fn with_servers(servers: Vec<ServerConfig>, errors: Vec<String>, cwd: &Path) -> Arc<Self> {
-        Self::build(servers, errors, None, cwd)
+        Self::build(servers, errors, None, cwd, None)
+    }
+
+    /// [`Mcp::with_servers`], the commands among them confined.
+    pub fn confined(servers: Vec<ServerConfig>, confine: Confine, cwd: &Path) -> Arc<Self> {
+        Self::build(servers, Vec::new(), None, cwd, Some(confine))
     }
 
     fn build(
@@ -94,6 +112,7 @@ impl Mcp {
         errors: Vec<String>,
         project: Option<(PathBuf, String)>,
         cwd: &Path,
+        confine: Option<Confine>,
     ) -> Arc<Self> {
         let held = |config: &ServerConfig| project.as_ref().is_some_and(|(path, _)| *path == config.origin);
         let servers: Vec<Server> = servers
@@ -108,7 +127,7 @@ impl Mcp {
             })
             .collect();
         let start: Vec<usize> = (0..servers.len()).filter(|i| servers[*i].status == Status::Connecting).collect();
-        let mcp = Arc::new(Self { cwd: cwd.to_owned(), servers: Mutex::new(servers), errors, project });
+        let mcp = Arc::new(Self { cwd: cwd.to_owned(), servers: Mutex::new(servers), errors, project, confine });
         for i in start {
             Self::connect(&mcp, i, 0);
         }
@@ -164,8 +183,17 @@ impl Mcp {
                 status: s.status.clone(),
                 tools: s.tools.iter().map(|t| t.tool.clone()).collect(),
                 version: s.version.clone(),
+                confined: self.sandbox_of(&s.config).is_some(),
             })
             .collect()
+    }
+
+    /// The sandbox the server starts in, when it is a command and not
+    /// left out by name.
+    fn sandbox_of(&self, config: &ServerConfig) -> Option<Arc<Sandbox>> {
+        let confine = self.confine.as_ref()?;
+        let command = matches!(config.transport, Transport::Stdio { .. });
+        (command && !confine.except.contains(&config.name)).then(|| confine.sandbox.clone())
     }
 
     /// Drop the server's connection and connect again.
@@ -199,9 +227,10 @@ impl Mcp {
         let weak = Arc::downgrade(this);
         let config = this.servers.lock().unwrap()[index].config.clone();
         let cwd = this.cwd.clone();
+        let sandbox = this.sandbox_of(&config);
         tokio::spawn(async move {
             let (tx, mut notices) = mpsc::unbounded_channel();
-            let conn = match handshake(&config, &cwd, tx).await {
+            let conn = match handshake(&config, &cwd, sandbox.as_deref(), tx).await {
                 Ok((conn, version)) => {
                     let conn = Arc::new(conn);
                     let tools = list_tools(&conn, &config.name).await;
@@ -286,9 +315,10 @@ fn explain(e: &anyhow::Error, conn: &Connection) -> String {
 async fn handshake(
     config: &ServerConfig,
     cwd: &Path,
+    sandbox: Option<&Sandbox>,
     notices: mpsc::UnboundedSender<Notice>,
 ) -> Result<(Connection, Option<String>)> {
-    let conn = Connection::open(&config.transport, cwd, notices)?;
+    let conn = Connection::open(&config.transport, cwd, sandbox, notices)?;
     let params = json!({
         "protocolVersion": PROTOCOL_VERSION,
         "capabilities": {},
