@@ -218,7 +218,9 @@ impl Mcp {
                         conn.close().await;
                         return;
                     }
-                    conn
+                    // Held weakly from here: the server must end when the
+                    // manager lets go of it, not when it next says something.
+                    Arc::downgrade(&conn)
                 }
                 Err(e) => {
                     update(&weak, index, generation, |s| s.status = Status::Failed(format!("{e:#}")));
@@ -228,13 +230,17 @@ impl Mcp {
             while let Some(notice) = notices.recv().await {
                 match notice {
                     Notice::ToolsChanged => {
+                        let Some(conn) = conn.upgrade() else { return };
                         if let Ok(tools) = list_tools(&conn, &config.name).await {
                             update(&weak, index, generation, |s| s.tools = tools);
                         }
                     }
                     Notice::Closed(why) => {
                         update(&weak, index, generation, |s| {
-                            s.status = Status::Failed(why);
+                            // A failure already told says more than the exit that followed it.
+                            if !matches!(s.status, Status::Failed(_)) {
+                                s.status = Status::Failed(why);
+                            }
                             s.conn = None;
                             s.tools.clear();
                         });

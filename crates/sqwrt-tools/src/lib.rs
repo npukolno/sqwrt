@@ -7,7 +7,7 @@ mod shells;
 mod web;
 
 pub use sandbox::Sandbox;
-pub use shells::Shells;
+pub use shells::{Group, Shells};
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;

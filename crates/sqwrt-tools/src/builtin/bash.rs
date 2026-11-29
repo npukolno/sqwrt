@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::Command;
 
-use crate::shells::kill_group;
+use crate::shells::Group;
 use crate::{Risk, Tool, ToolContext, ToolOutput, truncate_counting};
 
 const DEFAULT_TIMEOUT_SECS: u64 = 120;
@@ -167,22 +167,6 @@ impl Head {
     }
 }
 
-/// Kills the command's process group when dropped while it may still have
-/// members: on a timeout, and when the call itself is dropped because the
-/// user interrupted.
-struct Group {
-    pgid: Option<u32>,
-    live: bool,
-}
-
-impl Drop for Group {
-    fn drop(&mut self) {
-        if let (true, Some(pgid)) = (self.live, self.pgid) {
-            kill_group(pgid);
-        }
-    }
-}
-
 async fn read(pipe: &mut Option<impl AsyncRead + Unpin>, buf: &mut [u8]) -> std::io::Result<usize> {
     match pipe {
         Some(p) => p.read(buf).await,
@@ -194,11 +178,10 @@ async fn read(pipe: &mut Option<impl AsyncRead + Unpin>, buf: &mut [u8]) -> std:
 /// keeping the head of what it prints. The exit is not held back by a child
 /// that keeps the pipes open: after a moment such a child is stopped.
 async fn foreground(mut cmd: Command, limit: Duration) -> std::io::Result<(End, Head, Head)> {
-    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
-    #[cfg(unix)]
-    cmd.process_group(0);
-    let mut child = cmd.spawn()?;
-    let mut group = Group { pgid: child.id(), live: true };
+    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    // The group dies when this returns early: on a timeout, and when the
+    // call itself is dropped because the user interrupted.
+    let (mut child, mut group) = Group::spawn(&mut cmd)?;
     let (mut o, mut e) = (child.stdout.take(), child.stderr.take());
     let (mut out, mut err) = (Head::default(), Head::default());
     let (mut bo, mut be) = ([0u8; 8192], [0u8; 8192]);
@@ -209,9 +192,8 @@ async fn foreground(mut cmd: Command, limit: Duration) -> std::io::Result<(End, 
     let end = loop {
         if let (Some(status), None, None) = (status, &o, &e) {
             // Nothing holds the pipes any more. What is left of the group
-            // detached itself on purpose, and once the group is empty its id
-            // may name an unrelated process, so it is not signalled.
-            group.live = false;
+            // detached itself on purpose.
+            group.release();
             break End::Exited(status);
         }
         tokio::select! {

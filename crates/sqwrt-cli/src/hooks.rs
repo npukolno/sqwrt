@@ -285,28 +285,30 @@ struct Ran {
 }
 
 async fn run_command(hook: &Hook, root: &Path, cwd: &Path, payload: &[u8]) -> Result<Ran, String> {
-    let mut child = tokio::process::Command::new("sh")
-        .arg("-c")
+    let mut cmd = tokio::process::Command::new("sh");
+    cmd.arg("-c")
         .arg(&hook.command)
         .current_dir(cwd)
         .env("SQWRT_PROJECT_DIR", root)
         .env("CLAUDE_PROJECT_DIR", root)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|e| format!("could not start: {e}"))?;
+        .stderr(Stdio::piped());
+    // What the hook started ends with it, on a timeout as on an interrupt.
+    let (mut child, mut group) = sqwrt_tools::Group::spawn(&mut cmd).map_err(|e| format!("could not start: {e}"))?;
     if let Some(mut stdin) = child.stdin.take() {
         // A hook that ignores its input may exit before reading it.
         let _ = stdin.write_all(payload).await;
     }
     match tokio::time::timeout(hook.timeout, child.wait_with_output()).await {
-        Ok(Ok(out)) => Ok(Ran {
-            code: out.status.code(),
-            stdout: String::from_utf8_lossy(&out.stdout).trim().to_owned(),
-            stderr: String::from_utf8_lossy(&out.stderr).trim().to_owned(),
-        }),
+        Ok(Ok(out)) => {
+            group.release();
+            Ok(Ran {
+                code: out.status.code(),
+                stdout: String::from_utf8_lossy(&out.stdout).trim().to_owned(),
+                stderr: String::from_utf8_lossy(&out.stderr).trim().to_owned(),
+            })
+        }
         Ok(Err(e)) => Err(e.to_string()),
         Err(_) => Err(format!("timed out after {}s", hook.timeout.as_secs_f64())),
     }
@@ -468,6 +470,20 @@ mod tests {
         assert_eq!((out.block.as_deref(), out.notes.clone()), (Some("run the tests"), vec![("checked".to_owned(), false)]));
         let out = runner.run(id, HookEvent::PostToolUse { tool: "bash", input: &json!({}), output: "", is_error: false }).await;
         assert_eq!(out.halt.as_deref(), Some("enough"));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_hook_that_times_out_takes_its_children_along() {
+        let user = r#"{ "hooks": { "Stop": [{ "hooks": [{ "command": "sleep 30 & echo $! > pid; wait", "timeout": 0.5 }] }] } }"#;
+        let (home, repo) = setup("group", user, None);
+        let out = HookRunner::load(&home, &repo).run(SessionId::new(), HookEvent::Stop { active: false }).await;
+        assert!(out.notes.iter().any(|(text, _)| text.contains("timed out")), "{:?}", out.notes);
+        let pid = std::fs::read_to_string(repo.join("pid")).unwrap();
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        // A zombie is dead, it only waits to be reaped.
+        let alive = std::fs::read_to_string(format!("/proc/{}/stat", pid.trim())).is_ok_and(|s| !s.contains(") Z "));
+        assert!(!alive, "the hook's own child is killed too");
     }
 
     #[tokio::test]

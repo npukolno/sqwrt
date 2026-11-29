@@ -133,8 +133,10 @@ struct Process {
     stdin: Arc<tokio::sync::Mutex<ChildStdin>>,
     pending: Pending,
     stderr: Arc<Mutex<VecDeque<String>>>,
-    /// Held so the process is killed when the connection goes.
+    /// Held so the process is killed when the connection goes, with what
+    /// it started: a wrapper like `npx` is not the server itself.
     _child: Child,
+    _group: sqwrt_tools::Group,
 }
 
 impl Process {
@@ -145,16 +147,9 @@ impl Process {
         cwd: &std::path::Path,
         notices: mpsc::UnboundedSender<Notice>,
     ) -> Result<Self> {
-        let mut child = Command::new(command)
-            .args(args)
-            .envs(env)
-            .current_dir(cwd)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true)
-            .spawn()
-            .with_context(|| format!("starting `{command}`"))?;
+        let mut cmd = Command::new(command);
+        cmd.args(args).envs(env).current_dir(cwd).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        let (mut child, group) = sqwrt_tools::Group::spawn(&mut cmd).with_context(|| format!("starting `{command}`"))?;
         let stdin = Arc::new(tokio::sync::Mutex::new(child.stdin.take().context("no stdin")?));
         let stdout = child.stdout.take().context("no stdout")?;
         let stderr_pipe = child.stderr.take().context("no stderr")?;
@@ -201,7 +196,7 @@ impl Process {
             let _ = notices.send(Notice::Closed(why));
         });
 
-        Ok(Self { stdin, pending, stderr, _child: child })
+        Ok(Self { stdin, pending, stderr, _child: child, _group: group })
     }
 
     async fn send(&self, msg: &Value) -> Result<()> {

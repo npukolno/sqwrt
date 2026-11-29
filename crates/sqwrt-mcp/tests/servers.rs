@@ -222,3 +222,42 @@ async fn a_projects_servers_wait_for_trust() {
     assert!(!mcp.untrusted() && appears(&started).await);
     let _ = std::fs::remove_dir_all(&d);
 }
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_server_and_what_it_started_end_with_its_connection() {
+    fn alive(pid: &str) -> bool {
+        // A zombie is dead, it only waits to be reaped.
+        std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| !s.contains(") Z "))
+    }
+    let d = dir("group");
+    std::fs::write(d.join("server.py"), STDIO_SERVER).unwrap();
+    // The way `npx` or `uvx` run a server: a wrapper that starts more than one process.
+    let wrapped = Transport::Stdio {
+        command: "sh".into(),
+        args: vec!["-c".into(), "sleep 300 >/dev/null 2>&1 & echo $! > helper; echo $$ > leader; exec python3 server.py".into()],
+        env: Default::default(),
+    };
+    let mcp = Mcp::with_servers(vec![server("wrapped", wrapped)], vec![], &d);
+    mcp.ready(Duration::from_secs(10)).await;
+    assert_eq!(mcp.servers()[0].status, Status::Ready, "{:?}", mcp.servers()[0]);
+    let pid = |name: &str| std::fs::read_to_string(d.join(name)).unwrap().trim().to_owned();
+    let (first_leader, first_helper) = (pid("leader"), pid("helper"));
+
+    mcp.reconnect("wrapped");
+    mcp.ready(Duration::from_secs(10)).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(!alive(&first_leader), "reconnecting ends the old server");
+    assert!(!alive(&first_helper), "and what it started");
+
+    let (leader, helper) = (pid("leader"), pid("helper"));
+    assert!(alive(&leader) && alive(&helper));
+    drop(mcp);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let left: Vec<&String> = [&leader, &helper].into_iter().filter(|p| alive(p)).collect();
+    for p in &left {
+        std::process::Command::new("kill").args(["-KILL", p.as_str()]).status().unwrap();
+    }
+    assert!(left.is_empty(), "the servers end with the manager");
+    let _ = std::fs::remove_dir_all(&d);
+}

@@ -172,6 +172,39 @@ impl Proc {
     }
 }
 
+/// A command started as the leader of a process group of its own, which is
+/// killed as a whole when this is dropped: what the command started goes
+/// with it, on a timeout as when its caller is interrupted.
+pub struct Group {
+    pgid: Option<u32>,
+    live: bool,
+}
+
+impl Group {
+    /// Start `cmd` in a group of its own.
+    pub fn spawn(cmd: &mut Command) -> std::io::Result<(tokio::process::Child, Group)> {
+        #[cfg(unix)]
+        cmd.process_group(0);
+        let child = cmd.kill_on_drop(true).spawn()?;
+        let group = Group { pgid: child.id(), live: true };
+        Ok((child, group))
+    }
+
+    /// The command and what it started are gone. An empty group's id may
+    /// come to name an unrelated process, so it is no longer signalled.
+    pub fn release(&mut self) {
+        self.live = false;
+    }
+}
+
+impl Drop for Group {
+    fn drop(&mut self) {
+        if let (true, Some(pgid)) = (self.live, self.pgid) {
+            kill_group(pgid);
+        }
+    }
+}
+
 /// Kill a process group as a whole, so that a command's children go with it.
 pub(crate) fn kill_group(pgid: u32) {
     // 0 and 1 would address our own group and every process there is.
