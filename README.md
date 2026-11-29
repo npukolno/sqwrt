@@ -87,6 +87,10 @@ The model reads with `read_file`, `glob` and `grep`, changes files with
   `kill_shell` stops it and everything it started. Up to 30 kB of unread
   output is kept, the latest. Background commands go through the same
   sandbox and approval as any other and are killed when the session ends.
+  A command run the usual way is stopped with everything it started when
+  it times out or you interrupt it, and does not wait for a child it left
+  printing behind: that child is stopped too, so a server belongs in
+  `background`.
 - `web_fetch` reads a public http(s) page as Markdown, and text or JSON as
   it is: 20,000 characters by default, up to 100,000 with `max_chars`. It
   follows up to 5 redirects, gives up after 30 s and reads at most 5 MB.

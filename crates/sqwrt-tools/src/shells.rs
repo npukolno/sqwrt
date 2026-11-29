@@ -166,16 +166,24 @@ impl Shells {
 
 impl Proc {
     fn kill(&self) {
-        #[cfg(unix)]
-        if let Some(pgid) = self.pgid.and_then(|p| i32::try_from(p).ok()) {
-            // SAFETY: kill(2) takes plain integers and touches no memory of ours.
-            unsafe {
-                libc::kill(-pgid, libc::SIGKILL);
-            }
+        if let Some(pgid) = self.pgid {
+            kill_group(pgid);
         }
-        #[cfg(not(unix))]
-        let _ = self.pgid;
     }
+}
+
+/// Kill a process group as a whole, so that a command's children go with it.
+pub(crate) fn kill_group(pgid: u32) {
+    // 0 and 1 would address our own group and every process there is.
+    #[cfg(unix)]
+    if let Some(pgid) = i32::try_from(pgid).ok().filter(|p| *p > 1) {
+        // SAFETY: kill(2) takes plain integers and touches no memory of ours.
+        unsafe {
+            libc::kill(-pgid, libc::SIGKILL);
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = pgid;
 }
 
 impl Drop for Proc {

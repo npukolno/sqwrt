@@ -194,15 +194,20 @@ impl ToolRegistry {
 }
 
 /// Cut `s` to at most `max` bytes on a char boundary, noting how much was dropped.
-pub(crate) fn truncate(mut s: String, max: usize) -> String {
-    if s.len() <= max {
+pub(crate) fn truncate(s: String, max: usize) -> String {
+    truncate_counting(s, max, 0)
+}
+
+/// [`truncate`] for text whose source went on for `unseen` more bytes that were never kept.
+pub(crate) fn truncate_counting(mut s: String, max: usize, unseen: usize) -> String {
+    if s.len() <= max && unseen == 0 {
         return s;
     }
-    let mut cut = max;
+    let mut cut = max.min(s.len());
     while !s.is_char_boundary(cut) {
         cut -= 1;
     }
-    let dropped = s.len() - cut;
+    let dropped = s.len() - cut + unseen;
     s.truncate(cut);
     s.push_str(&format!("\n… [truncated {dropped} bytes]"));
     s
