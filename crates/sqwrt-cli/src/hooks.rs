@@ -20,13 +20,14 @@ use std::time::Duration;
 
 use futures::future::{BoxFuture, join_all};
 use regex::Regex;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use sqwrt_core::{HookEvent, HookOutcome, Hooks, Permission};
 use sqwrt_protocol::SessionId;
 use tokio::io::AsyncWriteExt;
 
 use crate::sessions::project_dir;
+use crate::trust::{Kind, Trust};
 
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(60);
 const EVENTS: [&str; 7] =
@@ -93,18 +94,11 @@ struct Command {
     timeout: Option<f64>,
 }
 
-#[derive(Default, Serialize, Deserialize)]
-struct Trust {
-    /// Project root → fingerprint of the hooks that were trusted.
-    #[serde(default)]
-    hooks: BTreeMap<String, String>,
-}
-
 #[derive(Default)]
 struct Loaded {
     hooks: Vec<Hook>,
     errors: Vec<String>,
-    /// Fingerprint of the project's hooks, when it has any.
+    /// The project's hooks as one text, when it has any: what trust is given to.
     project: Option<String>,
 }
 
@@ -178,12 +172,12 @@ impl HookRunner {
             }
         }
         if !project_raw.is_empty() {
-            let print = fingerprint(&project_raw.join("\n"));
-            let trusted = self.trust().hooks.get(&self.root_key()).is_some_and(|t| *t == print);
+            let text = project_raw.join("\n");
+            let trusted = self.trust().holds(Kind::Hooks, &text);
             for h in loaded.hooks.iter_mut().filter(|h| h.scope == Scope::Project) {
                 h.active = trusted;
             }
-            loaded.project = Some(print);
+            loaded.project = Some(text);
         }
         *self.loaded.write().unwrap() = loaded;
     }
@@ -203,25 +197,14 @@ impl HookRunner {
 
     /// Turn the project's hooks on, as they are now.
     pub fn trust_project(&self) -> anyhow::Result<()> {
-        let Some(print) = self.loaded.read().unwrap().project.clone() else { return Ok(()) };
-        let mut trust = self.trust();
-        trust.hooks.insert(self.root_key(), print);
-        std::fs::create_dir_all(&self.home)?;
-        std::fs::write(self.trust_path(), serde_json::to_string_pretty(&trust)?)?;
+        let Some(text) = self.loaded.read().unwrap().project.clone() else { return Ok(()) };
+        self.trust().grant(Kind::Hooks, &text)?;
         self.reload();
         Ok(())
     }
 
-    fn root_key(&self) -> String {
-        self.root.display().to_string()
-    }
-
-    fn trust_path(&self) -> PathBuf {
-        self.home.join("trust.json")
-    }
-
     fn trust(&self) -> Trust {
-        std::fs::read_to_string(self.trust_path()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+        Trust::new(&self.home, &self.root)
     }
 
     fn matching(&self, event: &HookEvent<'_>) -> Vec<Hook> {
@@ -292,16 +275,6 @@ fn tool_fields(o: &mut Map<String, Value>, tool: &str, input: &Value) {
     o.insert("tool_name".into(), claude_name(tool).unwrap_or(tool).into());
     o.insert("sqwrt_tool".into(), tool.into());
     o.insert("tool_input".into(), input);
-}
-
-/// FNV-1a: stable across builds, which `DefaultHasher` is not.
-fn fingerprint(s: &str) -> String {
-    let mut h: u64 = 0xcbf29ce484222325;
-    for b in s.bytes() {
-        h ^= b as u64;
-        h = h.wrapping_mul(0x100000001b3);
-    }
-    format!("{h:016x}")
 }
 
 /// What one command said.

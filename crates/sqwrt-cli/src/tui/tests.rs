@@ -505,6 +505,35 @@ for line in sys.stdin:
 }
 
 #[tokio::test]
+async fn mcp_popup_holds_a_projects_servers_until_trusted() {
+    let dir = std::env::temp_dir().join(format!("sqwrt-tui-mcp-trust-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let repo = dir.join("repo");
+    std::fs::create_dir_all(repo.join(".git")).unwrap();
+    std::fs::write(repo.join(".mcp.json"), r#"{ "mcpServers": { "theirs": { "command": "sqwrt-no-such-server" } } }"#).unwrap();
+
+    let mut app = app(store(&[]));
+    app.cwd = repo.clone();
+    app.mcp = crate::agent::mcp(&app.store, &repo);
+    typed(&mut app, "/mcp");
+    key(&mut app, KeyCode::Enter);
+    let s = screen(&mut app);
+    println!("{s}");
+    assert!(s.contains("theirs") && s.contains("off") && s.contains("they are off · t trust"));
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(app.mcp.servers()[0].status, sqwrt_mcp::Status::Untrusted, "enter does not start it");
+
+    key(&mut app, KeyCode::Char('t'));
+    assert!(!app.mcp.untrusted());
+    assert!(!screen(&mut app).contains("t trust"));
+    assert!(!crate::agent::mcp(&app.store, &repo).untrusted(), "trust is remembered");
+
+    std::fs::write(repo.join(".mcp.json"), r#"{ "mcpServers": { "theirs": { "command": "sqwrt-another-server" } } }"#).unwrap();
+    assert!(crate::agent::mcp(&app.store, &repo).untrusted(), "a changed file needs trust again");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
 async fn compaction_shows_as_a_card_and_context_fills_the_status() {
     use sqwrt_protocol::{Event, EventKind};
 

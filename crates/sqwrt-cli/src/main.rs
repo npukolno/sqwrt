@@ -9,6 +9,7 @@ mod sessions;
 mod signin;
 mod skills;
 mod trail;
+mod trust;
 mod tui;
 
 use std::io::IsTerminal;

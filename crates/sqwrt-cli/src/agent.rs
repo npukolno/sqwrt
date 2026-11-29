@@ -17,6 +17,7 @@ use crate::hooks::HookRunner;
 use crate::sandbox::Off;
 use crate::sessions::Sessions;
 use crate::trail::{MarkDeadEnd, Trail};
+use crate::trust::{self, Kind, Trust};
 
 const MAX_TOKENS: u32 = 8192;
 
@@ -96,9 +97,11 @@ impl Journal for Journals {
     }
 }
 
-/// Connect to the MCP servers configured for `cwd`, in the background.
+/// Connect to the MCP servers configured for `cwd`, in the background; to
+/// the project's own only when the user trusted its `.mcp.json` as it is.
 pub fn mcp(store: &Store, cwd: &std::path::Path) -> Arc<Mcp> {
-    Mcp::start(store.dir(), cwd)
+    let trust = Trust::new(store.dir(), trust::project_root(cwd));
+    Mcp::start(store.dir(), cwd, |file| trust.holds(Kind::Mcp, file))
 }
 
 /// The hooks configured for `cwd`.

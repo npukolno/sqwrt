@@ -30,6 +30,8 @@ const MAX_NAME: usize = 64;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Status {
+    /// From a project's `.mcp.json` the user has not trusted: not started.
+    Untrusted,
     Connecting,
     Ready,
     Failed(String),
@@ -64,39 +66,80 @@ pub struct Mcp {
     cwd: PathBuf,
     servers: Mutex<Vec<Server>>,
     errors: Vec<String>,
+    /// The project's `.mcp.json` as it was read: its path and text.
+    project: Option<(PathBuf, String)>,
 }
 
 impl Mcp {
-    /// Read the server config visible from `cwd` and start connecting to
-    /// every server. Needs a tokio runtime.
-    pub fn start(home: &Path, cwd: &Path) -> Arc<Self> {
-        let (servers, errors) = config::load(home, cwd);
-        Self::with_servers(servers, errors, cwd)
+    /// Read the server config visible from `cwd` and start connecting to the
+    /// user's own servers. A project's `.mcp.json` is code from the
+    /// repository: its servers start only if `trusted` says yes to the
+    /// file's text, and otherwise wait for [`Mcp::trust_project`]. Needs a
+    /// tokio runtime.
+    pub fn start(home: &Path, cwd: &Path, trusted: impl FnOnce(&str) -> bool) -> Arc<Self> {
+        let config::Loaded { servers, errors, project } = config::load(home, cwd);
+        let mcp = Self::build(servers, errors, project, cwd);
+        if mcp.project_file().is_some_and(trusted) {
+            mcp.trust_project();
+        }
+        mcp
     }
 
     pub fn with_servers(servers: Vec<ServerConfig>, errors: Vec<String>, cwd: &Path) -> Arc<Self> {
-        let mcp = Arc::new(Self {
-            cwd: cwd.to_owned(),
-            servers: Mutex::new(
-                servers
-                    .into_iter()
-                    .map(|config| Server {
-                        config,
-                        status: Status::Connecting,
-                        conn: None,
-                        tools: Vec::new(),
-                        version: None,
-                        generation: 0,
-                    })
-                    .collect(),
-            ),
-            errors,
-        });
-        let n = mcp.servers.lock().unwrap().len();
-        for i in 0..n {
+        Self::build(servers, errors, None, cwd)
+    }
+
+    fn build(
+        servers: Vec<ServerConfig>,
+        errors: Vec<String>,
+        project: Option<(PathBuf, String)>,
+        cwd: &Path,
+    ) -> Arc<Self> {
+        let held = |config: &ServerConfig| project.as_ref().is_some_and(|(path, _)| *path == config.origin);
+        let servers: Vec<Server> = servers
+            .into_iter()
+            .map(|config| Server {
+                status: if held(&config) { Status::Untrusted } else { Status::Connecting },
+                config,
+                conn: None,
+                tools: Vec::new(),
+                version: None,
+                generation: 0,
+            })
+            .collect();
+        let start: Vec<usize> = (0..servers.len()).filter(|i| servers[*i].status == Status::Connecting).collect();
+        let mcp = Arc::new(Self { cwd: cwd.to_owned(), servers: Mutex::new(servers), errors, project });
+        for i in start {
             Self::connect(&mcp, i, 0);
         }
         mcp
+    }
+
+    /// The text of the project's `.mcp.json`, when it names servers: what
+    /// trust is given to.
+    pub fn project_file(&self) -> Option<&str> {
+        self.project.as_ref().map(|(_, text)| text.as_str())
+    }
+
+    /// The project has servers that are off until trusted.
+    pub fn untrusted(&self) -> bool {
+        self.servers.lock().unwrap().iter().any(|s| s.status == Status::Untrusted)
+    }
+
+    /// Start the project's servers, as its `.mcp.json` was when it was read.
+    pub fn trust_project(self: &Arc<Self>) {
+        let mut servers = self.servers.lock().unwrap();
+        let mut start = Vec::new();
+        for (i, s) in servers.iter_mut().enumerate().filter(|(_, s)| s.status == Status::Untrusted) {
+            // Only now may the repository's file read the environment.
+            s.config.transport = s.config.transport.expanded();
+            s.status = Status::Connecting;
+            start.push((i, s.generation));
+        }
+        drop(servers);
+        for (i, generation) in start {
+            Self::connect(self, i, generation);
+        }
     }
 
     /// Problems with the config files themselves.
@@ -130,6 +173,9 @@ impl Mcp {
         let mut servers = self.servers.lock().unwrap();
         let Some(i) = servers.iter().position(|s| s.config.name == name) else { return };
         let s = &mut servers[i];
+        if s.status == Status::Untrusted {
+            return;
+        }
         s.generation += 1;
         s.status = Status::Connecting;
         s.conn = None;

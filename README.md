@@ -217,6 +217,10 @@ or bypass is on. `/mcp` shows each server's state, tools or error, and
 reconnects one with enter. A one-shot `sqwrt "prompt"` waits up to 30 s for
 servers before it starts.
 
+A project's `.mcp.json` is code from the repository, so its servers stay
+off, and its `${VAR}`s unread, until you press `t` in `/mcp`; changing the
+file asks again.
+
 ### Hooks
 
 Hooks are shell commands run at points of the agent loop, configured as in

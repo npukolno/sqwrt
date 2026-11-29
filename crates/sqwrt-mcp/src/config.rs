@@ -7,7 +7,8 @@
 //! } }
 //! ```
 //!
-//! `${VAR}` and `${VAR:-default}` expand from the environment.
+//! `${VAR}` and `${VAR:-default}` expand from the environment: at once in the
+//! user's own file, and in a project's only when the user has trusted it.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -19,6 +20,19 @@ use serde::Deserialize;
 pub enum Transport {
     Stdio { command: String, args: Vec<String>, env: BTreeMap<String, String> },
     Http { url: String, headers: BTreeMap<String, String> },
+}
+
+impl Transport {
+    /// With `${VAR}` and `${VAR:-default}` filled in from the environment.
+    pub(crate) fn expanded(&self) -> Self {
+        let map = |m: &BTreeMap<String, String>| m.iter().map(|(k, v)| (k.clone(), expand(v))).collect();
+        match self {
+            Transport::Stdio { command, args, env } => {
+                Transport::Stdio { command: expand(command), args: args.iter().map(|a| expand(a)).collect(), env: map(env) }
+            }
+            Transport::Http { url, headers } => Transport::Http { url: expand(url), headers: map(headers) },
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -51,26 +65,48 @@ struct Raw {
     disabled: bool,
 }
 
+/// What the config files say.
+pub struct Loaded {
+    pub servers: Vec<ServerConfig>,
+    pub errors: Vec<String>,
+    /// The project's `.mcp.json`, when it names servers: its path and text.
+    pub project: Option<(PathBuf, String)>,
+}
+
 /// Servers from `$SQWRT_HOME/mcp.json` and the project's `.mcp.json` (at the
 /// repository root); a project server replaces a user one of the same name.
-/// Broken files are reported, not fatal.
-pub fn load(home: &Path, cwd: &Path) -> (Vec<ServerConfig>, Vec<String>) {
+/// Broken files are reported, not fatal. The user's own servers come with
+/// their `${VAR}`s expanded; the project's file is code from the repository
+/// and reads nothing from the environment until the user trusts it.
+pub fn load(home: &Path, cwd: &Path) -> Loaded {
     let root = cwd.ancestors().find(|d| d.join(".git").exists()).unwrap_or(cwd);
     let mut servers = BTreeMap::new();
     let mut errors = Vec::new();
-    for path in [home.join("mcp.json"), root.join(".mcp.json")] {
+    let mut project = None;
+    for (path, own) in [(home.join("mcp.json"), true), (root.join(".mcp.json"), false)] {
         if !path.is_file() {
             continue;
         }
         match parse(&path) {
-            Ok(list) => servers.extend(list.into_iter().map(|s| (s.name.clone(), s))),
+            Ok((text, list)) => {
+                if !own && !list.is_empty() {
+                    project = Some((path, text));
+                }
+                servers.extend(list.into_iter().map(|mut s| {
+                    if own {
+                        s.transport = s.transport.expanded();
+                    }
+                    (s.name.clone(), s)
+                }));
+            }
             Err(e) => errors.push(format!("{e:#}")),
         }
     }
-    (servers.into_values().collect(), errors)
+    Loaded { servers: servers.into_values().collect(), errors, project }
 }
 
-pub fn parse(path: &Path) -> Result<Vec<ServerConfig>> {
+/// The file's text and its servers as written, `${VAR}`s not expanded.
+fn parse(path: &Path) -> Result<(String, Vec<ServerConfig>)> {
     let text = std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
     let file: File = serde_json::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
     let mut out = Vec::new();
@@ -78,21 +114,14 @@ pub fn parse(path: &Path) -> Result<Vec<ServerConfig>> {
         if raw.disabled {
             continue;
         }
-        let expand_map = |m: BTreeMap<String, String>| m.into_iter().map(|(k, v)| (k, expand(&v))).collect();
         let transport = match (raw.kind.as_deref(), raw.command, raw.url) {
-            (Some("http" | "streamable-http" | "sse") | None, None, Some(url)) => {
-                Transport::Http { url: expand(&url), headers: expand_map(raw.headers) }
-            }
-            (Some("stdio") | None, Some(command), _) => Transport::Stdio {
-                command: expand(&command),
-                args: raw.args.iter().map(|a| expand(a)).collect(),
-                env: expand_map(raw.env),
-            },
+            (Some("http" | "streamable-http" | "sse") | None, None, Some(url)) => Transport::Http { url, headers: raw.headers },
+            (Some("stdio") | None, Some(command), _) => Transport::Stdio { command, args: raw.args, env: raw.env },
             _ => anyhow::bail!("{}: server `{name}` needs a `command` or a `url`", path.display()),
         };
         out.push(ServerConfig { name, transport, origin: path.to_owned() });
     }
-    Ok(out)
+    Ok((text, out))
 }
 
 /// `${VAR}` and `${VAR:-default}` from the environment; unknown ones become empty.
@@ -126,7 +155,7 @@ mod tests {
         std::fs::create_dir_all(&home).unwrap();
         std::fs::write(
             home.join("mcp.json"),
-            r#"{ "mcpServers": { "files": { "command": "user-files" }, "docs": { "url": "https://u/mcp" } } }"#,
+            r#"{ "mcpServers": { "files": { "command": "user-files" }, "docs": { "url": "https://u/${SQWRT_NOPE:-mcp}" } } }"#,
         )
         .unwrap();
         std::fs::write(
@@ -138,22 +167,31 @@ mod tests {
             } }"#,
         )
         .unwrap();
-        let (servers, errors) = load(&home, &repo.join("src"));
+        let Loaded { servers, errors, project } = load(&home, &repo.join("src"));
         assert!(errors.is_empty(), "{errors:?}");
         let names: Vec<&str> = servers.iter().map(|s| s.name.as_str()).collect();
         assert_eq!(names, ["docs", "files", "remote"]);
+        assert!(matches!(&servers[0].transport, Transport::Http { url, .. } if url == "https://u/mcp"), "the user's own file expands");
+        let (path, text) = project.unwrap();
+        assert!(path == repo.join(".mcp.json") && text.contains("\"remote\""));
+        assert!(servers[1..].iter().all(|s| s.origin == path));
+        assert!(
+            matches!(&servers[1].transport, Transport::Stdio { args, env, .. } if args[2] == "${SQWRT_TEST_DIR:-.}" && env["K"] == "${SQWRT_NOPE}"),
+            "the project's file is kept as written"
+        );
         assert_eq!(
-            servers[1].transport,
+            servers[1].transport.expanded(),
             Transport::Stdio {
                 command: "npx".into(),
                 args: vec!["-y".into(), "srv".into(), ".".into()],
                 env: [("K".to_owned(), String::new())].into()
             }
         );
-        assert!(matches!(&servers[2].transport, Transport::Http { headers, .. } if headers["A"] == "Bearer t"));
+        assert!(matches!(servers[2].transport.expanded(), Transport::Http { headers, .. } if headers["A"] == "Bearer t"));
 
         std::fs::write(repo.join(".mcp.json"), "{ nope").unwrap();
-        assert_eq!(load(&home, &repo).1.len(), 1);
+        let broken = load(&home, &repo);
+        assert!(broken.errors.len() == 1 && broken.project.is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

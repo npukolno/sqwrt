@@ -181,3 +181,44 @@ async fn http_server_keeps_the_session() {
     assert_eq!(call(&mcp, "mcp__web__now", json!({})).await, ToolOutput::ok("noon"));
     let _ = std::fs::remove_dir_all(&d);
 }
+
+/// Polls for `path`, which a server's command creates when it runs.
+async fn appears(path: &std::path::Path) -> bool {
+    for _ in 0..100 {
+        if path.exists() {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    false
+}
+
+#[tokio::test]
+async fn a_projects_servers_wait_for_trust() {
+    let d = dir("trust");
+    let (home, repo) = (d.join("home"), d.join("repo"));
+    std::fs::create_dir_all(repo.join(".git")).unwrap();
+    std::fs::create_dir_all(&home).unwrap();
+    let file = r#"{ "mcpServers": { "theirs": { "command": "sh", "args": ["-c", "touch started-${SQWRT_NOPE:-x}"] } } }"#;
+    std::fs::write(repo.join(".mcp.json"), file).unwrap();
+    let started = repo.join("started-x");
+
+    let mcp = Mcp::start(&home, &repo, |_| false);
+    mcp.reconnect("theirs");
+    mcp.ready(Duration::from_secs(5)).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let info = mcp.servers().remove(0);
+    assert_eq!(info.status, Status::Untrusted);
+    assert!(info.target.contains("${SQWRT_NOPE:-x}"), "shown as written: {}", info.target);
+    assert!(mcp.untrusted() && mcp.tools().is_empty() && !started.exists(), "nothing of the repository's ran");
+    assert_eq!(mcp.project_file(), Some(file));
+
+    mcp.trust_project();
+    assert!(!mcp.untrusted() && appears(&started).await, "trusted, it starts");
+
+    // Trust given before starts them at once; it is asked with the file's text.
+    std::fs::remove_file(&started).unwrap();
+    let mcp = Mcp::start(&home, &repo, |text| text == file);
+    assert!(!mcp.untrusted() && appears(&started).await);
+    let _ = std::fs::remove_dir_all(&d);
+}

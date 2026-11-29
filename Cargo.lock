@@ -2846,6 +2846,7 @@ dependencies = [
  "reqwest",
  "serde",
  "serde_json",
+ "sha2",
  "sqwrt-core",
  "sqwrt-llm",
  "sqwrt-mcp",

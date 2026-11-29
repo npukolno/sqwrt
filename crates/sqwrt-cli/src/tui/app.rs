@@ -345,8 +345,14 @@ impl App {
         };
 
         app.skills = crate::skills::discover(app.store.dir(), &app.cwd);
-        if app.hooks.untrusted() {
-            app.toast("this project has hooks — /hooks to review and turn them on", Level::Info);
+        let waiting = match (app.hooks.untrusted(), app.mcp.untrusted()) {
+            (true, true) => Some("this project has hooks and MCP servers — /hooks and /mcp to review and turn them on"),
+            (true, false) => Some("this project has hooks — /hooks to review and turn them on"),
+            (false, true) => Some("this project has MCP servers — /mcp to review and turn them on"),
+            (false, false) => None,
+        };
+        if let Some(text) = waiting {
+            app.toast(text, Level::Info);
         }
         let config = app.store.load_config()?;
         app.has_providers = !config.providers.is_empty();
@@ -1815,7 +1821,22 @@ impl App {
                 let i = *sel;
                 self.reconnect_mcp(i);
             }
+            KeyCode::Char('t') => self.trust_mcp(),
             _ => {}
+        }
+    }
+
+    /// Start the project's servers, and remember its `.mcp.json` as trusted.
+    fn trust_mcp(&mut self) {
+        let mcp = self.mcp.clone();
+        let Some(file) = mcp.project_file().filter(|_| mcp.untrusted()) else { return };
+        let trust = crate::trust::Trust::new(self.store.dir(), crate::trust::project_root(&self.cwd));
+        match trust.grant(crate::trust::Kind::Mcp, file) {
+            Ok(()) => {
+                mcp.trust_project();
+                self.toast("project MCP servers are on", Level::Info);
+            }
+            Err(e) => self.toast(format!("could not save trust: {e:#}"), Level::Error),
         }
     }
 
@@ -2456,6 +2477,7 @@ impl App {
                 }
             }
             Hit::Submit if matches!(self.overlay, Some(Overlay::Hooks(_))) => self.trust_hooks(),
+            Hit::Submit if matches!(self.overlay, Some(Overlay::Mcp(_))) => self.trust_mcp(),
             Hit::Submit => {
                 if self.providers().is_some_and(|d| matches!(d.view, View::Risk(_))) {
                     self.activate_risk();

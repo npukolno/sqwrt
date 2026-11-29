@@ -36,11 +36,14 @@ pub async fn run(store: &Store, model: Option<String>, prompt: Option<String>, y
     for e in mcp.config_errors() {
         eprintln!("mcp: {e}");
     }
+    if mcp.untrusted() {
+        eprintln!("mcp: this project's servers are off until you trust them — review them with /mcp in the TUI");
+    }
     for s in mcp.servers() {
         match &s.status {
             sqwrt_mcp::Status::Failed(why) => eprintln!("mcp: {}: {why}", s.name),
             sqwrt_mcp::Status::Connecting => eprintln!("mcp: {}: still connecting after 30s", s.name),
-            sqwrt_mcp::Status::Ready => {}
+            sqwrt_mcp::Status::Ready | sqwrt_mcp::Status::Untrusted => {}
         }
     }
     let mut agent = agent::build(resolver, &shared, &model_ref, cwd)?;

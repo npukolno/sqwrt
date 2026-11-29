@@ -593,6 +593,7 @@ fn mcp(app: &App, selected: usize, width: usize) -> Body {
                 }),
             ),
             Status::Failed(_) => (Span::styled("✕", theme::fg(ERR)), Span::styled("failed", theme::fg(ERR))),
+            Status::Untrusted => (Span::styled("○", theme::fg(MUTED)), dim("off")),
         };
         let scope = if s.origin.file_name().is_some_and(|f| f == ".mcp.json") { "project" } else { "user" };
         let tag = format!("{scope:>9}");
@@ -619,6 +620,7 @@ fn mcp(app: &App, selected: usize, width: usize) -> Body {
             Status::Ready if s.tools.is_empty() => ("no tools".to_owned(), theme::fg(MUTED)),
             Status::Ready => (s.tools.join(", "), theme::fg(TEXT)),
             Status::Connecting => (String::new(), theme::fg(MUTED)),
+            Status::Untrusted => ("not started: it comes with the repository".to_owned(), theme::fg(MUTED)),
         };
         let mut lines = super::wrap::wrap(Line::from(Span::styled(text, style)), width, 0);
         if lines.len() > MCP_DETAIL {
@@ -634,7 +636,16 @@ fn mcp(app: &App, selected: usize, width: usize) -> Body {
         b.line(Line::from(Span::styled(cut(e, width), theme::fg(ERR))));
     }
     b.blank();
-    b.line(Line::from(dim("enter reconnects · from .mcp.json and ~/.config/sqwrt/mcp.json")));
+    if app.mcp.untrusted() {
+        b.line(Line::from(vec![
+            dim("project servers run repo code, so they are off · "),
+            Span::styled("t", theme::bold(ACCENT)),
+            dim(" trust"),
+        ]));
+        b.hits.push((b.y() - 1, 0, u16::MAX, Hit::Submit));
+    } else {
+        b.line(Line::from(dim("enter reconnects · from .mcp.json and ~/.config/sqwrt/mcp.json")));
+    }
     b
 }
 
