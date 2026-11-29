@@ -39,7 +39,16 @@ pub struct TaskTool {
     defs: Vec<AgentDef>,
     factory: AgentFactory,
     description: String,
+    /// The `provider/model`s a subagent may be put on; asked each time, since
+    /// providers come and go while a session runs.
+    models: Option<Models>,
 }
+
+/// Lists the connected models, as `provider/model`.
+pub type Models = Arc<dyn Fn() -> Vec<String> + Send + Sync>;
+
+/// How many models the tool's schema names before it only counts them.
+const MODELS_SHOWN: usize = 30;
 
 impl TaskTool {
     pub fn new(defs: Vec<AgentDef>, factory: AgentFactory) -> Self {
@@ -57,7 +66,24 @@ impl TaskTool {
             defs,
             factory,
             description,
+            models: None,
         }
+    }
+
+    /// Let the model put a subagent on another connected model when the
+    /// user asks for one.
+    pub fn with_models(mut self, models: Models) -> Self {
+        self.models = Some(models);
+        self
+    }
+}
+
+/// `names`, the first few by name and the rest by count.
+fn some_of(names: &[String]) -> String {
+    let shown = names.iter().take(MODELS_SHOWN).map(String::as_str).collect::<Vec<_>>().join(", ");
+    match names.len().saturating_sub(MODELS_SHOWN) {
+        0 => shown,
+        more => format!("{shown} and {more} more"),
     }
 }
 
@@ -67,6 +93,7 @@ struct Input {
     description: String,
     prompt: String,
     subagent_type: Option<String>,
+    model: Option<String>,
 }
 
 /// Takes a child's op channel back out of the parent's list when the
@@ -96,7 +123,7 @@ impl Tool for TaskTool {
 
     fn input_schema(&self) -> Value {
         let names: Vec<&str> = self.defs.iter().map(|d| d.name.as_str()).collect();
-        json!({
+        let mut schema = json!({
             "type": "object",
             "properties": {
                 "description": { "type": "string", "description": "What it is for, in 3-6 words" },
@@ -104,7 +131,19 @@ impl Tool for TaskTool {
                 "subagent_type": { "type": "string", "enum": names, "description": "Which agent; general-purpose when omitted" }
             },
             "required": ["description", "prompt"]
-        })
+        });
+        // Which model does the work is the user's choice, not something to optimize.
+        if let Some(models) = self.models.as_ref().map(|m| m()).filter(|m| !m.is_empty()) {
+            schema["properties"]["model"] = json!({
+                "type": "string",
+                "description": format!(
+                    "Run the subagent on another connected model, as `provider/model`. Only when the user asked for \
+                     a particular model for it; left out, it runs on yours. Connected: {}.",
+                    some_of(&models)
+                ),
+            });
+        }
+        schema
     }
 
     /// The subagent's own tool calls ask for permission themselves.
@@ -129,6 +168,19 @@ impl Tool for TaskTool {
                 .or_else(|| self.defs.first())
             else {
                 return ToolOutput::err("no agents are defined");
+            };
+            // A model asked for by name replaces the definition's own.
+            let chosen;
+            let def = match input.model.as_deref().map(str::trim).filter(|m| !m.is_empty()) {
+                Some(model) => {
+                    let connected = self.models.as_ref().map(|m| m()).unwrap_or_default();
+                    if !connected.iter().any(|c| c == model) {
+                        return ToolOutput::err(format!("`{model}` is not a connected model. Connected: {}", some_of(&connected)));
+                    }
+                    chosen = AgentDef { model: Some(model.to_owned()), ..def.clone() };
+                    &chosen
+                }
+                None => def,
             };
             let mut agent = match (self.factory)(def, link.provider.clone(), link.model.clone()) {
                 Ok(a) => a,

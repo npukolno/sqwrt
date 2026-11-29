@@ -156,7 +156,13 @@ pub fn build(resolver: Arc<StoreResolver>, shared: &Shared, model_ref: &str, cwd
     let factory: AgentFactory = Arc::new(move |def, provider, model| {
         subagent(&resolver, &shared_for_children, def, provider, model, &dir)
     });
-    agent.tools.register(Arc::new(TaskTool::new(defs, factory)));
+    // Every model of every provider, as the store has them now.
+    let store = resolver.store.clone();
+    let models: sqwrt_core::Models = Arc::new(move || {
+        let config = store.load_config().unwrap_or_default();
+        config.providers.iter().flat_map(|p| p.models.iter().map(move |m| format!("{}/{}", p.id, m.id))).collect()
+    });
+    agent.tools.register(Arc::new(TaskTool::new(defs, factory).with_models(models)));
     Ok(agent)
 }
 

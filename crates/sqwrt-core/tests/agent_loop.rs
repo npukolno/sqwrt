@@ -560,13 +560,15 @@ fn task_tool(provider: Option<Arc<dyn Provider>>) -> Arc<sqwrt_core::TaskTool> {
         model: None,
         source: "built-in",
     };
-    let factory: sqwrt_core::AgentFactory = Arc::new(move |_def, parent_provider, model| {
+    let factory: sqwrt_core::AgentFactory = Arc::new(move |def, parent_provider, model| {
         let (mut a, _) = agent(vec![], None);
         a.provider = provider.clone().unwrap_or(parent_provider);
-        a.model = model;
+        // A definition's own model wins over the parent's, as in the real factory.
+        a.model = def.model.clone().unwrap_or(model);
         Ok(a)
     });
-    Arc::new(TaskTool::new(vec![def("general-purpose"), def("explore")], factory))
+    let connected: sqwrt_core::Models = Arc::new(|| vec!["or/small".into(), "or/large".into()]);
+    Arc::new(TaskTool::new(vec![def("general-purpose"), def("explore")], factory).with_models(connected))
 }
 
 #[tokio::test]
@@ -1153,4 +1155,39 @@ async fn tools_run_side_by_side_can_call_tools_too() {
         })
         .collect();
     assert_eq!(relayed, ["relayed (error: false, can nest: true): one\n", "relayed (error: false, can nest: true): two\n"]);
+}
+
+#[tokio::test]
+async fn a_subagent_runs_on_another_connected_model_when_asked() {
+    let task = |id: &str, model: &str| tool_use(id, "task", json!({ "description": "look", "prompt": "look around", "model": model }));
+    let (mut a, requests) = agent(
+        vec![
+            vec![task("t1", "or/large"), done(StopReason::ToolUse)],
+            vec![text("looked"), done(StopReason::EndTurn)],
+            vec![task("t2", "elsewhere/model"), done(StopReason::ToolUse)],
+            vec![text("ok"), done(StopReason::EndTurn)],
+        ],
+        None,
+    );
+    let tool = task_tool(None);
+    let schema = sqwrt_tools::Tool::input_schema(tool.as_ref());
+    assert!(schema["properties"]["model"]["description"].as_str().unwrap().contains("Connected: or/small, or/large."));
+    a.tools.register(tool);
+    let (tx, mut rx) = unbounded_channel();
+    let s = a.spawn(tx, None);
+    next(&mut rx).await;
+    s.ops.send(Op::UserInput { text: "use the large one for it".into(), images: vec![] }).unwrap();
+    loop {
+        let ev = tokio::time::timeout(Duration::from_secs(5), rx.recv()).await.expect("stuck").unwrap();
+        if ev.session == s.id && matches!(ev.kind, EventKind::TurnComplete | EventKind::TurnAborted { .. }) {
+            break;
+        }
+    }
+    let reqs = requests.lock().unwrap();
+    let models: Vec<&str> = reqs.iter().map(|r| r.model.as_str()).collect();
+    assert_eq!(models, ["test-model", "or/large", "test-model", "test-model"], "the subagent's request went to the model asked for");
+    let refused = reqs[3].messages.iter().flat_map(|m| &m.content).any(
+        |b| matches!(b, ContentBlock::ToolResult { content, is_error: true, .. } if content.contains("`elsewhere/model` is not a connected model. Connected: or/small, or/large")),
+    );
+    assert!(refused, "a model that is not connected is refused, with what there is");
 }

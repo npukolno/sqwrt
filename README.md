@@ -222,6 +222,11 @@ Code's `.claude/agents/` work too): frontmatter `name`, `description`,
 optional `tools` (sqwrt's or Claude's names) and `model`
 (`provider/model`), then the instructions. `/agents` lists them.
 
+A subagent runs on the session's model unless its definition names
+another. Say which model you want for a piece of work ("search with
+`or/small`") and the model passes that on with the task; it does not pick
+models by itself, and only one of a connected provider's is accepted.
+
 ### MCP servers
 
 Servers come from the project's `.mcp.json` (at the repository root) and
