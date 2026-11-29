@@ -40,20 +40,23 @@ app.connect("activate", activate)
 app.run(None)
 "#;
 
-/// Closes the window and puts the pointer back, however the test ends.
+/// Closes the window, puts the pointer back and removes the test's files,
+/// however the test ends.
 struct Tidy {
-    log: PathBuf,
+    dir: PathBuf,
     pointer: (i32, i32),
 }
 
 impl Drop for Tidy {
     fn drop(&mut self) {
-        let logged = std::fs::read_to_string(&self.log).unwrap_or_default();
+        // The window wrote its process id first thing.
+        let logged = std::fs::read_to_string(self.dir.join("log")).unwrap_or_default();
         if let Some(pid) = logged.lines().find_map(|l| l.strip_prefix("pid ")) {
             let _ = std::process::Command::new("kill").arg(pid).status();
         }
         let (x, y) = self.pointer;
         let _ = std::process::Command::new("hyprctl").args(["dispatch", "movecursor", &x.to_string(), &y.to_string()]).output();
+        let _ = std::fs::remove_dir_all(&self.dir);
     }
 }
 
@@ -82,7 +85,7 @@ async fn the_pointer_and_keyboard_reach_a_window() {
     let (script, log) = (dir.join("window.py"), dir.join("log"));
     std::fs::write(&script, WINDOW).unwrap();
     let (px, py) = desktop.pointer().await.unwrap();
-    let _tidy = Tidy { log: log.clone(), pointer: (px as i32, py as i32) };
+    let _tidy = Tidy { dir: dir.clone(), pointer: (px as i32, py as i32) };
 
     let start = format!("[float; size 400 300; center] python3 {} {}", script.display(), log.display());
     assert!(std::process::Command::new("hyprctl").args(["dispatch", "exec", &start]).status().unwrap().success());
@@ -150,5 +153,4 @@ async fn the_pointer_and_keyboard_reach_a_window() {
     act(json!({ "action": "key", "keys": "Return" })).await;
     assert!(logged(&log, |l| l == "text replaced").await.is_some(), "ctrl+a selected what was there");
     println!("ctrl+a worked");
-    let _ = std::fs::remove_dir_all(&dir);
 }
