@@ -149,7 +149,12 @@ Paste a screenshot with ctrl+v (sqwrt reads the clipboard through
 arrive as a paste and are attached instead of typed. Attached pictures show
 above the prompt and go with it; backspace on an empty prompt takes the last
 one off. PNG, JPEG, GIF and WebP up to 5 MB, sent inline in every protocol.
-A model without vision answers with the API's error.
+
+Tools hand pictures over too: `read_file` on an image file shows it to the
+model, and so does an MCP tool that answers with one. A model whose list
+says it takes no pictures (OpenRouter says) gets a line in their place
+instead of an API error; where the list does not say, they are sent.
+Saved sessions keep pictures as files in `images/` beside them.
 
 ### Effort
 

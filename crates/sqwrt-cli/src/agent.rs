@@ -69,6 +69,10 @@ impl ModelResolver for StoreResolver {
     fn effort(&self, model_ref: &str) -> Option<sqwrt_llm::Effort> {
         self.store.load_config().ok()?.effort(model_ref)
     }
+
+    fn vision(&self, model_ref: &str) -> Option<bool> {
+        self.store.load_config().ok()?.vision(model_ref)
+    }
 }
 
 /// Where sessions started in `cwd` are saved.
@@ -138,6 +142,7 @@ pub fn build(resolver: Arc<StoreResolver>, shared: &Shared, model_ref: &str, cwd
     let context_window = resolver.context_window(model_ref);
     let mut agent = assemble(&resolver, shared, provider, model, &cwd, None);
     agent.context_window = context_window;
+    agent.vision = resolver.vision(model_ref);
     agent.effort = resolver.effort(model_ref);
     agent.journal = Some(Arc::new(Journals(vec![
         Arc::new(sessions(&resolver.store, &cwd)),
@@ -234,6 +239,7 @@ fn assemble(
         hooks: Some(shared.hooks.clone()),
         approved: Default::default(),
         checkpoints: None,
+        vision: None,
     }
 }
 

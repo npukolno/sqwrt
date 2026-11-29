@@ -71,17 +71,26 @@ impl Image {
     /// The largest image sent; Anthropic refuses more than 5 MB.
     pub const MAX_BYTES: usize = 5 * 1024 * 1024;
 
-    /// An image from its bytes, when they are one of the kinds every API
-    /// takes. The type comes from the bytes, not a file name.
-    pub fn from_bytes(bytes: &[u8]) -> Result<Image, String> {
-        use base64::Engine;
-        let media_type = match bytes {
+    /// The kinds every API takes.
+    pub const KINDS: [&'static str; 4] = ["image/png", "image/jpeg", "image/gif", "image/webp"];
+
+    /// The kind of image `bytes` are, going by how they begin, when it is
+    /// one of [`Image::KINDS`].
+    pub fn kind(bytes: &[u8]) -> Option<&'static str> {
+        Some(match bytes {
             [0x89, b'P', b'N', b'G', ..] => "image/png",
             [0xFF, 0xD8, 0xFF, ..] => "image/jpeg",
             [b'G', b'I', b'F', b'8', ..] => "image/gif",
             [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P', ..] => "image/webp",
-            _ => return Err("not a PNG, JPEG, GIF or WebP image".into()),
-        };
+            _ => return None,
+        })
+    }
+
+    /// An image from its bytes, when they are one of the kinds every API
+    /// takes. The type comes from the bytes, not a file name.
+    pub fn from_bytes(bytes: &[u8]) -> Result<Image, String> {
+        use base64::Engine;
+        let Some(media_type) = Self::kind(bytes) else { return Err("not a PNG, JPEG, GIF or WebP image".into()) };
         if bytes.len() > Self::MAX_BYTES {
             return Err(format!("the image is {} MB; at most 5 MB go to the model", bytes.len() / (1024 * 1024)));
         }

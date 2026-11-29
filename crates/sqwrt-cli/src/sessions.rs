@@ -1,7 +1,9 @@
 //! Saved sessions, Claude Code style: one JSONL file per session under
 //! `$SQWRT_HOME/projects/<launch dir>/`, so every directory has its own list.
 //! A line is written as each message joins the conversation; the file only
-//! appears once there is something to keep.
+//! appears once there is something to keep. Pictures are kept apart, as
+//! files in `images/` named by their content: a line only names the file,
+//! so a session with screenshots stays quick to list and to read.
 
 use std::fs::{self, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
@@ -9,7 +11,10 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use sqwrt_core::Journal;
 use sqwrt_llm::{ContentBlock, Message, Role};
 use sqwrt_protocol::SessionId;
@@ -73,18 +78,64 @@ impl Sessions {
     }
 
     pub fn load(&self, id: SessionId) -> Result<Vec<Message>> {
-        read(&self.path(id))
+        let mut messages = read(&self.path(id))?;
+        for block in messages.iter_mut().flat_map(|m| &mut m.content) {
+            let ContentBlock::Image(image) = block else { continue };
+            let Some(name) = image.data.strip_prefix(IN_FILE) else { continue };
+            // A plain name only: the line must not point anywhere else.
+            let bytes = Some(name).filter(|n| Path::new(n).file_name().is_some_and(|f| f == *n)).and_then(|n| fs::read(self.images().join(n)).ok());
+            match bytes {
+                Some(bytes) => image.data = STANDARD.encode(bytes),
+                None => *block = ContentBlock::Text { text: "[a picture was here; its file is gone]".into() },
+            }
+        }
+        Ok(messages)
+    }
+
+    fn images(&self) -> PathBuf {
+        self.dir.join("images")
+    }
+
+    /// `message` as it is written down: its pictures moved out to files.
+    /// One that cannot be stays in the line, as before.
+    fn written(&self, message: &Message) -> Message {
+        let mut message = message.clone();
+        for block in &mut message.content {
+            if let ContentBlock::Image(image) = block
+                && let Some(name) = self.keep(image)
+            {
+                image.data = format!("{IN_FILE}{name}");
+            }
+        }
+        message
+    }
+
+    /// Save a picture under the name of its content; the name.
+    fn keep(&self, image: &sqwrt_llm::Image) -> Option<String> {
+        let bytes = STANDARD.decode(&image.data).ok()?;
+        let kind = image.media_type.rsplit('/').next().filter(|k| k.chars().all(|c| c.is_ascii_alphanumeric()))?;
+        let name = format!("{:.32}.{kind}", format!("{:x}", Sha256::digest(&bytes)));
+        let path = self.images().join(&name);
+        if !path.exists() {
+            fs::create_dir_all(self.images()).ok()?;
+            fs::write(&path, bytes).ok()?;
+        }
+        Some(name)
     }
 }
+
+/// Where a picture's data says it is in a file of this name instead.
+/// Base64 has no colon, so it cannot be mistaken for data.
+const IN_FILE: &str = "file:";
 
 impl Journal for Sessions {
     fn record(&self, session: SessionId, message: &Message) {
         // Losing the transcript must never break the session itself.
-        let _ = self.append(session, &Record::Message { at: now(), message: message.clone() });
+        let _ = self.append(session, &Record::Message { at: now(), message: self.written(message) });
     }
 
     fn compacted(&self, session: SessionId, history: &[Message]) {
-        let _ = self.append(session, &Record::Compact { at: now(), messages: history.to_vec() });
+        let _ = self.append(session, &Record::Compact { at: now(), messages: history.iter().map(|m| self.written(m)).collect() });
     }
 
     fn rewound(&self, session: SessionId, len: usize) {
@@ -214,5 +265,30 @@ mod tests {
         assert_eq!(here.load(id).unwrap(), [Message::user_text("summary"), Message::user_text("instead")]);
         let _ = fs::remove_dir_all(&home);
         assert_eq!(encode(Path::new("/home/me/my project")), "-home-me-my-project");
+    }
+
+    #[test]
+    fn pictures_are_kept_as_files_beside_the_sessions() {
+        let home = std::env::temp_dir().join(format!("sqwrt-sessions-images-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&home);
+        let sessions = Sessions::for_dir(&home, Path::new("/work/app"));
+        let id = SessionId::new();
+        let image = sqwrt_llm::Image::from_bytes(&[0x89, b'P', b'N', b'G', 1, 2, 3, 4, 5, 6, 7, 8]).unwrap();
+        let shown = Message::user("look", vec![image.clone()]);
+        sessions.record(id, &shown);
+        sessions.record(id, &shown);
+
+        let line = fs::read_to_string(sessions.path(id)).unwrap();
+        assert!(!line.contains(&image.data) && line.contains("file:"), "the line names the file: {line}");
+        let files: Vec<_> = fs::read_dir(sessions.images()).unwrap().flatten().map(|e| e.path()).collect();
+        assert_eq!(files.len(), 1, "the same picture is kept once");
+        assert!(files[0].extension().is_some_and(|e| e == "png"));
+        assert_eq!(sessions.load(id).unwrap(), [shown.clone(), shown], "and comes back whole");
+        assert_eq!(sessions.list()[0].prompts, 2);
+
+        fs::remove_file(&files[0]).unwrap();
+        let loaded = sessions.load(id).unwrap();
+        assert!(matches!(&loaded[0].content[1], ContentBlock::Text { text } if text.contains("its file is gone")));
+        let _ = fs::remove_dir_all(&home);
     }
 }

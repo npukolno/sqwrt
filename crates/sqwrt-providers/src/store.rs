@@ -42,6 +42,12 @@ impl Config {
         p.models.iter().find(|m| m.id == model)?.context
     }
 
+    /// Whether `provider/model` takes pictures, when its model list said.
+    pub fn vision(&self, model_ref: &str) -> Option<bool> {
+        let (p, model) = self.resolve(model_ref).ok()?;
+        p.models.iter().find(|m| m.id == model)?.vision
+    }
+
     /// The effort chosen for `provider/model`, if it still takes it.
     pub fn effort(&self, model_ref: &str) -> Option<sqwrt_llm::Effort> {
         let chosen = *self.effort.get(model_ref)?;
@@ -125,6 +131,9 @@ pub struct ModelInfo {
     /// What it costs, when the list says (OpenRouter).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub price: Option<Price>,
+    /// Whether it takes pictures, when the list says (OpenRouter).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vision: Option<bool>,
 }
 
 /// A model's price in USD per token, as OpenRouter lists it.

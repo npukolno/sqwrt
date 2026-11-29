@@ -98,6 +98,7 @@ fn agent(
         hooks: None,
         approved: Default::default(),
         checkpoints: None,
+        vision: None,
     };
     (agent, requests)
 }
@@ -991,4 +992,71 @@ async fn a_compaction_leaves_only_the_files_to_go_back_to() {
     assert!(matches!(after_usage(&mut rx).await, EventKind::Error { message } if message.contains("compacted")));
     s.ops.send(Op::Rewind { checkpoint: 0, conversation: false, files: true }).unwrap();
     assert!(matches!(after_usage(&mut rx).await, EventKind::Rewound { conversation: false, files: Some(_), .. }));
+}
+
+/// A tool that answers with a picture.
+struct Camera;
+
+impl sqwrt_tools::Tool for Camera {
+    fn name(&self) -> &str {
+        "camera"
+    }
+    fn description(&self) -> &str {
+        "takes a picture"
+    }
+    fn input_schema(&self) -> serde_json::Value {
+        json!({ "type": "object" })
+    }
+    fn risk(&self) -> sqwrt_tools::Risk {
+        sqwrt_tools::Risk::ReadOnly
+    }
+    fn run<'a>(&'a self, _: serde_json::Value, _: &'a ToolContext) -> BoxFuture<'a, sqwrt_tools::ToolOutput> {
+        let image = sqwrt_llm::Image { media_type: "image/png".into(), data: "iVBORw0KGgo=".into() };
+        Box::pin(async { sqwrt_tools::ToolOutput::ok("[image/png: the picture follows]").with_image(image) })
+    }
+}
+
+#[tokio::test]
+async fn a_tools_picture_follows_the_results() {
+    let call = |id: &str| StreamEvent::ToolUse { id: id.into(), name: "camera".into(), input: json!({}) };
+    let (mut a, requests) = agent(
+        vec![vec![call("c1"), call("c2"), done(StopReason::ToolUse)], vec![text("seen"), done(StopReason::EndTurn)]],
+        None,
+    );
+    a.tools.register(Arc::new(Camera));
+    let (tx, mut rx) = unbounded_channel();
+    let s = a.spawn(tx, None);
+    next(&mut rx).await;
+    s.ops.send(Op::UserInput { text: "look".into(), images: vec![] }).unwrap();
+    until_turn_end(&mut rx).await;
+
+    let reqs = requests.lock().unwrap();
+    let kinds: Vec<&str> = reqs[1]
+        .messages
+        .last()
+        .unwrap()
+        .content
+        .iter()
+        .map(|b| match b {
+            ContentBlock::ToolResult { .. } => "result",
+            ContentBlock::Image(_) => "image",
+            _ => "other",
+        })
+        .collect();
+    assert_eq!(kinds, ["result", "result", "image", "image"], "every result first, then the pictures");
+}
+
+#[tokio::test]
+async fn a_model_that_takes_no_pictures_is_told_one_was_there() {
+    let (mut a, requests) = agent(vec![vec![text("ok"), done(StopReason::EndTurn)]], None);
+    a.vision = Some(false);
+    let (tx, mut rx) = unbounded_channel();
+    let s = a.spawn(tx, None);
+    next(&mut rx).await;
+    let image = sqwrt_llm::Image { media_type: "image/png".into(), data: "iVBORw0KGgo=".into() };
+    s.ops.send(Op::UserInput { text: "what is this".into(), images: vec![image] }).unwrap();
+    until_turn_end(&mut rx).await;
+    let sent = &requests.lock().unwrap()[0].messages[0];
+    assert!(!sent.content.iter().any(|b| matches!(b, ContentBlock::Image(_))));
+    assert!(texts(sent).contains("this model does not take pictures"), "{}", texts(sent));
 }

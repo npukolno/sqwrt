@@ -27,6 +27,11 @@ pub trait ModelResolver: Send + Sync {
     fn context_window(&self, _model_ref: &str) -> Option<u64> {
         None
     }
+
+    /// Whether the model takes pictures, when known.
+    fn vision(&self, _model_ref: &str) -> Option<bool> {
+        None
+    }
 }
 
 /// Where a session's conversation is kept: every message is handed over the
@@ -92,6 +97,9 @@ pub struct Agent {
     /// Saves the project's files at each prompt; without it only the
     /// conversation can be rewound.
     pub checkpoints: Option<Arc<dyn Checkpoints>>,
+    /// Whether the model takes pictures. Only a known no keeps them from
+    /// it; the API would refuse the whole conversation for one.
+    pub vision: Option<bool>,
 }
 
 /// Told to the model with its next prompt when the files went back but
@@ -162,6 +170,7 @@ impl Agent {
             pending_context: Vec::new(),
             halted: None,
             account: None,
+            tool_images: Vec::new(),
             checkpoints: Vec::new(),
             next_checkpoint: 0,
         };
@@ -220,6 +229,9 @@ struct Session {
     halted: Option<String>,
     /// The pool account that answered last, to tell the client when it changes.
     account: Option<String>,
+    /// Pictures the tools of the calls being run handed over; they join
+    /// the message that carries the results.
+    tool_images: Vec<sqwrt_llm::Image>,
     /// The prompts of this session that can be gone back to, oldest first.
     checkpoints: Vec<Checkpoint>,
     next_checkpoint: u32,
@@ -607,6 +619,7 @@ impl Session {
                 self.agent.model = model;
                 let resolver = self.agent.resolver.as_ref();
                 self.agent.context_window = resolver.and_then(|r| r.context_window(&model_ref));
+                self.agent.vision = resolver.and_then(|r| r.vision(&model_ref));
                 // Each model keeps its own effort; levels mean different things per model.
                 let effort = resolver.and_then(|r| r.effort(&model_ref));
                 self.emit(EventKind::ModelChanged { model: model_ref });
@@ -637,7 +650,10 @@ impl Session {
                     (Mode::Plan, None) => Some(PLAN_NOTE.into()),
                     (_, s) => s.clone(),
                 },
-                messages: self.history.clone(),
+                messages: match self.agent.vision {
+                    Some(false) => without_pictures(&self.history),
+                    _ => self.history.clone(),
+                },
                 tools: self.agent.tools.specs(),
                 max_tokens: self.max_tokens(),
                 effort: self.agent.effort,
@@ -778,6 +794,10 @@ impl Session {
             let parallel = calls.len() > 1 && calls.iter().all(|c| self.agent.tools.get(&c.name).is_some_and(side_by_side));
             let (results, interrupted) =
                 if parallel { self.execute_parallel(calls, ops).await? } else { self.execute_all(calls, ops).await? };
+            // Pictures cannot sit inside a result in every API; after the
+            // results they can in all of them.
+            let mut results = results;
+            results.extend(self.tool_images.drain(..).map(ContentBlock::Image));
             self.push(Message { role: Role::User, content: results });
             if interrupted {
                 return Err(TurnError::Interrupted);
@@ -1007,6 +1027,7 @@ impl Session {
             Err(TurnError::Halted(why)) => self.halted = Some(why),
             Err(e) => return Err(e),
         }
+        self.tool_images.append(&mut out.images);
         Ok(self.finish(call.id, out.content, out.is_error))
     }
 
@@ -1047,6 +1068,28 @@ fn retryable(e: &LlmError) -> bool {
         }
         LlmError::Decode(_) => false,
     }
+}
+
+/// What stands in for a picture sent to a model that takes none.
+const NO_PICTURE: &str = "[a picture was here; this model does not take pictures]";
+
+/// The history for a model that cannot see: every picture replaced by a
+/// line saying so. The pictures stay in the history for a model that can.
+fn without_pictures(history: &[Message]) -> Vec<Message> {
+    history
+        .iter()
+        .map(|m| Message {
+            role: m.role,
+            content: m
+                .content
+                .iter()
+                .map(|b| match b {
+                    ContentBlock::Image(_) => ContentBlock::Text { text: NO_PICTURE.into() },
+                    b => b.clone(),
+                })
+                .collect(),
+        })
+        .collect()
 }
 
 /// Handle an op that arrives while a turn is running.

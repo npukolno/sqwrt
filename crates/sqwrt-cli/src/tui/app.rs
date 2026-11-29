@@ -2719,6 +2719,8 @@ fn replay(history: &[Message]) -> Vec<EntryKind> {
                 }),
                 // Kept for the model, not shown.
                 (_, ContentBlock::Reasoning(_)) => {}
+                // A picture a tool handed over is told by its card, not attached by the user.
+                (_, ContentBlock::Image(_)) if m.content.iter().any(|b| matches!(b, ContentBlock::ToolResult { .. })) => {}
                 (_, ContentBlock::Image(_)) => match out.last_mut() {
                     Some(EntryKind::User(text)) => text.push_str(&format!("\n{IMAGE_MARK} image")),
                     _ => out.push(EntryKind::User(format!("{IMAGE_MARK} image"))),

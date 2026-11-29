@@ -8,6 +8,7 @@ mod web;
 
 pub use sandbox::Sandbox;
 pub use shells::{Group, Shells};
+pub use sqwrt_llm::Image;
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
@@ -86,15 +87,24 @@ impl std::fmt::Debug for SessionLink {
 pub struct ToolOutput {
     pub content: String,
     pub is_error: bool,
+    /// Pictures the tool hands the model: a screenshot, an image file. They
+    /// follow the tool results in the conversation; `content` should say
+    /// they are there.
+    pub images: Vec<sqwrt_llm::Image>,
 }
 
 impl ToolOutput {
     pub fn ok(content: impl Into<String>) -> Self {
-        Self { content: content.into(), is_error: false }
+        Self { content: content.into(), is_error: false, images: Vec::new() }
     }
 
     pub fn err(content: impl Into<String>) -> Self {
-        Self { content: content.into(), is_error: true }
+        Self { content: content.into(), is_error: true, images: Vec::new() }
+    }
+
+    pub fn with_image(mut self, image: sqwrt_llm::Image) -> Self {
+        self.images.push(image);
+        self
     }
 }
 

@@ -13,7 +13,7 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use futures::future::BoxFuture;
 use serde_json::{Value, json};
-use sqwrt_tools::{Risk, Tool, ToolContext, ToolOutput, ToolSource};
+use sqwrt_tools::{Image, Risk, Tool, ToolContext, ToolOutput, ToolSource};
 use tokio::sync::mpsc;
 
 pub use config::{ServerConfig, Transport};
@@ -392,13 +392,20 @@ impl Tool for McpTool {
     }
 }
 
-/// A `tools/call` result as text for the model.
+/// A `tools/call` result for the model: its text, and its pictures of the
+/// kinds the model takes.
 fn render(result: &Value) -> ToolOutput {
     let mut parts = Vec::new();
+    let mut images = Vec::new();
     for c in result.get("content").and_then(Value::as_array).into_iter().flatten() {
         let s = |k: &str| c.get(k).and_then(Value::as_str).unwrap_or("");
         parts.push(match s("type") {
             "text" => s("text").to_owned(),
+            // Base64 is four characters to three bytes.
+            "image" if Image::KINDS.contains(&s("mimeType")) && s("data").len() / 4 * 3 <= Image::MAX_BYTES && !s("data").is_empty() => {
+                images.push(Image { media_type: s("mimeType").to_owned(), data: s("data").to_owned() });
+                format!("[{}: the picture follows]", s("mimeType"))
+            }
             "image" | "audio" => format!("[{} {} not shown]", s("type"), s("mimeType")),
             "resource" => match c.pointer("/resource/text").and_then(Value::as_str) {
                 Some(text) => text.to_owned(),
@@ -423,11 +430,9 @@ fn render(result: &Value) -> ToolOutput {
         text.truncate(cut);
         text.push_str(&format!("\n… [truncated {dropped} bytes]"));
     }
-    if result.get("isError").and_then(Value::as_bool) == Some(true) {
-        ToolOutput::err(text)
-    } else {
-        ToolOutput::ok(text)
-    }
+    let mut out = if result.get("isError").and_then(Value::as_bool) == Some(true) { ToolOutput::err(text) } else { ToolOutput::ok(text) };
+    out.images = images;
+    out
 }
 
 #[cfg(test)]
@@ -445,12 +450,15 @@ mod tests {
         let out = render(&json!({
             "content": [
                 { "type": "text", "text": "hello" },
-                { "type": "image", "mimeType": "image/png", "data": "…" },
+                { "type": "image", "mimeType": "image/png", "data": "iVBORw0KGgo=" },
+                { "type": "image", "mimeType": "image/tiff", "data": "SUkqAA==" },
                 { "type": "resource", "resource": { "uri": "file:///a", "text": "body" } },
             ],
             "isError": true,
         }));
-        assert_eq!(out, ToolOutput::err("hello\n[image image/png not shown]\nbody"));
+        assert_eq!(out.content, "hello\n[image/png: the picture follows]\n[image image/tiff not shown]\nbody");
+        assert_eq!(out.images, [Image { media_type: "image/png".into(), data: "iVBORw0KGgo=".into() }], "a kind the model takes");
+        assert!(out.is_error);
         assert_eq!(render(&json!({ "content": [], "structuredContent": { "n": 1 } })), ToolOutput::ok("{\"n\":1}"));
     }
 }

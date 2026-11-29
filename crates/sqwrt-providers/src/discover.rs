@@ -102,7 +102,9 @@ fn parse_models(text: &str) -> Result<Vec<ModelInfo>, LlmError> {
                 .find_map(|k| m[*k].as_u64())
                 .filter(|n| *n > 0);
             let (efforts, default_effort) = efforts(m);
-            Some(ModelInfo { id, name, context, efforts, default_effort, price: price(&m["pricing"]) })
+            // OpenRouter lists what a model reads; no list means no word on it.
+            let vision = m["architecture"]["input_modalities"].as_array().map(|kinds| kinds.iter().any(|k| k == "image"));
+            Some(ModelInfo { id, name, context, efforts, default_effort, price: price(&m["pricing"]), vision })
         })
         .collect();
     models.sort_by(|a, b| a.id.cmp(&b.id));
@@ -176,6 +178,11 @@ mod tests {
         let openrouter = r#"{"data":[{"id":"a/b","name":"A: B","context_length":1000}]}"#;
         assert_eq!(parse_models(openrouter).unwrap()[0].name.as_deref(), Some("A: B"));
         assert_eq!(parse_models(openrouter).unwrap()[0].context, Some(1000));
+        assert_eq!(parse_models(openrouter).unwrap()[0].vision, None, "not said");
+        let eyes = r#"{"data":[{"id":"a/sees","architecture":{"input_modalities":["text","image"]}},
+            {"id":"a/blind","architecture":{"input_modalities":["text"]}}]}"#;
+        let vision: Vec<_> = parse_models(eyes).unwrap().iter().map(|m| m.vision).collect();
+        assert_eq!(vision, [Some(false), Some(true)], "sorted by id: blind, sees");
         assert_eq!(parse_models(anthropic).unwrap()[0].context, None);
 
         assert!(parse_models("<html>nope</html>").is_err());
