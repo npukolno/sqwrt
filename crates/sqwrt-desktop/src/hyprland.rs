@@ -218,7 +218,18 @@ impl Desktop for Hyprland {
     }
 
     fn move_to(&self, x: i32, y: i32) -> BoxFuture<'_, Result<(), String>> {
-        Box::pin(async move { dispatch(&["movecursor", &x.to_string(), &y.to_string()]).await })
+        Box::pin(async move {
+            dispatch(&["movecursor", &x.to_string(), &y.to_string()]).await?;
+            // A warp alone leaves the wheel pointing at whatever the pointer
+            // was over before: only a movement of the device itself makes
+            // the compositor look again. One step aside and back does it,
+            // given a moment to be taken in.
+            for step in ["1", "-1"] {
+                run("ydotool", &["mousemove", "-x", step, "-y", "0"]).await?;
+            }
+            tokio::time::sleep(Duration::from_millis(80)).await;
+            Ok(())
+        })
     }
 
     fn click(&self, button: Button, times: u8) -> BoxFuture<'_, Result<(), String>> {
@@ -234,8 +245,9 @@ impl Desktop for Hyprland {
     }
 
     fn scroll(&self, down: i32) -> BoxFuture<'_, Result<(), String>> {
-        // The wheel's own sign: up is positive.
-        Box::pin(async move { run("ydotool", &["mousemove", "--wheel", "--", "0", &(-down).to_string()]).await.map(drop) })
+        // The wheel's own sign: up is positive. In ydotool's short options:
+        // it takes `--wheel` without a word and then turns nothing.
+        Box::pin(async move { run("ydotool", &["mousemove", "-w", "-x", "0", "-y", &(-down).to_string()]).await.map(drop) })
     }
 
     fn type_text<'a>(&'a self, text: &'a str) -> BoxFuture<'a, Result<(), String>> {
