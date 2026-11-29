@@ -184,6 +184,7 @@ impl ToolRegistry {
         reg.register(Arc::new(builtin::TodoWrite));
         reg.register(Arc::new(builtin::WebFetch));
         reg.register(Arc::new(builtin::WebSearch));
+        reg.register(Arc::new(builtin::Script));
         reg
     }
 

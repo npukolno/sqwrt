@@ -99,6 +99,15 @@ The model reads with `read_file`, `glob` and `grep`, changes files with
   it times out or you interrupt it, and does not wait for a child it left
   printing behind: that child is stopped too, so a server belongs in
   `background`.
+- `script` runs a Lua 5.4 program the model writes that calls its other
+  tools: `tools.grep{ pattern = "TODO" }` and so on, each returning the
+  tool's text, or `nil` and the reason when it fails or is refused. It is
+  for work of many calls whose results the model need not read one by one,
+  such as a loop over files: only what the script prints and returns
+  enters the conversation. Every call goes through the same hooks,
+  permission mode and approvals as a call of the model's own, so a script
+  can do no more than the model could. It has no `io`, `os` or `require`,
+  and is stopped after 200 calls, 10 minutes or 64 MB.
 - `web_fetch` reads a public http(s) page as Markdown, and text or JSON as
   it is: 20,000 characters by default, up to 100,000 with `max_chars`. It
   follows up to 5 redirects, gives up after 30 s and reads at most 5 MB.
@@ -495,6 +504,7 @@ to the same bus as their parent.
 - [x] hooks (Claude-compatible, project hooks need trust)
 - [x] trail: files and dead ends per folder, reinforced by use, fading with time
 - [x] computer use on Hyprland (`--computer`, `sqwrt stop`)
+- [x] code mode: `script`, Lua that calls the tools
 - [ ] computer use elsewhere: X11, other Wayland compositors, accessibility tree
 - [ ] headless mode / JSON-RPC server
 

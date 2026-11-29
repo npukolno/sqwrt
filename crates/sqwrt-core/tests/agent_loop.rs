@@ -1191,3 +1191,82 @@ async fn a_subagent_runs_on_another_connected_model_when_asked() {
     );
     assert!(refused, "a model that is not connected is refused, with what there is");
 }
+
+/// Have the model call `script` with `code` and return what the script
+/// came to, with every event of the turn.
+async fn script(code: &str, mode: Mode) -> ((String, bool), Vec<EventKind>) {
+    let (mut a, _) = agent(
+        vec![vec![tool_use("s1", "script", json!({ "code": code })), done(StopReason::ToolUse)], vec![text("done"), done(StopReason::EndTurn)]],
+        None,
+    );
+    a.mode = mode;
+    let (tx, mut rx) = unbounded_channel();
+    let s = a.spawn(tx, None);
+    next(&mut rx).await;
+    s.ops.send(Op::UserInput { text: "go".into(), images: vec![] }).unwrap();
+    let mut events = Vec::new();
+    loop {
+        let ev = next(&mut rx).await;
+        // What a script asks for is refused, to see what it makes of that.
+        if let EventKind::ApprovalRequest { call_id, .. } = &ev {
+            s.ops.send(Op::Approval { call_id: call_id.clone(), decision: ApprovalDecision::Deny }).unwrap();
+        }
+        let end = matches!(ev, EventKind::TurnComplete | EventKind::TurnAborted { .. });
+        events.push(ev);
+        if end {
+            break;
+        }
+    }
+    let came_to = events.iter().find_map(|e| match e {
+        EventKind::ToolCallEnd { call_id, output, is_error } if call_id == "s1" => Some((output.clone(), *is_error)),
+        _ => None,
+    });
+    (came_to.expect("the script did not end"), events)
+}
+
+#[tokio::test]
+async fn a_script_calls_tools_and_only_its_answer_comes_back() {
+    let code = r#"
+        local a = tools.bash{ command = "echo one" }
+        local b = tools.bash{ command = "echo two" }
+        print("read", #a + #b, "bytes")
+        return ((a .. b):gsub("\n", ","))
+    "#;
+    let ((output, is_error), events) = script(code, Mode::Bypass).await;
+    assert_eq!((output.as_str(), is_error), ("read\t8\tbytes\none,two,", false));
+    let ran: Vec<&str> = events
+        .iter()
+        .filter_map(|e| match e {
+            EventKind::ToolCallBegin { tool, .. } => Some(tool.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ran, ["script", "bash", "bash"], "its calls are announced like any other");
+
+    // A table comes back as JSON; a call that fails gives nil and the reason.
+    let code = r#"local out, why = tools.bash{ command = "exit 3" }
+        return { out = tostring(out), why = why, missing = select(2, tools.nope{}) }"#;
+    let ((output, _), _) = script(code, Mode::Bypass).await;
+    let said: serde_json::Value = serde_json::from_str(&output).unwrap();
+    assert_eq!(said, json!({ "out": "nil", "why": "\n[exit code 3]", "missing": "unknown tool `nope`" }));
+}
+
+#[tokio::test]
+async fn a_script_can_do_no_more_than_the_model_could() {
+    // Asked about like a call of the model's own, and told when refused.
+    let ((output, is_error), events) = script(r#"return select(2, tools.bash{ command = "rm -rf build" })"#, Mode::Default).await;
+    assert_eq!((output.as_str(), is_error), ("denied by user", false));
+    assert!(events.iter().any(|e| matches!(e, EventKind::ApprovalRequest { tool, .. } if tool == "bash")));
+
+    // Its only way out is the tools.
+    let ((output, _), _) = script("return type(io) .. type(os) .. type(require) .. type(load)", Mode::Bypass).await;
+    assert_eq!(output, "nilnilnilnil");
+
+    // A script that goes wrong says so, with what it had printed.
+    let ((output, is_error), _) = script("print('so far')\nerror('boom')", Mode::Bypass).await;
+    assert!(is_error && output.starts_with("so far\n") && output.contains("boom"), "{output}");
+
+    // And one that will not stop calling is stopped.
+    let ((output, is_error), _) = script("while true do tools.glob{ pattern = 'no-such-file' } end", Mode::Bypass).await;
+    assert!(is_error && output.contains("may make 200 tool calls"), "{output}");
+}
