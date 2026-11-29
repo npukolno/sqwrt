@@ -61,11 +61,24 @@ The model reads with `read_file`, `glob` and `grep`, changes files with
   `kill_shell` stops it and everything it started. Up to 30 kB of unread
   output is kept, the latest. Background commands go through the same
   sandbox and approval as any other and are killed when the session ends.
+- `web_fetch` reads a public http(s) page as Markdown, and text or JSON as
+  it is: 20,000 characters by default, up to 100,000 with `max_chars`. It
+  follows up to 5 redirects, gives up after 30 s and reads at most 5 MB.
+  Localhost, private networks and link-local addresses (cloud metadata) are
+  refused, also behind a redirect or a DNS name, and proxy variables are
+  ignored so a proxy cannot reach them instead.
+- `web_search` returns the top 8 results (title, URL, snippet) from
+  DuckDuckGo's HTML page, or from Brave Search when `BRAVE_SEARCH_API_KEY`
+  is set. DuckDuckGo sometimes answers automated searches with a bot check;
+  sqwrt says so instead of returning nothing.
 - `todo_write` keeps the model's task list for multi-step work. Each call
   sends the whole list, and its card shows as a checklist: ☐ pending,
   ▸ in progress, ☑ done.
 
-`bash_output`, `kill_shell` and `todo_write` never ask.
+Pages and results start with a line telling the model they are untrusted
+data, not instructions. `web_fetch` and `web_search` ask in default mode,
+since a URL or a query can carry data out, and run without asking in auto
+and plan mode. `bash_output`, `kill_shell` and `todo_write` never ask.
 
 ### Context
 
@@ -202,9 +215,9 @@ of the status line (click it to cycle) and colours the prompt's border.
 
 | mode     | does                                                              |
 |----------|-------------------------------------------------------------------|
-| default  | reading is free; writing and running commands ask                 |
+| default  | reading is free; writing, running commands and the web ask        |
 | auto     | runs what looks safe, asks before risky commands and says why     |
-| plan     | read-only: the agent investigates and proposes a plan             |
+| plan     | read-only: the agent investigates (web too) and proposes a plan   |
 | bypass   | everything runs without asking — only with `--yolo`, which starts in it |
 
 Auto mode's rules ask about `sudo`, `rm -r`, piping into a shell, `git push`,
@@ -321,7 +334,7 @@ to the same bus as their parent.
 - [ ] wire protocol: Gemini
 - [x] `/providers` dialog inside the TUI (add, keys, strategy, refresh, remove)
 - [x] built-in tools: `edit` (str_replace), `write_file`, `grep`, `glob`
-- [x] built-in tools: `todo_write`, background `bash`
+- [x] built-in tools: `web_fetch`, `web_search`, `todo_write`, background `bash`
 - [x] TUI (ratatui): streaming, tool cards, approvals, model picker
 - [x] session persistence (JSONL per launch dir), `/resume`
 - [x] context compaction (auto at 80 %, `/compact`, retry on overflow)

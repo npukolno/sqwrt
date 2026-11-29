@@ -508,7 +508,11 @@ fn command_lines(input: &Value, width: u16) -> Vec<String> {
         }
         (None, Some(path), _, _, Some(content)) => format!("{path}  ({} lines)", content.lines().count()),
         (None, Some(path), ..) => path.to_owned(),
-        _ => serde_json::to_string_pretty(input).unwrap_or_default(),
+        _ => match field("url").or(field("query")) {
+            // What a fetch or a search sends out.
+            Some(out) => out.to_owned(),
+            None => serde_json::to_string_pretty(input).unwrap_or_default(),
+        },
     };
     let max = width.saturating_sub(6) as usize;
     let mut lines: Vec<String> = text

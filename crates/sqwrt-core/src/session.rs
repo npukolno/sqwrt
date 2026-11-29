@@ -603,8 +603,8 @@ impl Session {
 
             // Every tool_use needs a tool_result, even when interrupted,
             // or the next request is malformed.
-            let parallel = calls.len() > 1
-                && calls.iter().all(|c| self.agent.tools.get(&c.name).is_some_and(|t| t.risk() == Risk::ReadOnly));
+            let side_by_side = |t: Arc<dyn Tool>| matches!(t.risk(), Risk::ReadOnly | Risk::Network);
+            let parallel = calls.len() > 1 && calls.iter().all(|c| self.agent.tools.get(&c.name).is_some_and(side_by_side));
             let (results, interrupted) =
                 if parallel { self.execute_parallel(calls, ops).await? } else { self.execute_all(calls, ops).await? };
             self.push(Message { role: Role::User, content: results });
@@ -643,8 +643,8 @@ impl Session {
         Ok((results, interrupted))
     }
 
-    /// Read-only calls of one response (searches, reads, subagents) run side
-    /// by side. Hooks and permissions still go one at a time, first.
+    /// Read-only and web calls of one response (searches, reads, fetches,
+    /// subagents) run side by side. Hooks and permissions still go one at a time, first.
     async fn execute_parallel(
         &mut self,
         calls: Vec<ToolCall>,

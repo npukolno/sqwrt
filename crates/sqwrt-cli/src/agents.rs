@@ -35,7 +35,7 @@ fn builtin() -> Vec<AgentDef> {
             prompt: "Search efficiently: start with glob and grep, read only what answers the question, and stop \
                      when you can answer. You cannot change anything."
                 .into(),
-            tools: Some(vec!["read_file".into(), "grep".into(), "glob".into()]),
+            tools: Some(vec!["read_file".into(), "grep".into(), "glob".into(), "web_fetch".into(), "web_search".into()]),
             model: None,
             source: "built-in",
         },
@@ -109,11 +109,13 @@ fn tool_names(list: &str) -> Vec<String> {
                 "Write" => "write_file",
                 "Grep" => "grep",
                 "Glob" | "LS" => "glob",
+                "WebFetch" => "web_fetch",
+                "WebSearch" => "web_search",
                 "TodoWrite" => "todo_write",
                 "BashOutput" => "bash_output",
                 "KillShell" | "KillBash" => "kill_shell",
                 // Claude-only tools have nothing to map to.
-                "WebFetch" | "WebSearch" | "TodoRead" | "NotebookEdit" | "NotebookRead" | "Task" => return None,
+                "TodoRead" | "NotebookEdit" | "NotebookRead" | "Task" => return None,
                 other => other,
             })
         })
@@ -150,7 +152,10 @@ mod tests {
         assert_eq!(names, [("general-purpose", "built-in"), ("explore", "project"), ("reviewer", "claude")]);
         assert_eq!(found[1].model.as_deref(), Some("openrouter/fast"));
         assert_eq!(found[1].prompt, "Be quick.");
-        assert_eq!(found[2].tools.as_deref(), Some(&["read_file".to_owned(), "grep".into(), "bash".into()][..]));
+        assert_eq!(
+            found[2].tools.as_deref(),
+            Some(&["read_file".to_owned(), "grep".into(), "bash".into(), "web_fetch".into()][..])
+        );
         assert_eq!(found[2].model, None);
         let _ = fs::remove_dir_all(&tmp);
     }

@@ -24,6 +24,7 @@ pub struct Decision {
 #[derive(Debug, Clone)]
 pub struct Policy {
     pub read_only: Verdict,
+    pub network: Verdict,
     pub write: Verdict,
     pub exec: Verdict,
     overrides: HashMap<String, Verdict>,
@@ -33,6 +34,7 @@ impl Default for Policy {
     fn default() -> Self {
         Self {
             read_only: Verdict::Allow,
+            network: Verdict::Ask,
             write: Verdict::Ask,
             exec: Verdict::Ask,
             overrides: HashMap::new(),
@@ -52,7 +54,10 @@ impl Policy {
         let overridden = self.overrides.get(tool.name()).copied();
         match mode {
             Mode::Bypass => allow,
-            Mode::Plan if tool.risk() == Risk::ReadOnly && overridden != Some(Verdict::Deny) => allow,
+            // Looking things up on the web is part of investigating.
+            Mode::Plan if matches!(tool.risk(), Risk::ReadOnly | Risk::Network) && overridden != Some(Verdict::Deny) => {
+                allow
+            }
             Mode::Plan => Decision {
                 verdict: Verdict::Deny,
                 reason: Some("plan mode is on: only read-only tools run. Finish investigating and present a plan".into()),
@@ -74,8 +79,46 @@ impl Policy {
         }
         match tool.risk() {
             Risk::ReadOnly => self.read_only,
+            Risk::Network => self.network,
             Risk::Write => self.write,
             Risk::Exec => self.exec,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use futures::future::BoxFuture;
+    use sqwrt_tools::{ToolContext, ToolOutput};
+
+    struct Fetch;
+
+    impl Tool for Fetch {
+        fn name(&self) -> &str {
+            "web_fetch"
+        }
+        fn description(&self) -> &str {
+            ""
+        }
+        fn input_schema(&self) -> Value {
+            Value::Null
+        }
+        fn risk(&self) -> Risk {
+            Risk::Network
+        }
+        fn run<'a>(&'a self, _: Value, _: &'a ToolContext) -> BoxFuture<'a, ToolOutput> {
+            Box::pin(async { ToolOutput::ok("") })
+        }
+    }
+
+    #[test]
+    fn the_web_asks_by_default_and_runs_in_auto_and_plan() {
+        let (policy, input) = (Policy::default(), serde_json::json!({ "url": "https://example.com" }));
+        let verdict = |mode| policy.decide(&Fetch, &input, mode, Path::new("/work")).verdict;
+        assert_eq!(verdict(Mode::Default), Verdict::Ask);
+        assert_eq!(verdict(Mode::Auto), Verdict::Allow);
+        assert_eq!(verdict(Mode::Plan), Verdict::Allow);
+        assert_eq!(verdict(Mode::Bypass), Verdict::Allow);
     }
 }

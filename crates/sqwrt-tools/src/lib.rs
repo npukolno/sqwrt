@@ -4,6 +4,7 @@
 pub mod builtin;
 mod sandbox;
 mod shells;
+mod web;
 
 pub use sandbox::Sandbox;
 pub use shells::Shells;
@@ -22,6 +23,9 @@ use tokio::sync::mpsc::UnboundedSender;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Risk {
     ReadOnly,
+    /// Reads from the internet. Changes nothing here, but the request
+    /// itself (a URL, a query) can carry data out.
+    Network,
     Write,
     Exec,
 }
@@ -134,6 +138,8 @@ impl ToolRegistry {
         reg.register(Arc::new(builtin::BashOutput));
         reg.register(Arc::new(builtin::KillShell));
         reg.register(Arc::new(builtin::TodoWrite));
+        reg.register(Arc::new(builtin::WebFetch));
+        reg.register(Arc::new(builtin::WebSearch));
         reg
     }
 

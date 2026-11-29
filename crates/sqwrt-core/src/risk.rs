@@ -11,7 +11,9 @@ use sqwrt_tools::Risk;
 /// Why a call needs a yes, or None when it looks safe.
 pub fn assess(risk: Risk, input: &Value, cwd: &Path) -> Option<String> {
     match risk {
-        Risk::ReadOnly => None,
+        // A fetch or a search leaks at most what is in its URL; auto mode
+        // trusts the model with that, as it does with reads.
+        Risk::ReadOnly | Risk::Network => None,
         Risk::Write => {
             let path = input.get("path").and_then(Value::as_str)?;
             outside(path, cwd).then(|| format!("writes outside the project: {path}"))

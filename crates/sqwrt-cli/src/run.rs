@@ -165,8 +165,8 @@ pub(crate) fn brief(input: &serde_json::Value) -> String {
         (None, Some(p), None) => p.to_owned(),
         (None, None, Some(path)) => path.to_owned(),
         _ if input.is_null() => String::new(),
-        // bash_output and kill_shell.
-        _ => field("id").map_or_else(|| input.to_string(), str::to_owned),
+        // web_fetch, web_search, bash_output and kill_shell.
+        _ => field("url").or(field("query")).or(field("id")).map_or_else(|| input.to_string(), str::to_owned),
     };
     match s.char_indices().nth(120) {
         Some((i, _)) => format!("{}…", &s[..i]),
