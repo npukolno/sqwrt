@@ -378,6 +378,22 @@ impl Account {
     }
 }
 
+/// What the response's headers say is left of the rate limit, in OpenAI's
+/// naming (`x-ratelimit-remaining-requests`), which the servers that copy
+/// its API copy too, or Anthropic's (`anthropic-ratelimit-requests-remaining`).
+fn limits(headers: &reqwest::header::HeaderMap) -> Option<sqwrt_llm::Limits> {
+    let number = |name: &str| headers.get(name)?.to_str().ok()?.trim().parse::<u64>().ok();
+    let quota = |what: &str| {
+        let openai = number(&format!("x-ratelimit-remaining-{what}")).zip(number(&format!("x-ratelimit-limit-{what}")));
+        let anthropic = || {
+            number(&format!("anthropic-ratelimit-{what}-remaining")).zip(number(&format!("anthropic-ratelimit-{what}-limit")))
+        };
+        openai.or_else(anthropic).map(|(left, of)| sqwrt_llm::Quota { left, of })
+    };
+    let limits = sqwrt_llm::Limits { requests: quota("requests"), tokens: quota("tokens") };
+    (limits != sqwrt_llm::Limits::default()).then_some(limits)
+}
+
 impl Provider for Pool {
     fn name(&self) -> &str {
         &self.inner.id
@@ -389,6 +405,9 @@ impl Provider for Pool {
             let (resp, account) = inner.send(&request).await?;
             let issuer = format!("{}/{account}", inner.id);
             yield StreamEvent::Account(account);
+            if let Some(limits) = limits(resp.headers()) {
+                yield StreamEvent::Limits(limits);
+            }
             let mut events = match inner.protocol {
                 Protocol::OpenAi => openai::parse(resp, request.model.clone()),
                 Protocol::Anthropic => anthropic::parse(resp, request.model.clone()),
@@ -424,4 +443,33 @@ fn issued_to<'a>(req: &'a Request, issuer: &str) -> std::borrow::Cow<'a, Request
         m.content.retain(|b| !foreign(b));
     }
     std::borrow::Cow::Owned(req)
+}
+
+#[cfg(test)]
+mod tests {
+    use reqwest::header::{HeaderMap, HeaderValue};
+    use sqwrt_llm::{Limits, Quota};
+
+    use super::limits;
+
+    fn headers(pairs: &[(&'static str, &'static str)]) -> HeaderMap {
+        pairs.iter().map(|(k, v)| (reqwest::header::HeaderName::from_static(k), HeaderValue::from_static(v))).collect()
+    }
+
+    #[test]
+    fn rate_limits_are_read_in_both_namings() {
+        let openai = headers(&[
+            ("x-ratelimit-limit-requests", "500"),
+            ("x-ratelimit-remaining-requests", "499"),
+            ("x-ratelimit-limit-tokens", "200000"),
+            ("x-ratelimit-remaining-tokens", "50000"),
+        ]);
+        let read = limits(&openai).unwrap();
+        assert_eq!(read.requests, Some(Quota { left: 499, of: 500 }));
+        assert_eq!(read.percent_left(), Some(25), "tokens run out first");
+
+        let anthropic = headers(&[("anthropic-ratelimit-requests-limit", "50"), ("anthropic-ratelimit-requests-remaining", "10")]);
+        assert_eq!(limits(&anthropic), Some(Limits { requests: Some(Quota { left: 10, of: 50 }), tokens: None }));
+        assert_eq!(limits(&headers(&[("content-type", "text/event-stream")])), None, "most servers say nothing");
+    }
 }

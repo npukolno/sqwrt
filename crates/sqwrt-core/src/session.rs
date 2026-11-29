@@ -688,6 +688,7 @@ impl Session {
                         }
                         Some(Ok(StreamEvent::Reasoning(r))) => reasoning.push(ContentBlock::Reasoning(r)),
                         Some(Ok(StreamEvent::Usage(tokens))) => usage = Some(tokens),
+                        Some(Ok(StreamEvent::Limits(limits))) => self.emit(EventKind::Limits(limits)),
                         Some(Ok(StreamEvent::Account(account))) => self.account_used(account),
                         Some(Err(e)) if compact::is_overflow(&e) && !overflowed && text.is_empty() && calls.is_empty() && self.history.len() > 1 => {
                             (overflowed, retry) = (true, true);

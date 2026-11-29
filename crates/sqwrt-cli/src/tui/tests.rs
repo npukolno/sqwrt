@@ -578,6 +578,42 @@ async fn rewind_goes_back_to_before_a_prompt_and_can_be_undone() {
 }
 
 #[tokio::test]
+async fn switching_models_mid_conversation_says_what_it_costs() {
+    use sqwrt_protocol::{Event as CoreEvent, EventKind, Limits};
+
+    let store = store(&[("or", &["default"], &["claude", "small"])]);
+    let mut config = store.load_config().unwrap();
+    config.default_model = Some("or/claude".into());
+    config.provider_mut("or").unwrap().models[1].context = Some(100_000);
+    store.save_config(&config).unwrap();
+    let mut app = app(store);
+    let session = app.session_id().unwrap();
+    let ev = |app: &mut App, kind| app.on_event(CoreEvent { session, kind });
+
+    typed(&mut app, "/model or/small");
+    key(&mut app, KeyCode::Enter);
+    assert!(!screen(&mut app).contains("switching to"), "nothing said yet, nothing to pay");
+    typed(&mut app, "/model or/claude");
+    key(&mut app, KeyCode::Enter);
+
+    typed(&mut app, "hi");
+    key(&mut app, KeyCode::Enter);
+    ev(&mut app, EventKind::Usage { used: 90_000, window: 128_000 });
+    ev(&mut app, EventKind::Tokens { input: 90_000, output: 10, cache_read: 0, cache_write: 0 });
+    let quota = |left, of| Some(sqwrt_llm::Quota { left, of });
+    ev(&mut app, EventKind::Limits(Limits { requests: quota(40, 50), tokens: quota(30_000, 100_000) }));
+    ev(&mut app, EventKind::TurnComplete);
+    assert!(screen_sized(&mut app, 140, 40).contains("30% of the rate limit left"));
+
+    typed(&mut app, "/model or/small");
+    key(&mut app, KeyCode::Enter);
+    let s = screen_sized(&mut app, 140, 40);
+    println!("{s}");
+    assert!(s.contains("switching to or/small") && s.contains("~90k tokens") && s.contains("prompt cache"));
+    assert!(s.contains("compacted first"), "90k does not fit a 100k window with room to answer:\n{s}");
+}
+
+#[tokio::test]
 async fn compaction_shows_as_a_card_and_context_fills_the_status() {
     use sqwrt_protocol::{Event, EventKind};
 

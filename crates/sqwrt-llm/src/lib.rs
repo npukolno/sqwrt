@@ -246,7 +246,39 @@ pub enum StreamEvent {
     Usage(Tokens),
     /// The account of a pool that took the request, by its label.
     Account(String),
+    /// What is left of the account's rate limit, when the response said.
+    Limits(Limits),
     Done { stop: StopReason },
+}
+
+/// What is left of a rate limit, as a response's headers tell it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Limits {
+    /// Requests in the current window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requests: Option<Quota>,
+    /// Tokens in the current window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tokens: Option<Quota>,
+}
+
+/// How much is left of how much.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Quota {
+    pub left: u64,
+    pub of: u64,
+}
+
+impl Limits {
+    /// The share that is left, in percent, of whichever runs out first.
+    pub fn percent_left(&self) -> Option<u8> {
+        [self.requests, self.tokens]
+            .into_iter()
+            .flatten()
+            .filter(|q| q.of > 0)
+            .map(|q| (q.left.min(q.of) * 100 / q.of) as u8)
+            .min()
+    }
 }
 
 /// Tokens one or more responses took. `input` is the whole prompt, cached

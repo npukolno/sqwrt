@@ -41,8 +41,15 @@ Terminals 120 columns wide or more get a panel right of the transcript, as in
 opencode: the session's title (its first prompt), the context used against
 the window with the model, effort and plan, the MCP servers with their state
 (click one to open it in `/mcp`, click the header to fold the list), and the
-todo list and tokens spent when there are any. ctrl+b hides or shows it for
-the rest of the run, down to 80 columns (in tmux, press ctrl+b twice).
+todo list and tokens spent when there are any, with the share of the
+account's rate limit that is left where the provider's responses say
+(OpenAI's and Anthropic's headers). ctrl+b hides or shows it for the rest
+of the run, down to 80 columns (in tmux, press ctrl+b twice).
+
+Switching models in the middle of a conversation leaves a note of what it
+costs: the new model reads everything so far anew and uncached, the
+earlier model's reasoning is not passed on, and a conversation larger than
+the new window is compacted first.
 
 ## Usage
 

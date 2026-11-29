@@ -6,7 +6,7 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-pub use sqwrt_llm::{Effort, Tokens};
+pub use sqwrt_llm::{Effort, Limits, Tokens};
 use uuid::Uuid;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -165,6 +165,9 @@ pub enum EventKind {
         cache_read: u64,
         cache_write: u64,
     },
+    /// What is left of the account's rate limit after a response, when
+    /// the provider says.
+    Limits(Limits),
     /// The response broke off or the server failed; the same request goes
     /// out again shortly. What it had streamed is discarded.
     Retrying {

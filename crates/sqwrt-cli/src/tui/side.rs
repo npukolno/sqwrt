@@ -264,6 +264,9 @@ fn spent(b: &mut Body, app: &App, w: usize) {
     if spent.cache_read > 0 {
         b.line(Line::from(vec![Span::raw(tokens(spent.cache_read)), dim(" from cache")]));
     }
+    if let Some(left) = app.limits.and_then(|l| l.percent_left()) {
+        b.line(Line::from(vec![Span::raw(format!("{left}%")), dim(" of the rate limit left")]));
+    }
 }
 
 #[cfg(test)]

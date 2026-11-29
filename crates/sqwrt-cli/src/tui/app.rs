@@ -265,6 +265,8 @@ pub struct App {
     children: std::collections::HashMap<SessionId, String>,
     /// Context use of the last response: tokens used, window.
     pub context: Option<(u64, u64)>,
+    /// What the last response said is left of the account's rate limit.
+    pub limits: Option<sqwrt_protocol::Limits>,
     /// Tokens the session and its subagents have taken since it started,
     /// summaries included; `/clear` and `/resume` start it over.
     pub spent: Tokens,
@@ -360,6 +362,7 @@ impl App {
             copied: None,
             context: None,
             spent: Tokens::default(),
+            limits: None,
             attachments: Vec::new(),
             cost: None,
             children: Default::default(),
@@ -727,6 +730,7 @@ impl App {
         self.marks_from = 1;
         self.context = None;
         self.spent = Tokens::default();
+        self.limits = None;
         self.cost = None;
         self.cache.clear();
         self.turns_pending = 0;
@@ -748,10 +752,34 @@ impl App {
             self.toast(format!("could not save default model: {e:#}"), Level::Error);
         }
         if self.session.is_some() {
+            if let Some(note) = self.switch_note(&model_ref) {
+                self.notice(note, Level::Info);
+            }
             self.send(Op::SetModel { model: model_ref });
         } else if self.start_session(&model_ref) {
             self.toast(format!("model → {model_ref}"), Level::Info);
         }
+    }
+
+    /// What changing to `model_ref` in the middle of a conversation costs,
+    /// for the transcript; None when nothing was said yet or it is the
+    /// model already in use.
+    fn switch_note(&self, model_ref: &str) -> Option<String> {
+        let (used, _) = self.context.filter(|(used, _)| *used > 0)?;
+        if self.model.as_deref() == Some(model_ref) {
+            return None;
+        }
+        let mut note = format!(
+            "switching to {model_ref}: it reads the conversation so far (~{} tokens) anew, at full price, since \
+             nothing of it is in its prompt cache, and the reasoning the earlier model kept is not passed on.",
+            super::side::tokens(used)
+        );
+        // The same limit the session compacts at, for a reply of the usual size.
+        let window = self.store.load_config().ok().and_then(|c| c.context_window(model_ref));
+        if window.is_some_and(|w| used > w / 5 * 4) {
+            note.push_str(" It is more than the new model's context holds, so it will be compacted first.");
+        }
+        Some(note)
     }
 
     fn save_default(&self, model_ref: &str) -> anyhow::Result<()> {
@@ -806,8 +834,11 @@ impl App {
             EventKind::EffortChanged { effort } => self.effort = effort,
             EventKind::AccountUsed { account } => {
                 self.account = Some(account);
+                // Another account has limits of its own.
+                self.limits = None;
                 self.refresh_plan();
             }
+            EventKind::Limits(limits) => self.limits = Some(limits),
             EventKind::Usage { used, window } => self.context = Some((used, window)),
             EventKind::Tokens { input, output, cache_read, cache_write } => {
                 self.add_spent(Tokens { input, output, cache_read, cache_write })
@@ -846,6 +877,7 @@ impl App {
                 self.toast(format!("model → {model}"), Level::Info);
                 self.model = Some(model);
                 self.account = None;
+                self.limits = None;
                 self.refresh_plan();
             }
             EventKind::HookNote { event, text, is_error } => {
@@ -2029,6 +2061,7 @@ impl App {
         self.entries.truncate(1);
         self.context = None;
         self.spent = Tokens::default();
+        self.limits = None;
         self.cost = None;
         self.cache.clear();
         self.turns_pending = 0;
