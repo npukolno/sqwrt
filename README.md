@@ -183,7 +183,10 @@ bind = SUPER, Escape, exec, sqwrt stop
 
 Hyprland only for now, through `hyprctl`, `grim`, `wtype` and `ydotool`
 with its daemon. There is no isolation: the agent acts on your real
-session, with whatever is open in it.
+session, with whatever is open in it. The pointer and the focus are the
+ones you use, so keep your hands off the mouse and keyboard while it
+acts: move the mouse and its click lands elsewhere, change the focus and
+what it types goes to the window you chose.
 
 ### Effort
 
