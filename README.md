@@ -248,6 +248,26 @@ then instructions), the same format Claude uses. sqwrt looks in
 one with its `skill` tool when it fits; you run one with `/name what for`,
 and `/skills` lists them.
 
+Skills others have written install from the git repository they live in:
+
+```sh
+sqwrt skill find rust                 # searches skills.sh
+sqwrt skill add apollographql/skills rust-best-practices
+sqwrt skill add ./their-skills --all  # or a folder, or any git URL
+sqwrt skill list                      # what is in use, and where from
+sqwrt skill update                    # fetch them again, take what changed
+sqwrt skill remove rust-best-practices
+```
+
+`add` shows each skill, how many files and scripts it brings and where it
+will go, and asks: a skill is instructions the model follows. They go to
+`$SQWRT_HOME/skills`, or the project's `.sqwrt/skills` with `--project`;
+`--ref` takes a branch, tag or commit. Links in a skill are not brought
+along. Each installed skill keeps a `.sqwrt-source.json` with its
+repository, commit and a hash of its files, so `list` says when one was
+changed here and `update` says before it overwrites that. Skills you made
+yourself are never replaced or removed by these commands.
+
 ### Subagents
 
 The model hands self-contained work to a subagent with its `task` tool: a
@@ -296,6 +316,27 @@ off, and its `${VAR}`s unread, until you press `t` in `/mcp`; changing the
 file asks again.
 
 On Linux a server that is a command runs sandboxed: see [Sandbox](#sandbox).
+
+Servers can be found in the [MCP registry](https://registry.modelcontextprotocol.io)
+and added from it:
+
+```sh
+sqwrt mcp find postgres               # by name
+sqwrt mcp add io.github.acme/postgres # into $SQWRT_HOME/mcp.json
+sqwrt mcp add io.github.acme/files -- /srv/data   # with arguments of its own
+sqwrt mcp list
+sqwrt mcp remove postgres
+```
+
+`add` writes the entry for you, pinned to the version the registry lists:
+`npx -y pkg@1.2.0` for npm, `uvx pkg==1.2.0` for PyPI, `docker run` for an
+image, or the URL of a server its makers run (`--remote` prefers that).
+It shows the entry, the source repository and the environment variables
+the server wants, warns when the version is less than a week old, and
+asks. Secrets a remote server needs are written as `${VAR}`, to be read
+from the environment. `--project` writes the project's `.mcp.json`, `--as`
+picks the name. The registry lists what anyone publishes; it is not a
+review. `SQWRT_MCP_REGISTRY` points at another registry with the same API.
 
 ### Hooks
 
@@ -524,6 +565,7 @@ to the same bus as their parent.
 - [x] trail: files and dead ends per folder, reinforced by use, fading with time
 - [x] computer use on Hyprland (`--computer`, `sqwrt stop`)
 - [x] code mode: `script`, Lua that calls the tools
+- [x] `sqwrt skill` and `sqwrt mcp`: find and install skills (git, skills.sh) and servers (the MCP registry)
 - [ ] computer use elsewhere: X11, other Wayland compositors, accessibility tree
 - [ ] headless mode / JSON-RPC server
 

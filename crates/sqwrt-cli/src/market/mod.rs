@@ -1,0 +1,74 @@
+//! Finding what others have made and bringing it in: skills from git
+//! repositories (`sqwrt skill`) and MCP servers from the registry
+//! (`sqwrt mcp`). Both are other people's instructions and code, so each
+//! shows what it is about to install and where it comes from, and asks.
+
+pub mod servers;
+pub mod skills;
+
+use std::io::IsTerminal;
+use std::path::Path;
+use std::time::Duration;
+
+use anyhow::{Context, Result, bail};
+use serde_json::Value;
+
+/// Ask before something from outside is installed. With no terminal there
+/// is nobody to ask, and `--yes` has to have said so.
+fn confirm(question: &str, yes: bool) -> Result<bool> {
+    if yes {
+        return Ok(true);
+    }
+    if !std::io::stdin().is_terminal() {
+        bail!("nobody to ask: pass --yes to go ahead");
+    }
+    Ok(dialoguer::Confirm::new().with_prompt(question).default(false).interact()?)
+}
+
+/// The JSON a catalog answers with.
+async fn get(url: reqwest::Url) -> Result<Value> {
+    let host = url.host_str().unwrap_or("the catalog").to_owned();
+    let resp = crate::providers::client()
+        .get(url)
+        .timeout(Duration::from_secs(20))
+        .send()
+        .await
+        .with_context(|| format!("asking {host}"))?;
+    let status = resp.status();
+    let body = resp.text().await.with_context(|| format!("reading the answer of {host}"))?;
+    let json = serde_json::from_str::<Value>(&body).ok();
+    if !status.is_success() {
+        // The catalogs say what was wrong in one of these.
+        let said = json.as_ref().and_then(|j| ["detail", "message", "error"].iter().find_map(|k| j.get(k)?.as_str()));
+        bail!("{host} answered {status}{}", said.map(|s| format!(": {s}")).unwrap_or_default());
+    }
+    json.with_context(|| format!("{host} did not answer with JSON"))
+}
+
+/// A catalog's address: the usual one, or the one the environment names
+/// (a mirror, a company's own).
+fn base(var: &str, usual: &str) -> Result<reqwest::Url> {
+    let url = std::env::var(var).unwrap_or_else(|_| usual.to_owned());
+    reqwest::Url::parse(&url).with_context(|| format!("{var}: `{url}` is not a URL"))
+}
+
+/// Replace `path` with `text` in one step, so a crash leaves the old file.
+fn write(path: &Path, text: &str) -> Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+    }
+    let tmp = path.with_extension(format!("tmp-{}", std::process::id()));
+    std::fs::write(&tmp, text).with_context(|| format!("writing {}", tmp.display()))?;
+    std::fs::rename(&tmp, path).with_context(|| format!("replacing {}", path.display()))
+}
+
+/// One line of at most `max` characters, fit to print: a catalog's text
+/// is a stranger's, and may not steer the terminal.
+fn brief(text: &str, max: usize) -> String {
+    let text: String = text.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    match line.char_indices().nth(max) {
+        Some((cut, _)) => format!("{}…", &line[..cut]),
+        None => line,
+    }
+}

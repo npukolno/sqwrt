@@ -3,6 +3,7 @@ mod agents;
 mod checkpoints;
 mod context;
 mod hooks;
+mod market;
 mod providers;
 mod running;
 mod run;
@@ -60,6 +61,95 @@ enum Command {
     /// Interrupt every running sqwrt, as esc does. Bind it to a key in the
     /// compositor to stop an agent that has the pointer and keyboard.
     Stop,
+    /// Find skills others have written and install them.
+    #[command(subcommand)]
+    Skill(SkillCmd),
+    /// Find MCP servers in the registry and add them.
+    #[command(subcommand)]
+    Mcp(McpCmd),
+}
+
+#[derive(Subcommand)]
+enum SkillCmd {
+    /// Search skills.sh.
+    Find {
+        #[arg(required = true)]
+        query: Vec<String>,
+    },
+    /// Install skills from a git repository or a folder.
+    Add {
+        /// `owner/repo` on GitHub, a git URL, or a folder.
+        source: String,
+        /// The skills to take; needed when the source has several.
+        names: Vec<String>,
+        /// Take every skill the source has.
+        #[arg(long)]
+        all: bool,
+        /// A branch, tag or commit instead of the default branch.
+        #[arg(long = "ref")]
+        reference: Option<String>,
+        /// Into the project's `.sqwrt/skills` instead of your own.
+        #[arg(long)]
+        project: bool,
+        /// Do not ask.
+        #[arg(short, long)]
+        yes: bool,
+    },
+    /// The skills in use here and where each came from.
+    List,
+    /// Fetch installed skills again and take what changed.
+    Update {
+        /// Only these.
+        names: Vec<String>,
+        /// Do not ask.
+        #[arg(short, long)]
+        yes: bool,
+    },
+    /// Remove a skill that `add` installed.
+    Remove {
+        name: String,
+        /// From the project's `.sqwrt/skills`.
+        #[arg(long)]
+        project: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum McpCmd {
+    /// Search the registry by name.
+    Find {
+        #[arg(required = true)]
+        query: Vec<String>,
+    },
+    /// Add a server from the registry to `mcp.json`.
+    Add {
+        /// Its name in the registry, as `find` prints it.
+        name: String,
+        /// What to call it here; the last part of its name otherwise.
+        #[arg(long = "as")]
+        alias: Option<String>,
+        /// Into the project's `.mcp.json` instead of your own.
+        #[arg(long)]
+        project: bool,
+        /// The server its makers run, not the package run here.
+        #[arg(long)]
+        remote: bool,
+        /// Do not ask.
+        #[arg(short, long)]
+        yes: bool,
+        /// More arguments for the server, after `--`.
+        #[arg(last = true)]
+        args: Vec<String>,
+    },
+    /// The servers configured here.
+    List,
+    /// Remove a server from `mcp.json`.
+    Remove {
+        name: String,
+        /// From the project's `.mcp.json`.
+        #[arg(long)]
+        project: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -204,6 +294,23 @@ async fn cli() -> anyhow::Result<()> {
         Some(Command::Combo(ComboCmd::Remove { name })) => providers::combo_set(&store, &name, Vec::new()),
         Some(Command::Combo(ComboCmd::List)) => providers::combo_list(&store),
         Some(Command::Stop) => running::stop(&store),
+        Some(Command::Skill(cmd)) => match cmd {
+            SkillCmd::Find { query } => market::skills::find(&query.join(" ")).await,
+            SkillCmd::Add { source, names, all, reference, project, yes } => {
+                market::skills::add(&store, &source, &names, all, project, reference.as_deref(), yes)
+            }
+            SkillCmd::List => market::skills::list(&store),
+            SkillCmd::Update { names, yes } => market::skills::update(&store, &names, yes),
+            SkillCmd::Remove { name, project } => market::skills::remove(&store, &name, project),
+        },
+        Some(Command::Mcp(cmd)) => match cmd {
+            McpCmd::Find { query } => market::servers::find(&query.join(" ")).await,
+            McpCmd::Add { name, alias, project, remote, yes, args } => {
+                market::servers::add(&store, &name, alias, project, remote, yes, &args).await
+            }
+            McpCmd::List => market::servers::list(&store),
+            McpCmd::Remove { name, project } => market::servers::remove(&store, &name, project),
+        },
         Some(Command::Provider(cmd)) => match cmd {
             ProviderCmd::Add { url, key, name, protocol } => providers::add(&store, url, key, name, protocol).await,
             ProviderCmd::Login { provider, again } => {
