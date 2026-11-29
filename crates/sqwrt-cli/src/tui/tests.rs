@@ -369,6 +369,49 @@ async fn hash_remembers_and_memory_popup_forgets() {
 }
 
 #[tokio::test]
+async fn trail_popup_shows_the_trail_and_forgets() {
+    use super::app::Overlay;
+    use crate::trail::{Kind, Use};
+
+    let mut app = app(store(&[]));
+    // Tests run in the crate folder, so these files exist.
+    crate::agent::trail(&app.store, &app.cwd)
+        .update(|d, now| {
+            d.touch("src/main.rs", Use::Edit, now);
+            d.touch("Cargo.toml", Use::Read, now);
+            d.fail(Kind::Bash, "cargo test", "exit 101: error[E0425]: cannot find value `y`", now);
+            d.fail(Kind::Note, "bump tokio", "breaks the MSRV", now);
+        })
+        .unwrap();
+
+    typed(&mut app, "/trail");
+    key(&mut app, KeyCode::Enter);
+    let s = screen(&mut app);
+    println!("{s}");
+    assert!(s.contains(" trail ") && s.contains("files · 2") && s.contains("dead ends · 2"));
+    assert!(s.contains("› ██████ src/main.rs") && s.contains("edited 1×"), "the strongest fills its bar");
+    assert!(s.contains("bash cargo test") && s.contains("note bump tokio"));
+
+    // The cause of the selected dead end shows under the list.
+    key(&mut app, KeyCode::Down);
+    key(&mut app, KeyCode::Down);
+    assert!(screen(&mut app).contains("→ exit 101: error[E0425]"));
+
+    // d asks once, then forgets it.
+    key(&mut app, KeyCode::Char('d'));
+    assert!(screen(&mut app).contains("press d again"));
+    key(&mut app, KeyCode::Char('d'));
+    let left: Vec<String> = app.trail().dead_ends.into_iter().map(|d| d.what).collect();
+    assert_eq!(left, ["bump tokio"]);
+
+    // A click picks a row.
+    screen(&mut app);
+    let (x, y) = hit_spot(&app, Hit::Row(0));
+    click(&mut app, x, y);
+    assert!(matches!(app.overlay, Some(Overlay::Trail { selected: 0, confirm: false })));
+}
+
+#[tokio::test]
 async fn skills_show_up_as_commands_and_run_with_their_instructions() {
     use crate::skills::Skill;
 

@@ -36,6 +36,11 @@ pub trait Journal: Send + Sync {
 
     /// The history was compacted: from now on it is `history`.
     fn compacted(&self, _session: SessionId, _history: &[Message]) {}
+
+    /// A turn ended early because of the work itself (the output limit, the
+    /// model stopping, a hook halting it), not an interrupt or a provider
+    /// error. Nothing joins the history for it, so this is the only trace.
+    fn aborted(&self, _session: SessionId, _reason: &str) {}
 }
 
 /// Everything needed to start a session.
@@ -262,7 +267,12 @@ impl Session {
         let reason = match e {
             TurnError::Interrupted => "interrupted".into(),
             TurnError::Llm(e) => e.to_string(),
-            TurnError::Halted(why) | TurnError::Stopped(why) => why,
+            TurnError::Halted(why) | TurnError::Stopped(why) => {
+                if let Some(j) = &self.agent.journal {
+                    j.aborted(self.id, &why);
+                }
+                why
+            }
         };
         self.emit(EventKind::TurnAborted { reason });
     }

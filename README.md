@@ -39,6 +39,7 @@ follow the mouse and the wheel scrolls.
 | `/resume`            | pick up a past session from this folder |
 | `/compact [focus]`   | summarize the conversation to free context |
 | `/memory` · `# fact` | instructions and remembered facts |
+| `/trail`             | files the agent worked with, what failed |
 | `/skills` · `/name`  | list skills, run one             |
 | `/agents`            | subagents the model can start |
 | `/mcp`               | MCP servers, their tools, reconnect |
@@ -114,6 +115,22 @@ all projects, into the system prompt. Memory is sqwrt's own and stays out of
 the repository: the agent saves facts with its `remember` tool, you add one
 with `# fact` (this folder) or `## fact` (everywhere) in the prompt, and
 `/memory` shows what is loaded and forgets what is stale.
+
+### Trail
+
+The mold leaves slime where it has searched and does not search there
+again. sqwrt does the same from what the agent does, not from what it
+chooses to remember: every file read, edited or found by a search, every
+command that exited non-zero with its first error lines, every failed tool
+call and turn that ended early goes on the folder's trail
+(`$SQWRT_HOME/projects/<folder>/trail.json`). Use thickens an entry (a read
+adds 1, an edit 3, a search hit ¼) and time thins it: files lose half their
+weight in two weeks, failures in a month, and what falls below the floor is
+dropped. A command that fails and later succeeds was a step, not a dead
+end, and comes off. The model adds what no exit code shows with
+`mark_dead_end` (what was tried, why it did not work). Each session starts
+with the strongest files and open dead ends in its system prompt; `/trail`
+shows them with their weight and forgets one with `d`.
 
 ### Skills
 
@@ -301,6 +318,7 @@ it happens, so `/resume` lists the sessions of the folder you started in.
 | spores         | skills: small, portable bundles of instructions          |
 | roots          | MCP servers: how the organism reaches the outside world  |
 | substrate      | the sandbox the agent grows in                           |
+| trail          | the slime left behind: files worked with, dead ends      |
 
 ## Architecture
 
@@ -343,6 +361,7 @@ to the same bus as their parent.
 - [x] hyphae: subagents (`task`, parallel, `.sqwrt/agents`, Claude-compatible)
 - [x] spores: skills (`SKILL.md`, Claude-compatible)
 - [x] hooks (Claude-compatible, project hooks need trust)
+- [x] trail: files and dead ends per folder, reinforced by use, fading with time
 - [ ] headless mode / JSON-RPC server
 
 ## Development

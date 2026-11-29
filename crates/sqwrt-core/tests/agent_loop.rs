@@ -712,6 +712,40 @@ async fn a_reply_cut_short_says_why_instead_of_finishing() {
     assert_eq!(events.last(), Some(&EventKind::TurnAborted { reason: "the model stopped: SAFETY".into() }));
 }
 
+/// Keeps the reasons of turns the journal is told ended early.
+#[derive(Default)]
+struct Aborts(Mutex<Vec<String>>);
+
+impl Journal for Aborts {
+    fn record(&self, _: SessionId, _: &Message) {}
+
+    fn aborted(&self, _: SessionId, reason: &str) {
+        self.0.lock().unwrap().push(reason.into());
+    }
+}
+
+#[tokio::test]
+async fn the_journal_hears_of_turns_the_work_cut_short_but_not_of_interrupts() {
+    let aborts = Arc::new(Aborts::default());
+    let (a, _) = agent(
+        vec![
+            vec![text("half an ans"), done(StopReason::MaxTokens)],
+            vec![tool_use("c1", "bash", json!({ "command": "true" })), done(StopReason::ToolUse)],
+        ],
+        Some(aborts.clone()),
+    );
+    let (tx, mut rx) = unbounded_channel();
+    let s = a.spawn(tx, None);
+    next(&mut rx).await;
+    s.ops.send(Op::UserInput { text: "a".into() }).unwrap();
+    until_turn_end(&mut rx).await;
+    s.ops.send(Op::UserInput { text: "b".into() }).unwrap();
+    assert!(matches!(next(&mut rx).await, EventKind::ApprovalRequest { .. }));
+    s.ops.send(Op::Interrupt).unwrap();
+    until_turn_end(&mut rx).await;
+    assert_eq!(*aborts.0.lock().unwrap(), ["the model hit the output limit (1024 tokens) before it finished"]);
+}
+
 #[tokio::test]
 async fn an_empty_reply_after_tools_is_nudged_then_reported() {
     let (s, mut rx, requests) = start(vec![

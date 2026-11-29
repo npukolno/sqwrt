@@ -5,10 +5,10 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use anyhow::Result;
-use sqwrt_core::{Agent, AgentDef, AgentFactory, ModelResolver, Policy, TaskTool};
+use sqwrt_core::{Agent, AgentDef, AgentFactory, Journal, ModelResolver, Policy, TaskTool};
 use sqwrt_mcp::Mcp;
-use sqwrt_protocol::Mode;
-use sqwrt_llm::Provider;
+use sqwrt_protocol::{Mode, SessionId};
+use sqwrt_llm::{Message, Provider};
 use sqwrt_providers::{Pool, Store};
 use sqwrt_tools::{Sandbox, ToolContext, ToolRegistry};
 
@@ -16,6 +16,7 @@ use crate::context::{Context, Remember};
 use crate::hooks::HookRunner;
 use crate::sandbox::Off;
 use crate::sessions::Sessions;
+use crate::trail::{MarkDeadEnd, Trail};
 
 const MAX_TOKENS: u32 = 8192;
 
@@ -73,6 +74,28 @@ pub fn sessions(store: &Store, cwd: &std::path::Path) -> Sessions {
     Sessions::for_dir(store.dir(), cwd)
 }
 
+/// The trail of what sessions in `cwd` touched and what failed there.
+pub fn trail(store: &Store, cwd: &std::path::Path) -> Trail {
+    Trail::for_dir(store.dir(), cwd)
+}
+
+/// Hands every message to each journal: the transcript and the trail.
+struct Journals(Vec<Arc<dyn Journal>>);
+
+impl Journal for Journals {
+    fn record(&self, session: SessionId, message: &Message) {
+        self.0.iter().for_each(|j| j.record(session, message));
+    }
+
+    fn compacted(&self, session: SessionId, history: &[Message]) {
+        self.0.iter().for_each(|j| j.compacted(session, history));
+    }
+
+    fn aborted(&self, session: SessionId, reason: &str) {
+        self.0.iter().for_each(|j| j.aborted(session, reason));
+    }
+}
+
 /// Connect to the MCP servers configured for `cwd`, in the background.
 pub fn mcp(store: &Store, cwd: &std::path::Path) -> Arc<Mcp> {
     Mcp::start(store.dir(), cwd)
@@ -108,7 +131,10 @@ pub fn build(resolver: Arc<StoreResolver>, shared: &Shared, model_ref: &str, cwd
     let mut agent = assemble(&resolver, shared, provider, model, &cwd, None);
     agent.context_window = context_window;
     agent.effort = resolver.effort(model_ref);
-    agent.journal = Some(Arc::new(sessions(&resolver.store, &cwd)));
+    agent.journal = Some(Arc::new(Journals(vec![
+        Arc::new(sessions(&resolver.store, &cwd)),
+        Arc::new(trail(&resolver.store, &cwd)),
+    ])));
     agent.resolver = Some(resolver.clone());
 
     let defs = crate::agents::discover(resolver.store.dir(), &cwd);
@@ -156,13 +182,15 @@ fn assemble(
     let context = Arc::new(Context::new(resolver.store.dir(), cwd));
     let mut tools = ToolRegistry::builtins();
     tools.register(Arc::new(Remember(context.clone())));
+    let trail = Arc::new(trail(&resolver.store, cwd));
+    tools.register(Arc::new(MarkDeadEnd(trail.clone())));
     tools.add_source(shared.mcp.clone());
     let skills = crate::skills::discover(resolver.store.dir(), cwd);
     let skill_list = crate::skills::render(&skills);
     if !skills.is_empty() {
         tools.register(Arc::new(crate::skills::SkillTool(skills)));
     }
-    let mut system = format!("{}{}{skill_list}", system_prompt(cwd), context.render());
+    let mut system = format!("{}{}{}{skill_list}", system_prompt(cwd), context.render(), trail.render());
     if let Some(def) = def {
         if let Some(only) = &def.tools {
             tools.restrict(only.iter().cloned());
@@ -215,4 +243,57 @@ fn system_prompt(cwd: &std::path::Path) -> String {
         cwd.display(),
         std::env::consts::OS
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::trail::{Kind, Use};
+    use serde_json::json;
+    use sqwrt_llm::{ContentBlock, Role};
+    use sqwrt_providers::{Config, Credentials, ModelInfo, Protocol, ProviderConfig, Secret, Strategy};
+
+    #[test]
+    fn the_agent_starts_from_the_trail_and_lays_it_down() {
+        let dir = std::env::temp_dir().join(format!("sqwrt-agent-trail-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = Store::at(dir.clone());
+        let provider = ProviderConfig {
+            id: "p".into(),
+            protocol: Protocol::OpenAi,
+            base_url: "https://p.example/v1".into(),
+            strategy: Strategy::FillFirst,
+            accounts: vec!["a".into()],
+            models: vec![ModelInfo { id: "m".into(), ..Default::default() }],
+        };
+        store.save_config(&Config { providers: vec![provider], ..Default::default() }).unwrap();
+        let mut creds = Credentials::default();
+        creds.set("p", "a", Secret::ApiKey { key: "sk-test-0123456789abcd".into() });
+        store.save_credentials(&creds).unwrap();
+        // The crate folder, so its files exist.
+        let cwd = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        trail(&store, &cwd).update(|d, now| d.touch("src/agent.rs", Use::Edit, now)).unwrap();
+        let shared = Shared {
+            mcp: Mcp::with_servers(vec![], vec![], &cwd),
+            hooks: Arc::new(HookRunner::load(&dir.join("no-hooks"), &dir.join("no-project"))),
+            sandbox: None,
+        };
+
+        let agent = build(Arc::new(StoreResolver::new(store.clone())), &shared, "p/m", cwd.clone()).unwrap();
+        let system = agent.system.as_deref().unwrap();
+        assert!(system.contains("# Trail") && system.contains("- src/agent.rs · edited 1×"), "{system}");
+        assert!(agent.tools.get("mark_dead_end").is_some());
+
+        // One journal feeds both the transcript and the trail.
+        let session = SessionId::new();
+        let journal = agent.journal.unwrap();
+        let call = ContentBlock::ToolUse { id: "1".into(), name: "bash".into(), input: json!({ "command": "make" }) };
+        journal.record(session, &Message { role: Role::Assistant, content: vec![call] });
+        let result = ContentBlock::ToolResult { tool_use_id: "1".into(), content: "make: *** No targets.  Stop.\n[exit code 2]".into(), is_error: true };
+        journal.record(session, &Message { role: Role::User, content: vec![result] });
+        assert_eq!(sessions(&store, &cwd).load(session).unwrap().len(), 2);
+        let ends = trail(&store, &cwd).load().dead_ends;
+        assert_eq!((ends[0].kind, ends[0].what.as_str()), (Kind::Bash, "make"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
