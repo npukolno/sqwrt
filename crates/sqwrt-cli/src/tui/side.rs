@@ -14,7 +14,7 @@ use sqwrt_mcp::Status;
 
 use super::app::{App, Hit, Section, TodoStatus};
 use super::mascot::{self, SPINNER};
-use super::popup::{cut, effort_glyph};
+use super::popup::cut;
 use super::theme::{self, *};
 use super::wrap::wrap;
 
@@ -181,22 +181,6 @@ fn context(b: &mut Body, app: &App, w: usize) {
             ]));
         }
         None => b.line(Line::from(dim("nothing sent yet"))),
-    }
-    let model = app.model.as_deref().unwrap_or("no model");
-    b.row(Line::from(Span::raw(cut(model, w))), Hit::Model);
-    let effort = match app.effort {
-        Some(e) => {
-            let costly = e >= sqwrt_llm::Effort::XHigh;
-            Span::styled(format!("{} {} effort", effort_glyph(e), e.name()), theme::fg(if costly { ACCENT } else { MUTED }))
-        }
-        None => dim("auto effort"),
-    };
-    b.row(Line::from(effort), Hit::Effort);
-    // The subscription that pays, as the status line names it.
-    if let Some(plan) = app.plan() {
-        for l in wrap(Line::from(Span::styled(plan.to_owned(), theme::fg(ACCENT))), w, 0) {
-            b.line(l);
-        }
     }
 }
 

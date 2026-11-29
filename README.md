@@ -39,7 +39,7 @@ status line.
 
 Terminals 120 columns wide or more get a panel right of the transcript, as in
 opencode: the session's title (its first prompt), the context used against
-the window with the model, effort and plan, the MCP servers with their state
+the window (the model, effort and plan are on the status line), the MCP servers with their state
 (click one to open it in `/mcp`, click the header to fold the list), and the
 todo list and tokens spent when there are any, with the share of the
 account's rate limit that is left where the provider's responses say

@@ -1110,7 +1110,8 @@ async fn the_side_panel_shows_on_wide_terminals_and_ctrl_b_toggles_it() {
     let s = screen_sized(&mut app, 140, 40);
     println!("{s}");
     assert!(s.contains("│ new session") && s.contains("started") && s.contains("Context"), "{s}");
-    assert!(s.contains("nothing sent yet") && s.contains("auto effort"));
+    assert!(s.contains("nothing sent yet"));
+    assert!(!s.contains("│ auto effort") && !s.contains("│ or/claude"), "the model and effort are the status line's to show");
     assert!(!s.contains("MCP") && !s.contains("Todo") && !s.contains("Spent"), "empty sections are left out");
     assert!(!screen(&mut app).contains("Context"), "not at 90 columns");
 
@@ -1123,7 +1124,6 @@ async fn the_side_panel_shows_on_wide_terminals_and_ctrl_b_toggles_it() {
     println!("{s}");
     assert!(s.contains("│ fix the flaky login test") && s.contains("…"), "the first prompt titles it, cut to two lines:\n{s}");
     assert!(s.contains("90k / 128k tokens") && s.contains("70%") && s.contains("━━━"));
-    assert!(s.contains("│ or/claude"));
     let rows: Vec<&str> = s.lines().collect();
     let panel_x = rows.iter().find_map(|r| r.find("╭")).unwrap();
     assert!(rows.iter().any(|r| r.contains("first line") && r.find("first line").unwrap() < panel_x));
