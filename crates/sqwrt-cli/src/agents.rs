@@ -109,10 +109,10 @@ fn tool_names(list: &str) -> Vec<String> {
                 "Write" => "write_file",
                 "Grep" => "grep",
                 "Glob" | "LS" => "glob",
+                "BashOutput" => "bash_output",
+                "KillShell" | "KillBash" => "kill_shell",
                 // Claude-only tools have nothing to map to.
-                "WebFetch" | "WebSearch" | "TodoWrite" | "TodoRead" | "NotebookEdit" | "NotebookRead" | "Task" => {
-                    return None;
-                }
+                "WebFetch" | "WebSearch" | "TodoWrite" | "TodoRead" | "NotebookEdit" | "NotebookRead" | "Task" => return None,
                 other => other,
             })
         })

@@ -153,12 +153,15 @@ pub(crate) fn brief(input: &serde_json::Value) -> String {
         return field("subagent_type").map_or(d.to_owned(), |t| format!("{t} · {d}"));
     }
     let s = match (field("command"), field("pattern"), field("path")) {
+        // Like a shell's trailing `&`.
+        (Some(c), ..) if input.get("background").and_then(|b| b.as_bool()) == Some(true) => format!("{c} &"),
         (Some(c), ..) => c.to_owned(),
         (None, Some(p), Some(path)) => format!("{p}  in {path}"),
         (None, Some(p), None) => p.to_owned(),
         (None, None, Some(path)) => path.to_owned(),
         _ if input.is_null() => String::new(),
-        _ => input.to_string(),
+        // bash_output and kill_shell.
+        _ => field("id").map_or_else(|| input.to_string(), str::to_owned),
     };
     match s.char_indices().nth(120) {
         Some((i, _)) => format!("{}…", &s[..i]),

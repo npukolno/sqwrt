@@ -21,6 +21,9 @@ struct Input {
     /// false asks to run outside the sandbox.
     #[serde(default = "yes")]
     sandbox: bool,
+    /// Start it and return at once with a shell id.
+    #[serde(default)]
+    background: bool,
 }
 
 fn yes() -> bool {
@@ -33,7 +36,9 @@ impl Tool for Bash {
     }
 
     fn description(&self) -> &str {
-        "Run a shell command with bash in the working directory. Returns combined stdout/stderr and the exit code."
+        "Run a shell command with bash in the working directory. Returns combined stdout/stderr and the exit code. \
+         With background: true it returns at once with a shell id instead: for servers, watchers and long builds; \
+         read what it prints with bash_output and stop it with kill_shell. Background commands end with the session."
     }
 
     fn input_schema(&self) -> Value {
@@ -45,6 +50,10 @@ impl Tool for Bash {
                 "sandbox": {
                     "type": "boolean",
                     "description": "Commands run in a sandbox when one is on. Set false only to retry a command that failed because of it (a write outside the allowed folders, a blocked connection); the user is asked first."
+                },
+                "background": {
+                    "type": "boolean",
+                    "description": "Start the command and return its shell id without waiting; timeout_secs does not apply."
                 }
             },
             "required": ["command"]
@@ -71,8 +80,16 @@ impl Tool for Bash {
                     c
                 }
             };
+            cmd.current_dir(&ctx.cwd);
+            if input.background {
+                return match ctx.shells.start(cmd, &input.command) {
+                    Ok(id) => ToolOutput::ok(format!(
+                        "started in the background as {id}. Read its output with bash_output, stop it with kill_shell."
+                    )),
+                    Err(e) => ToolOutput::err(format!("failed to spawn bash: {e}")),
+                };
+            }
             let child = cmd
-                .current_dir(&ctx.cwd)
                 .stdin(Stdio::null())
                 .kill_on_drop(true)
                 .output();

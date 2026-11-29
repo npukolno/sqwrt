@@ -43,6 +43,8 @@ fn claude_name(tool: &str) -> Option<&'static str> {
         "grep" => "Grep",
         "glob" => "Glob",
         "task" => "Task",
+        "bash_output" => "BashOutput",
+        "kill_shell" => "KillShell",
         _ => return None,
     })
 }

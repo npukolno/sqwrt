@@ -50,6 +50,20 @@ follow the mouse and the wheel scrolls.
 
 `sqwrt "prompt"` runs once with plain output, for scripts and pipes.
 
+### Tools
+
+The model reads with `read_file`, `glob` and `grep`, changes files with
+`edit` and `write_file`, runs commands with `bash`, and has a few more:
+
+- `bash` with `"background": true` starts a dev server, a watcher or a long
+  build and returns an id such as `shell_1` at once. `bash_output` reads
+  what it printed since the last look, and its exit code once it ends;
+  `kill_shell` stops it and everything it started. Up to 30 kB of unread
+  output is kept, the latest. Background commands go through the same
+  sandbox and approval as any other and are killed when the session ends.
+
+`bash_output` and `kill_shell` never ask.
+
 ### Context
 
 The status line shows how full the model's context is. At 80 % sqwrt has
@@ -304,6 +318,7 @@ to the same bus as their parent.
 - [ ] wire protocol: Gemini
 - [x] `/providers` dialog inside the TUI (add, keys, strategy, refresh, remove)
 - [x] built-in tools: `edit` (str_replace), `write_file`, `grep`, `glob`
+- [x] built-in tools: background `bash`
 - [x] TUI (ratatui): streaming, tool cards, approvals, model picker
 - [x] session persistence (JSONL per launch dir), `/resume`
 - [x] context compaction (auto at 80 %, `/compact`, retry on overflow)

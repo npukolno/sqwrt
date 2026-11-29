@@ -483,6 +483,7 @@ fn draw_panel(f: &mut Frame, panel: &Panel, area: Rect, hits: &mut Hits) {
 fn command_lines(input: &Value, width: u16) -> Vec<String> {
     let field = |k: &str| input.get(k).and_then(|v| v.as_str());
     let text = match (field("command"), field("path"), field("old_string"), field("new_string"), field("content")) {
+        (Some(cmd), ..) if input.get("background") == Some(&Value::Bool(true)) => format!("{cmd}  (in the background)"),
         (Some(cmd), ..) => cmd.to_owned(),
         // An edit reads best as a small diff.
         (None, Some(path), Some(old), Some(new), _) => {
