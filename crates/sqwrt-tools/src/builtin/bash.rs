@@ -13,8 +13,9 @@ use crate::{Risk, Tool, ToolContext, ToolOutput, truncate_counting};
 const DEFAULT_TIMEOUT_SECS: u64 = 120;
 const MAX_TIMEOUT_SECS: u64 = 600;
 const MAX_BYTES: usize = 30_000;
-/// How long output may trail the exit before the command counts as done.
-const EXIT_GRACE: Duration = Duration::from_millis(100);
+/// How long output may trail the exit before what still holds it is taken
+/// for a child left running: long enough for a `>(tee log)` to finish.
+const EXIT_GRACE: Duration = Duration::from_secs(1);
 
 pub struct Bash;
 
@@ -322,6 +323,13 @@ mod tests {
         unsafe {
             libc::kill(pid.parse().unwrap(), libc::SIGKILL);
         }
+    }
+
+    #[tokio::test]
+    async fn output_that_trails_the_exit_is_waited_for() {
+        let ctx = ToolContext::new(std::env::temp_dir());
+        let out = Bash.run(json!({ "command": "echo late > >(sleep 0.4; cat)" }), &ctx).await;
+        assert_eq!(out, ToolOutput::ok("late\n"));
     }
 
     #[tokio::test]
