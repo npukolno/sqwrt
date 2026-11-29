@@ -277,8 +277,11 @@ of the status line (click it to cycle) and colours the prompt's border.
 
 Auto mode's rules ask about `sudo`, `rm -r`, piping into a shell, `git push`,
 `git reset --hard` and other history rewrites, system tools (`chmod`, `dd`,
-`systemctl`, package managers, `ssh`/`scp`…), global installs and anything
-that writes outside the project. They are plain rules, not a sandbox.
+`systemctl`, package managers, `ssh`/`scp`…), global installs, code handed
+to an interpreter (`python -c`), `curl` sending a local file and anything
+that writes outside the project. They read a command the way a shell does:
+quotes, `$(…)`, here-documents, and the script of `sh -c '…'` like the
+command itself. They are plain rules, not a sandbox.
 
 ## Providers
 
