@@ -21,6 +21,29 @@ needs your approval, hops when a turn succeeds and melts into a puddle when it
 fails. Click him and he squishes. He and the wordmark share one blue-to-cyan
 gradient on truecolor terminals and fall back to your terminal's light blue.
 
+He also shows how the session is doing:
+
+- He gets rounder as the context fills: slim below 40 %, plump to 65 %,
+  round to 80 %, and stuffed from 80 %, where compaction starts. After
+  compaction he is slim again.
+- At xhigh and max effort he glances and waddles faster and sweats; at low
+  effort he takes his time.
+- Each running subagent is a small drop at his feet, three at most and
+  `+n` for the rest.
+
+When the header scrolls out of view he follows you: to the foot of the side
+panel when it shows, otherwise as one row (his eyes) at the start of the
+status line.
+
+## Side panel
+
+Terminals 120 columns wide or more get a panel right of the transcript, as in
+opencode: the session's title (its first prompt), the context used against
+the window with the model, effort and plan, the MCP servers with their state
+(click one to open it in `/mcp`, click the header to fold the list), and the
+todo list and tokens spent when there are any. ctrl+b hides or shows it for
+the rest of the run, down to 80 columns (in tmux, press ctrl+b twice).
+
 ## Usage
 
 `sqwrt` opens the TUI. Add a provider with `/providers` (URL + key), pick a
@@ -45,6 +68,7 @@ follow the mouse and the wheel scrolls.
 | `/mcp`               | MCP servers, their tools, reconnect |
 | `/hooks`             | hooks and whether they are on |
 | ctrl+o · click       | expand tool output           |
+| ctrl+b               | side panel                   |
 | drag                 | select transcript text and copy it |
 | y · a · n            | approve / always / deny a tool |
 | shift+tab            | cycle the permission mode    |

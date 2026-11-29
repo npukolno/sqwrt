@@ -75,7 +75,11 @@ fn click(app: &mut App, x: u16, y: u16) {
 }
 
 fn screen(app: &mut App) -> String {
-    let mut term = Terminal::new(TestBackend::new(90, 30)).unwrap();
+    screen_sized(app, 90, 30)
+}
+
+fn screen_sized(app: &mut App, width: u16, height: u16) -> String {
+    let mut term = Terminal::new(TestBackend::new(width, height)).unwrap();
     term.draw(|f| view::draw(f, app)).unwrap();
     let buf = term.backend().buffer().clone();
     (0..buf.area.height)
@@ -976,4 +980,254 @@ async fn a_todo_list_draws_as_a_checklist_and_the_latest_one_counts() {
     ev(&mut app, main, EventKind::ToolCallBegin { call_id: "t3".into(), tool: "todo_write".into(), input: second });
     assert_eq!(app.todos()[1], ("write the fix".to_owned(), TodoStatus::Completed));
     assert!(screen(&mut app).contains("todo_write  2/3 done"));
+}
+
+/// An app with a model chosen, so it has a session to send events from.
+fn app_with_model() -> (App, sqwrt_protocol::SessionId) {
+    let store = store(&[("or", &["default"], &["claude"])]);
+    let mut config = store.load_config().unwrap();
+    config.default_model = Some("or/claude".into());
+    store.save_config(&config).unwrap();
+    let app = app(store);
+    let session = app.session_id().unwrap();
+    (app, session)
+}
+
+#[tokio::test]
+async fn the_side_panel_shows_on_wide_terminals_and_ctrl_b_toggles_it() {
+    use sqwrt_protocol::{Event as CoreEvent, EventKind};
+
+    let (mut app, session) = app_with_model();
+    let s = screen_sized(&mut app, 140, 40);
+    println!("{s}");
+    assert!(s.contains("│ new session") && s.contains("started") && s.contains("Context"), "{s}");
+    assert!(s.contains("nothing sent yet") && s.contains("auto effort"));
+    assert!(!s.contains("MCP") && !s.contains("Todo") && !s.contains("Spent"), "empty sections are left out");
+    assert!(!screen(&mut app).contains("Context"), "not at 90 columns");
+
+    typed(&mut app, "fix the flaky login test in the auth crate, then run the whole suite and tell me what else fails");
+    key(&mut app, KeyCode::Enter);
+    app.on_event(CoreEvent { session, kind: EventKind::Usage { used: 90_000, window: 128_000 } });
+    app.on_event(CoreEvent { session, kind: EventKind::TextDelta { text: "first line\nsecond line".into() } });
+    app.on_event(CoreEvent { session, kind: EventKind::TurnComplete });
+    let s = screen_sized(&mut app, 140, 40);
+    println!("{s}");
+    assert!(s.contains("│ fix the flaky login test") && s.contains("…"), "the first prompt titles it, cut to two lines:\n{s}");
+    assert!(s.contains("90k / 128k tokens") && s.contains("70%") && s.contains("━━━"));
+    assert!(s.contains("│ or/claude"));
+    let rows: Vec<&str> = s.lines().collect();
+    let panel_x = rows.iter().find_map(|r| r.find("╭")).unwrap();
+    assert!(rows.iter().any(|r| r.contains("first line") && r.find("first line").unwrap() < panel_x));
+
+    // The transcript still selects, and only its own text.
+    let y = rows.iter().position(|r| r.contains("first line")).unwrap() as u16;
+    let x = rows[y as usize].find("first").unwrap() as u16;
+    mouse(&mut app, MouseEventKind::Down(MouseButton::Left), x, y);
+    mouse(&mut app, MouseEventKind::Drag(MouseButton::Left), 139, y + 1);
+    mouse(&mut app, MouseEventKind::Up(MouseButton::Left), 139, y + 1);
+    assert_eq!(app.copied.as_deref(), Some("first line\nsecond line"));
+
+    // The panel's model row opens the model picker like the status line's.
+    let (x, y) = app.hits.iter().find(|(r, h)| *h == Hit::Model && r.x > panel_x as u16).map(|(r, _)| (r.x, r.y)).unwrap();
+    let ctrl_b = |app: &mut App| app.on_terminal(Event::Key(KeyEvent::new(KeyCode::Char('b'), KeyModifiers::CONTROL)));
+    click(&mut app, x, y);
+    assert!(app.overlay.is_some());
+    ctrl_b(&mut app);
+    assert!(app.overlay.is_some(), "ctrl+b leaves popups alone");
+    key(&mut app, KeyCode::Esc);
+
+    ctrl_b(&mut app);
+    assert!(!screen_sized(&mut app, 140, 40).contains("Context"), "hidden");
+    assert!(app.input.text().is_empty(), "ctrl+b types nothing");
+    assert!(!screen_sized(&mut app, 200, 40).contains("Context"), "and stays hidden for the run");
+    ctrl_b(&mut app);
+    assert!(screen_sized(&mut app, 200, 40).contains("Context"));
+    assert!(screen(&mut app).contains("Context"), "shown on request at 90 columns too");
+    let s = screen_sized(&mut app, 70, 30);
+    assert!(!s.contains("Context"), "but never where the transcript would be cramped");
+}
+
+#[tokio::test]
+async fn the_side_panel_lists_mcp_servers_and_opens_one() {
+    use sqwrt_mcp::{Mcp, ServerConfig, Status, Transport};
+
+    let dir = std::env::temp_dir().join(format!("sqwrt-tui-side-mcp-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let script = dir.join("server.py");
+    std::fs::write(
+        &script,
+        r#"
+import sys, json
+for line in sys.stdin:
+    m = json.loads(line)
+    r = {"initialize": {"protocolVersion": "2025-06-18", "serverInfo": {"name": "fake"}},
+         "tools/list": {"tools": []}}.get(m.get("method"))
+    if r is not None:
+        print(json.dumps({"jsonrpc": "2.0", "id": m["id"], "result": r}), flush=True)
+"#,
+    )
+    .unwrap();
+    let server = |name: &str, command: &str, args: Vec<String>| ServerConfig {
+        name: name.into(),
+        transport: Transport::Stdio { command: command.into(), args, env: Default::default() },
+        origin: dir.join(".mcp.json"),
+    };
+    let mut app = app(store(&[]));
+    app.mcp = Mcp::with_servers(
+        vec![
+            server("fake", "python3", vec![script.display().to_string()]),
+            // Never answers, so it stays connecting.
+            server("slow", "sleep", vec!["30".into()]),
+            server("gone", "sqwrt-no-such-server", vec![]),
+        ],
+        vec![],
+        &dir,
+    );
+    for _ in 0..200 {
+        let s = app.mcp.servers();
+        if s[0].status == Status::Ready && matches!(s[2].status, Status::Failed(_)) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+
+    let s = screen_sized(&mut app, 140, 40);
+    println!("{s}");
+    let row = |s: &str, name: &str| s.lines().find(|l| l.contains(&format!(" {name} "))).unwrap_or_default().to_owned();
+    assert!(s.contains("▼ MCP") && s.contains("1/3"), "{s}");
+    assert!(row(&s, "fake").contains("● fake") && row(&s, "fake").trim_end().ends_with("connected │"));
+    assert!(row(&s, "slow").contains("connecting…"));
+    assert!(row(&s, "gone").contains("● gone") && row(&s, "gone").trim_end().ends_with("error │"));
+
+    // A click on a server opens /mcp on it.
+    let (x, y) = hit_spot(&app, Hit::McpServer(2));
+    click(&mut app, x, y);
+    assert!(matches!(app.overlay, Some(super::app::Overlay::Mcp(2))));
+    let s = screen_sized(&mut app, 140, 40);
+    assert!(s.contains("sqwrt-no-such-server"), "the popup shows the failed one:\n{s}");
+    // Under the popup the panel takes no clicks: this one only closes it.
+    let (x, y) = app.hits.iter().find(|(_, h)| *h == Hit::McpServer(0)).map(|(r, _)| (r.right() - 1, r.y)).unwrap();
+    assert!(!app.popup.unwrap().contains(ratatui::layout::Position { x, y }));
+    click(&mut app, x, y);
+    assert!(app.overlay.is_none());
+
+    // The header folds the list away and back.
+    let (x, y) = hit_spot(&app, Hit::Fold(super::app::Section::Mcp));
+    click(&mut app, x, y);
+    let s = screen_sized(&mut app, 140, 40);
+    assert!(s.contains("▶ MCP") && !s.contains("connecting…"), "{s}");
+    click(&mut app, x, y);
+    assert!(screen_sized(&mut app, 140, 40).contains("connecting…"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Sqwrtik's three rows in the header, as drawn.
+fn sqwrtik(s: &str) -> Vec<String> {
+    s.lines().skip(1).take(3).map(|l| l.chars().skip(2).take(12).collect()).collect()
+}
+
+#[tokio::test]
+async fn sqwrtik_fills_out_with_the_context_and_slims_after_compaction() {
+    use sqwrt_protocol::{Event as CoreEvent, EventKind};
+
+    let (mut app, session) = app_with_model();
+    let drawn = |app: &mut App, used| {
+        app.on_event(CoreEvent { session, kind: EventKind::Usage { used, window: 100_000 } });
+        app.tick = 10; // between blinks
+        sqwrtik(&screen(app))
+    };
+    let stages = [10_000, 50_000, 70_000, 90_000].map(|used| drawn(&mut app, used));
+    for s in &stages {
+        println!("{}\n", s.join("\n"));
+    }
+    assert!(stages.windows(2).all(|w| w[0] != w[1]), "every stage looks different");
+    assert_eq!(stages[0][1].trim(), "▄█▀██▀█▄");
+    assert_eq!(stages[3][1], "▄▄██▀██▀██▄▄", "stuffed");
+    assert_eq!(drawn(&mut app, 2_000), stages[0], "slim again after compaction");
+}
+
+#[tokio::test]
+async fn running_subagents_drip_beside_sqwrtik() {
+    use serde_json::json;
+    use sqwrt_protocol::{Event as CoreEvent, EventKind, SessionId};
+
+    let (mut app, main) = app_with_model();
+    let ev = |app: &mut App, session, kind| app.on_event(CoreEvent { session, kind });
+    let drops = |s: &str| {
+        let feet = s.lines().nth(4).unwrap_or_default();
+        feet.matches("▄█▄").count() + feet.matches("▄▄▄").count()
+    };
+    assert_eq!(drops(&screen(&mut app)), 0);
+    for i in 0..5 {
+        let task = json!({ "description": format!("job {i}"), "prompt": "go", "subagent_type": "explore" });
+        ev(&mut app, main, EventKind::ToolCallBegin { call_id: format!("t{i}"), tool: "task".into(), input: task });
+        ev(&mut app, SessionId::new(), EventKind::SessionStarted { parent: Some(main), call_id: Some(format!("t{i}")) });
+    }
+    let s = screen(&mut app);
+    println!("{s}");
+    assert_eq!(app.subagents_running(), 5);
+    assert_eq!(drops(&s), 3, "capped");
+    assert!(s.lines().nth(4).unwrap().contains("+2"));
+    for i in 0..4 {
+        ev(&mut app, main, EventKind::ToolCallEnd { call_id: format!("t{i}"), output: "done".into(), is_error: false });
+    }
+    assert_eq!(drops(&screen(&mut app)), 1, "one left running");
+}
+
+#[tokio::test]
+async fn sqwrtik_follows_when_the_header_scrolls_away() {
+    use super::mascot::POKE_TICKS;
+
+    let (mut app, _) = app_with_model();
+    for i in 0..40 {
+        app.entries.push(Entry { kind: EntryKind::Assistant(format!("line {i}")), rev: 0 });
+    }
+    app.tick = 10;
+    let s = screen(&mut app);
+    println!("{s}");
+    let status = s.lines().last().unwrap();
+    assert!(status.trim_start().starts_with("▄█▀██▀█▄"), "small in the status line: {status}");
+    let (x, y) = hit_spot(&app, Hit::Mascot);
+    click(&mut app, x, y);
+    assert!(app.mascot_clock().poked.is_some(), "and still pokeable");
+
+    app.tick += POKE_TICKS;
+    let s = screen_sized(&mut app, 140, 40);
+    println!("{s}");
+    assert!(!s.lines().last().unwrap().contains("▄█▀██▀█▄"), "the panel has him instead");
+    let eyes = s.lines().rev().nth(3).unwrap();
+    assert!(eyes.ends_with("│   ▄█▀██▀█▄                   │"), "at the panel's foot: {eyes}");
+    let (x, _) = hit_spot(&app, Hit::Mascot);
+    assert!(x > 100);
+}
+
+#[tokio::test]
+async fn the_side_panel_keeps_the_todo_list_and_what_was_spent_in_view() {
+    use serde_json::json;
+    use sqwrt_protocol::{Event as CoreEvent, EventKind};
+
+    let store = store(&[("or", &["default"], &["claude"])]);
+    let mut config = store.load_config().unwrap();
+    config.default_model = Some("or/claude".into());
+    config.providers[0].models[0].price =
+        Some(sqwrt_providers::Price { prompt: 3e-6, completion: 15e-6, cache_read: Some(0.3e-6), cache_write: None });
+    store.save_config(&config).unwrap();
+    let mut app = app(store);
+    let session = app.session_id().unwrap();
+    let ev = |app: &mut App, kind| app.on_event(CoreEvent { session, kind });
+
+    typed(&mut app, "fix it");
+    key(&mut app, KeyCode::Enter);
+    let list = json!({ "todos": [
+        { "content": "find the bug", "status": "completed" },
+        { "content": "fix the bug", "status": "in_progress" },
+    ] });
+    ev(&mut app, EventKind::ToolCallBegin { call_id: "t1".into(), tool: "todo_write".into(), input: list });
+    ev(&mut app, EventKind::Tokens { input: 100_000, output: 10_000, cache_read: 80_000, cache_write: 0 });
+    let s = screen_sized(&mut app, 140, 40);
+    println!("{s}");
+    assert!(s.contains("fix the bug") && s.contains("1/2"), "the panel shows the list");
+    // 20k fresh at $3/M + 80k cached at $0.3/M + 10k out at $15/M = $0.234
+    assert!(s.contains("$0.23"), "and what it cost");
+    assert!((app.cost.unwrap() - 0.234).abs() < 1e-9);
 }

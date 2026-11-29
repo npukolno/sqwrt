@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use crossterm::event::{
     Event as TermEvent, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
@@ -21,7 +21,7 @@ pub use sqwrt_tools::builtin::TodoStatus;
 
 use super::dialog::{self, EffortPicker, Picker, Providers, Risk, Row, SessionPicker, SignIn, View};
 use super::input::Input;
-use super::mascot::{Clock, Mood, POKE_TICKS};
+use super::mascot::{Clock, Fullness, Look, Mood, POKE_TICKS, Pace};
 use crate::agent::{self, StoreResolver};
 use crate::context::{Context, Scope};
 use crate::hooks::HookRunner;
@@ -95,6 +95,17 @@ pub enum Hit {
     Mascot,
     /// The permission mode in the status line.
     Mode,
+    /// A server's row in the side panel, by index in `Mcp::servers()`.
+    McpServer(usize),
+    /// A side panel section's header, which folds it.
+    Fold(Section),
+}
+
+/// Side panel sections that fold.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Section {
+    Mcp,
+    Todo,
 }
 
 pub struct Entry {
@@ -236,6 +247,9 @@ pub struct App {
     /// Tokens the session and its subagents have taken since it started,
     /// summaries included; `/clear` and `/resume` start it over.
     pub spent: Tokens,
+    /// What `spent` cost in USD, when the models' lists gave prices; each
+    /// response is priced at the model it came from.
+    pub cost: Option<f64>,
     /// Clickable areas of the last frame, topmost last.
     pub hits: Vec<(Rect, Hit)>,
     /// Where the open popup was drawn.
@@ -248,6 +262,15 @@ pub struct App {
     pending_click: Option<Hit>,
     /// What the last selection copied.
     pub copied: Option<String>,
+    /// The side panel as ctrl+b last set it for this run; None follows the
+    /// terminal's width.
+    pub side: Option<bool>,
+    /// Side panel sections folded by a click on their header.
+    pub folded: Vec<Section>,
+    /// The terminal's width at the last frame.
+    pub width: u16,
+    /// When the current session began, for its title until the first prompt.
+    pub started: SystemTime,
 }
 
 impl App {
@@ -309,8 +332,13 @@ impl App {
             copied: None,
             context: None,
             spent: Tokens::default(),
+            cost: None,
             children: Default::default(),
             sign_in: None,
+            side: None,
+            folded: Vec::new(),
+            width: 0,
+            started: SystemTime::now(),
         };
 
         app.skills = crate::skills::discover(app.store.dir(), &app.cwd);
@@ -375,6 +403,47 @@ impl App {
                 Some((mood, at)) if at.elapsed() < MOOD_TTL => mood,
                 _ => Mood::Idle,
             }
+        }
+    }
+
+    /// What Sqwrtik shows besides his mood.
+    pub fn look(&self) -> Look {
+        let pace = match self.effort {
+            Some(Effort::Low) => Pace::Relaxed,
+            Some(Effort::XHigh | Effort::Max) => Pace::Hard,
+            _ => Pace::Normal,
+        };
+        Look { fullness: Fullness::of(self.context), pace, drops: self.subagents_running() }
+    }
+
+    /// Subagents whose task has not finished yet.
+    pub fn subagents_running(&self) -> usize {
+        self.children.values().filter(|task| !self.task_card(task).0).count()
+    }
+
+    /// The session's title: its first prompt, once there is one.
+    pub fn title(&self) -> Option<&str> {
+        self.entries.iter().find_map(|e| match &e.kind {
+            EntryKind::User(text) => text.lines().find(|l| !l.trim().is_empty()).map(str::trim),
+            _ => None,
+        })
+    }
+
+    /// Show or hide the side panel for the rest of the run.
+    fn toggle_side(&mut self) {
+        let show = !super::side::shown(self.side, self.width);
+        self.side = Some(show);
+        if show && !super::side::shown(self.side, self.width) {
+            self.toast("too narrow for the side panel", Level::Info);
+        }
+    }
+
+    fn fold(&mut self, section: Section) {
+        match self.folded.iter().position(|s| *s == section) {
+            Some(i) => {
+                self.folded.remove(i);
+            }
+            None => self.folded.push(section),
         }
     }
 
@@ -478,7 +547,15 @@ impl App {
 
     /// The main session's task list, as its latest `todo_write` set it; for
     /// a panel that keeps it in view.
-    #[allow(dead_code, reason = "for the side panel, which is not drawn yet")]
+    /// Count a response's tokens, and their price when the model has one.
+    fn add_spent(&mut self, tokens: Tokens) {
+        self.spent += tokens;
+        let price = self.model.as_deref().and_then(|m| self.store.load_config().ok()?.price(m));
+        if let Some(p) = price {
+            *self.cost.get_or_insert(0.0) += p.usd(&tokens);
+        }
+    }
+
     pub fn todos(&self) -> Vec<(String, TodoStatus)> {
         self.entries
             .iter()
@@ -579,7 +656,7 @@ impl App {
             }
             EventKind::Error { message } => self.notice(message, Level::Error),
             EventKind::Tokens { input, output, cache_read, cache_write } => {
-                self.spent += Tokens { input, output, cache_read, cache_write }
+                self.add_spent(Tokens { input, output, cache_read, cache_write })
             }
             _ => {}
         }
@@ -607,9 +684,11 @@ impl App {
 
     fn new_session(&mut self) {
         self.session = None; // dropping the handle ends the old session
+        self.started = SystemTime::now();
         self.entries.truncate(1);
         self.context = None;
         self.spent = Tokens::default();
+        self.cost = None;
         self.cache.clear();
         self.turns_pending = 0;
         self.turn_started = None;
@@ -692,7 +771,7 @@ impl App {
             }
             EventKind::Usage { used, window } => self.context = Some((used, window)),
             EventKind::Tokens { input, output, cache_read, cache_write } => {
-                self.spent += Tokens { input, output, cache_read, cache_write }
+                self.add_spent(Tokens { input, output, cache_read, cache_write })
             }
             EventKind::Retrying { attempt, of, reason } => {
                 // The broken try's text is not in the history; take it off
@@ -1097,6 +1176,10 @@ impl App {
             || (key.code == KeyCode::Tab && key.modifiers.contains(KeyModifiers::SHIFT));
         if shift_tab && self.overlay.is_none() {
             return self.cycle_mode();
+        }
+        // So does ctrl+b for the side panel.
+        if ctrl && key.code == KeyCode::Char('b') && self.overlay.is_none() {
+            return self.toggle_side();
         }
 
         if ctrl && key.code == KeyCode::Char('c') {
@@ -1743,6 +1826,7 @@ impl App {
         self.entries.truncate(1);
         self.context = None;
         self.spent = Tokens::default();
+        self.cost = None;
         self.cache.clear();
         self.turns_pending = 0;
         self.turn_started = None;
@@ -2333,6 +2417,8 @@ impl App {
             }
             Hit::Mascot => self.poked_at = Some(self.tick),
             Hit::Mode => self.cycle_mode(),
+            Hit::McpServer(i) => self.overlay = Some(Overlay::Mcp(i)),
+            Hit::Fold(section) => self.fold(section),
             Hit::Effort => self.open_effort(),
             Hit::Model => {
                 if self.has_providers {
