@@ -3,8 +3,11 @@
 
 pub mod builtin;
 mod sandbox;
+mod shells;
+mod web;
 
 pub use sandbox::Sandbox;
+pub use shells::Shells;
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
@@ -20,6 +23,9 @@ use tokio::sync::mpsc::UnboundedSender;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Risk {
     ReadOnly,
+    /// Reads from the internet. Changes nothing here, but the request
+    /// itself (a URL, a query) can carry data out.
+    Network,
     Write,
     Exec,
 }
@@ -32,11 +38,14 @@ pub struct ToolContext {
     pub session: Option<SessionLink>,
     /// Where shell commands run, when they are confined.
     pub sandbox: Option<Arc<Sandbox>>,
+    /// Commands started with `background: true`; they die with the last
+    /// clone, that is with the session.
+    pub shells: Arc<Shells>,
 }
 
 impl ToolContext {
     pub fn new(cwd: impl Into<PathBuf>) -> Self {
-        Self { cwd: cwd.into(), session: None, sandbox: None }
+        Self { cwd: cwd.into(), session: None, sandbox: None, shells: Arc::default() }
     }
 }
 
@@ -126,6 +135,11 @@ impl ToolRegistry {
         reg.register(Arc::new(builtin::Grep));
         reg.register(Arc::new(builtin::GlobTool));
         reg.register(Arc::new(builtin::Bash));
+        reg.register(Arc::new(builtin::BashOutput));
+        reg.register(Arc::new(builtin::KillShell));
+        reg.register(Arc::new(builtin::TodoWrite));
+        reg.register(Arc::new(builtin::WebFetch));
+        reg.register(Arc::new(builtin::WebSearch));
         reg
     }
 

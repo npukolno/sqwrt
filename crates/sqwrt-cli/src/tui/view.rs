@@ -18,6 +18,7 @@ use super::mascot::{self, Mood, SPINNER};
 use super::theme::{self, *};
 use super::{markdown, popup, wrap::wrap};
 use crate::run::brief;
+use sqwrt_tools::builtin::{TodoStatus, todos};
 
 /// Lines of a failed tool's output shown without expanding.
 const ERROR_PREVIEW_LINES: usize = 3;
@@ -252,6 +253,19 @@ fn entry_lines(kind: &EntryKind, app: &App, width: usize) -> Vec<Line<'static>> 
             if *state == ToolState::Running {
                 header.push(Span::styled("  (esc to cancel)", theme::fg(MUTED)));
             }
+            // A task list draws as a checklist instead of its JSON and the tool's reply.
+            if let Some(todos) = (tool == "todo_write" && !failed).then(|| todos(input)).flatten() {
+                add(Line::from(header), 7);
+                for t in todos {
+                    let (mark, style) = match t.status {
+                        TodoStatus::Pending => ("☐", theme::fg(TEXT)),
+                        TodoStatus::InProgress => ("▸", theme::bold(ACCENT)),
+                        TodoStatus::Completed => ("☑", theme::fg(MUTED)),
+                    };
+                    add(Line::from(vec![Span::styled(format!("     {mark} "), style), Span::styled(t.content, style)]), 7);
+                }
+                return out;
+            }
             let line_count = output.lines().count();
             let uses = app.subagent_calls(call_id);
             if uses > 0 {
@@ -483,6 +497,7 @@ fn draw_panel(f: &mut Frame, panel: &Panel, area: Rect, hits: &mut Hits) {
 fn command_lines(input: &Value, width: u16) -> Vec<String> {
     let field = |k: &str| input.get(k).and_then(|v| v.as_str());
     let text = match (field("command"), field("path"), field("old_string"), field("new_string"), field("content")) {
+        (Some(cmd), ..) if input.get("background") == Some(&Value::Bool(true)) => format!("{cmd}  (in the background)"),
         (Some(cmd), ..) => cmd.to_owned(),
         // An edit reads best as a small diff.
         (None, Some(path), Some(old), Some(new), _) => {
@@ -493,7 +508,11 @@ fn command_lines(input: &Value, width: u16) -> Vec<String> {
         }
         (None, Some(path), _, _, Some(content)) => format!("{path}  ({} lines)", content.lines().count()),
         (None, Some(path), ..) => path.to_owned(),
-        _ => serde_json::to_string_pretty(input).unwrap_or_default(),
+        _ => match field("url").or(field("query")) {
+            // What a fetch or a search sends out.
+            Some(out) => out.to_owned(),
+            None => serde_json::to_string_pretty(input).unwrap_or_default(),
+        },
     };
     let max = width.saturating_sub(6) as usize;
     let mut lines: Vec<String> = text

@@ -885,3 +885,52 @@ async fn a_retry_drops_the_broken_text_and_tokens_add_up() {
     key(&mut app, KeyCode::Enter);
     assert_eq!(app.spent, Tokens::default());
 }
+
+#[tokio::test]
+async fn a_todo_list_draws_as_a_checklist_and_the_latest_one_counts() {
+    use super::app::TodoStatus;
+    use serde_json::json;
+    use sqwrt_protocol::{Event, EventKind, SessionId};
+
+    let store = store(&[("openrouter", &["default"], &["claude"])]);
+    let mut config = store.load_config().unwrap();
+    config.default_model = Some("openrouter/claude".into());
+    store.save_config(&config).unwrap();
+    let mut app = app(store);
+    let main = app.session_id().unwrap();
+    let ev = |app: &mut App, session, kind| app.on_event(Event { session, kind });
+    let list = |items: &[(&str, &str)]| {
+        json!({ "todos": items.iter().map(|(c, s)| json!({ "content": c, "status": s })).collect::<Vec<_>>() })
+    };
+    assert!(app.todos().is_empty());
+
+    let first = list(&[("read the code", "completed"), ("write the fix", "in_progress"), ("run the tests", "pending")]);
+    ev(&mut app, main, EventKind::ToolCallBegin { call_id: "t1".into(), tool: "todo_write".into(), input: first });
+    ev(&mut app, main, EventKind::ToolCallEnd { call_id: "t1".into(), output: "todo list updated".into(), is_error: false });
+    let s = screen(&mut app);
+    println!("{s}");
+    assert!(s.contains("✓ todo_write  1/3 done"));
+    assert!(s.contains("     ☑ read the code") && s.contains("     ▸ write the fix") && s.contains("     ☐ run the tests"));
+    assert!(!s.contains("\"todos\"") && !s.contains("todo list updated") && !s.contains("1 line"));
+    assert_eq!(
+        app.todos(),
+        [
+            ("read the code".to_owned(), TodoStatus::Completed),
+            ("write the fix".to_owned(), TodoStatus::InProgress),
+            ("run the tests".to_owned(), TodoStatus::Pending)
+        ]
+    );
+
+    // A subagent's list is its own; the main one stays.
+    let child = SessionId::new();
+    let task = json!({ "description": "look", "prompt": "look around" });
+    ev(&mut app, main, EventKind::ToolCallBegin { call_id: "t2".into(), tool: "task".into(), input: task });
+    ev(&mut app, child, EventKind::SessionStarted { parent: Some(main), call_id: Some("t2".into()) });
+    ev(&mut app, child, EventKind::ToolCallBegin { call_id: "c1".into(), tool: "todo_write".into(), input: list(&[("sub", "pending")]) });
+    assert_eq!(app.todos().len(), 3);
+
+    let second = list(&[("read the code", "completed"), ("write the fix", "completed"), ("run the tests", "in_progress")]);
+    ev(&mut app, main, EventKind::ToolCallBegin { call_id: "t3".into(), tool: "todo_write".into(), input: second });
+    assert_eq!(app.todos()[1], ("write the fix".to_owned(), TodoStatus::Completed));
+    assert!(screen(&mut app).contains("todo_write  2/3 done"));
+}
