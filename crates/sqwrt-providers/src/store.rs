@@ -28,7 +28,14 @@ pub struct Config {
     /// When each provider's model list was fetched, in seconds since 1970.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub models_at: BTreeMap<String, u64>,
+    /// Chains of models by name. `combo/<name>` is used like a model: its
+    /// first model answers, and the next one when that cannot.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub combos: BTreeMap<String, Vec<String>>,
 }
+
+/// What a chain's `provider/model` starts with; no provider may take the name.
+pub const COMBO: &str = "combo";
 
 impl Config {
     /// Replace a provider's model list with one fetched just now.
@@ -54,14 +61,35 @@ impl Config {
         self.providers.iter_mut().find(|p| p.id == id)
     }
 
-    /// The context window of `provider/model`, when its model list said.
+    /// The models of the chain `model_ref` names, when it is `combo/<name>`.
+    pub fn chain(&self, model_ref: &str) -> Option<&[String]> {
+        let name = model_ref.strip_prefix(COMBO)?.strip_prefix('/')?;
+        self.combos.get(name).map(Vec::as_slice)
+    }
+
+    /// The model whose settings stand for `model_ref`: a chain's first
+    /// model, which answers unless it cannot; else the model itself.
+    fn lead<'a>(&'a self, model_ref: &'a str) -> &'a str {
+        self.chain(model_ref).and_then(|c| c.first()).map_or(model_ref, String::as_str)
+    }
+
+    /// The context window of `provider/model`, when its model list said; a
+    /// chain's is the smallest of its models', since any may get the request.
     pub fn context_window(&self, model_ref: &str) -> Option<u64> {
+        if let Some(chain) = self.chain(model_ref) {
+            return chain.iter().filter_map(|m| self.context_window(m)).min();
+        }
         let (p, model) = self.resolve(model_ref).ok()?;
         p.models.iter().find(|m| m.id == model)?.context
     }
 
-    /// Whether `provider/model` takes pictures, when its model list said.
+    /// Whether `provider/model` takes pictures, when its model list said; a
+    /// chain does not when one of its models does not.
     pub fn vision(&self, model_ref: &str) -> Option<bool> {
+        if let Some(chain) = self.chain(model_ref) {
+            let each: Vec<Option<bool>> = chain.iter().map(|m| self.vision(m)).collect();
+            return if each.contains(&Some(false)) { Some(false) } else { each.first().copied().flatten() };
+        }
         let (p, model) = self.resolve(model_ref).ok()?;
         p.models.iter().find(|m| m.id == model)?.vision
     }
@@ -75,7 +103,7 @@ impl Config {
     /// The efforts `provider/model` offers: what its model list said, else
     /// every level the protocol can carry. Empty for an unknown provider.
     pub fn efforts(&self, model_ref: &str) -> Vec<sqwrt_llm::Effort> {
-        let Ok((p, model)) = self.resolve(model_ref) else { return Vec::new() };
+        let Ok((p, model)) = self.resolve(self.lead(model_ref)) else { return Vec::new() };
         match p.models.iter().find(|m| m.id == model).and_then(|m| m.efforts.clone()) {
             Some(listed) => listed,
             None => crate::efforts(p.protocol, model).to_vec(),
@@ -84,13 +112,13 @@ impl Config {
 
     /// What `provider/model` costs, when its model list said.
     pub fn price(&self, model_ref: &str) -> Option<Price> {
-        let (p, model) = self.resolve(model_ref).ok()?;
+        let (p, model) = self.resolve(self.lead(model_ref)).ok()?;
         p.models.iter().find(|m| m.id == model)?.price
     }
 
     /// The effort `provider/model` runs at when none is sent, when its list said.
     pub fn default_effort(&self, model_ref: &str) -> Option<sqwrt_llm::Effort> {
-        let (p, model) = self.resolve(model_ref).ok()?;
+        let (p, model) = self.resolve(self.lead(model_ref)).ok()?;
         p.models.iter().find(|m| m.id == model)?.default_effort
     }
 
@@ -100,6 +128,9 @@ impl Config {
         let Some((provider, model)) = model_ref.split_once('/') else {
             bail!("model must be `provider/model`, got `{model_ref}`");
         };
+        if provider == COMBO {
+            bail!("no chain `{model}` — make one with `sqwrt combo set {model} provider/model provider/model`");
+        }
         let Some(p) = self.provider(provider) else {
             bail!("unknown provider `{provider}` — add it with `sqwrt provider add`");
         };
@@ -363,6 +394,19 @@ mod tests {
         assert_eq!(loaded.price("or/anthropic/claude"), config.price("or/anthropic/claude"));
         assert!(loaded.price("or/anthropic/claude").is_some() && loaded.price("or/other").is_none());
         assert_eq!(store.load_credentials().unwrap().get("or", "main"), creds.get("or", "main"));
+
+        // A chain is used like a model; its first model's settings stand for it.
+        let mut chained = loaded.clone();
+        chained.provider_mut("or").unwrap().models.push(ModelInfo { id: "small".into(), context: Some(8_000), vision: Some(false), ..Default::default() });
+        chained.provider_mut("or").unwrap().models[0].context = Some(200_000);
+        chained.combos.insert("main".into(), vec!["or/anthropic/claude".into(), "or/small".into()]);
+        store.save_config(&chained).unwrap();
+        let chained = store.load_config().unwrap();
+        assert_eq!(chained.chain("combo/main").unwrap(), ["or/anthropic/claude", "or/small"]);
+        assert_eq!(chained.context_window("combo/main"), Some(8_000), "the smallest: any of them may answer");
+        assert_eq!(chained.vision("combo/main"), Some(false));
+        assert_eq!(chained.price("combo/main"), chained.price("or/anthropic/claude"));
+        assert!(chained.resolve("combo/nope").unwrap_err().to_string().contains("no chain `nope`"));
 
         #[cfg(unix)]
         {

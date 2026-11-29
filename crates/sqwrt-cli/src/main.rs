@@ -47,6 +47,24 @@ enum Command {
     Models { provider: Option<String> },
     /// Set the default model (`provider/model`).
     Use { model: String },
+    /// Chains of models: the first answers, the next when it cannot.
+    #[command(subcommand)]
+    Combo(ComboCmd),
+}
+
+#[derive(Subcommand)]
+enum ComboCmd {
+    /// Make or replace a chain; it is then used as `combo/NAME`.
+    Set {
+        name: String,
+        /// The models, in the order they are tried, as `provider/model`.
+        #[arg(required = true)]
+        models: Vec<String>,
+    },
+    /// Remove a chain.
+    Remove { name: String },
+    /// List the chains.
+    List,
 }
 
 #[derive(Subcommand)]
@@ -165,6 +183,9 @@ async fn cli() -> anyhow::Result<()> {
         },
         Some(Command::Models { provider }) => providers::models(&store, provider.as_deref()),
         Some(Command::Use { model }) => providers::use_model(&store, &model),
+        Some(Command::Combo(ComboCmd::Set { name, models })) => providers::combo_set(&store, &name, models),
+        Some(Command::Combo(ComboCmd::Remove { name })) => providers::combo_set(&store, &name, Vec::new()),
+        Some(Command::Combo(ComboCmd::List)) => providers::combo_list(&store),
         Some(Command::Provider(cmd)) => match cmd {
             ProviderCmd::Add { url, key, name, protocol } => providers::add(&store, url, key, name, protocol).await,
             ProviderCmd::Login { provider, again } => {

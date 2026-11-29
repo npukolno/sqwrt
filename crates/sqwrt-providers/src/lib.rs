@@ -6,6 +6,7 @@
 
 mod anthropic;
 mod catalog;
+mod chain;
 pub mod chatgpt;
 mod discover;
 pub mod metadata;
@@ -19,9 +20,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 pub use catalog::{CATALOG, Preset};
+pub use chain::{Chain, Link};
 pub use discover::{Discovered, discover, list_models};
 pub use pool::Pool;
-pub use store::{Config, Credentials, ModelInfo, Price, ProviderConfig, Secret, Store, Strategy};
+pub use store::{COMBO, Config, Credentials, ModelInfo, Price, ProviderConfig, Secret, Store, Strategy};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

@@ -357,6 +357,20 @@ down for `retry-after`; a rejected one (401/403/402) is set aside; the request
 moves to the next account before any output is streamed. Strategies:
 `fill-first` (default) and `round-robin`.
 
+A **chain** does the same one level up, across models and providers:
+
+```sh
+sqwrt combo set main anthropic/claude-sonnet-4-6 openrouter/anthropic/claude-sonnet-4.6
+sqwrt use combo/main
+```
+
+`combo/main` is then a model like any other, in `/model` too. Its first
+model answers; when that provider is out of reach, out of quota or failing
+after all its accounts were tried, the next model gets the same request,
+and the status line says which answered. A request the provider calls
+wrong is not passed on, and neither is an answer that broke off halfway.
+The chain's context window is the smallest of its models'.
+
 ### Subscriptions
 
 **ChatGPT plans** (Plus, Pro, Business) sign in with OpenAI's official Sign
@@ -438,7 +452,7 @@ to the same bus as their parent.
 - [x] providers as data: URL + key, protocol and models auto-detected
 - [x] account pools with failover (fill-first / round-robin)
 - [x] subscription logins: Sign in with ChatGPT and Google Antigravity, several accounts that rotate past limits
-- [ ] cross-provider fallback chains (`combo`: model A → model B → …)
+- [x] cross-provider fallback chains (`combo`: model A → model B → …)
 - [x] wire protocol: OpenAI Responses
 - [ ] wire protocol: Gemini
 - [x] `/providers` dialog inside the TUI (add, keys, strategy, refresh, remove)

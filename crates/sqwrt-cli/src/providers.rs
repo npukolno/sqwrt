@@ -69,6 +69,9 @@ pub(crate) fn save_new_provider(store: &Store, id: &str, found: Discovered, key:
     if id.contains('/') || id.trim().is_empty() {
         bail!("provider name must be non-empty and contain no `/`");
     }
+    if id == sqwrt_providers::COMBO {
+        bail!("`{id}` names chains of models; pick another name for the provider");
+    }
     let mut config = store.load_config()?;
     if config.provider(id).is_some() {
         bail!("provider `{id}` already exists — add more keys with `sqwrt provider account add {id}`");
@@ -306,14 +309,56 @@ pub fn models(store: &Store, provider: Option<&str>) -> Result<()> {
     if !any {
         bail!("no matching providers — `sqwrt provider add`");
     }
+    if provider.is_none() {
+        for (name, models) in &config.combos {
+            println!("{}/{name}  {}", sqwrt_providers::COMBO, models.join(" → "));
+        }
+    }
+    Ok(())
+}
+
+/// Make, replace or (with no models) remove the chain `name`.
+pub fn combo_set(store: &Store, name: &str, models: Vec<String>) -> Result<()> {
+    let mut config = store.load_config()?;
+    if models.is_empty() {
+        config.combos.remove(name).with_context(|| format!("no chain `{name}`"))?;
+        if config.default_model.as_deref() == Some(format!("{}/{name}", sqwrt_providers::COMBO).as_str()) {
+            config.default_model = None;
+        }
+        store.save_config(&config)?;
+        eprintln!("removed the chain {name}");
+        return Ok(());
+    }
+    if !name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')) || name.is_empty() {
+        bail!("a chain's name is letters, digits, `-`, `_` and `.`");
+    }
+    for m in &models {
+        // Each must be a real model of a connected provider, not a chain.
+        config.resolve(m)?;
+    }
+    eprintln!("{}/{name}: {}", sqwrt_providers::COMBO, models.join(" → "));
+    config.combos.insert(name.to_owned(), models);
+    store.save_config(&config)
+}
+
+pub fn combo_list(store: &Store) -> Result<()> {
+    let config = store.load_config()?;
+    for (name, models) in &config.combos {
+        println!("{}/{name}  {}", sqwrt_providers::COMBO, models.join(" → "));
+    }
+    if config.combos.is_empty() {
+        eprintln!("no chains — `sqwrt combo set NAME provider/model provider/model`");
+    }
     Ok(())
 }
 
 pub fn use_model(store: &Store, model_ref: &str) -> Result<()> {
     let mut config = store.load_config()?;
-    let (p, model) = config.resolve(model_ref)?;
-    if !p.models.is_empty() && !p.models.iter().any(|m| m.id == model) {
-        eprintln!("warning: `{model}` is not in `{}`'s model list (try `sqwrt provider refresh {}`)", p.id, p.id);
+    if config.chain(model_ref).is_none() {
+        let (p, model) = config.resolve(model_ref)?;
+        if !p.models.is_empty() && !p.models.iter().any(|m| m.id == model) {
+            eprintln!("warning: `{model}` is not in `{}`'s model list (try `sqwrt provider refresh {}`)", p.id, p.id);
+        }
     }
     config.default_model = Some(model_ref.to_owned());
     store.save_config(&config)?;

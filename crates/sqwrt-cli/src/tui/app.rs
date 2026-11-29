@@ -1551,10 +1551,10 @@ impl App {
             Ok(c) => c,
             Err(e) => return self.toast(format!("{e:#}"), Level::Error),
         };
-        let items: Vec<_> = config
-            .providers
-            .iter()
-            .flat_map(|p| p.models.iter().map(move |m| (format!("{}/{}", p.id, m.id), m.name.clone())))
+        // Chains first: they are few, and the user made them.
+        let chains = config.combos.iter().map(|(name, models)| (format!("{}/{name}", sqwrt_providers::COMBO), Some(models.join(" → "))));
+        let items: Vec<_> = chains
+            .chain(config.providers.iter().flat_map(|p| p.models.iter().map(move |m| (format!("{}/{}", p.id, m.id), m.name.clone()))))
             .collect();
         if items.is_empty() {
             let text = if config.providers.is_empty() { "add a provider first — /providers" } else { "no models yet — refresh them in /providers" };

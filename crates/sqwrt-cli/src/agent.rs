@@ -42,24 +42,37 @@ impl StoreResolver {
     }
 }
 
+impl StoreResolver {
+    /// The provider's pool, made once and kept.
+    fn pool(&self, provider: &sqwrt_providers::ProviderConfig) -> Result<Pool, String> {
+        let mut pools = self.pools.lock().unwrap();
+        if let Some(pool) = pools.get(&provider.id) {
+            return Ok(pool.clone());
+        }
+        let creds = self.store.load_credentials().map_err(|e| e.to_string())?;
+        let pool = Pool::new(self.client.clone(), provider, &creds).map_err(|e| e.to_string())?.saving_to(self.store.clone());
+        pools.insert(provider.id.clone(), pool.clone());
+        Ok(pool)
+    }
+}
+
 impl ModelResolver for StoreResolver {
     fn resolve(&self, model_ref: &str) -> Result<(Arc<dyn Provider>, String), String> {
         let config = self.store.load_config().map_err(|e| e.to_string())?;
-        let (provider, model) = config.resolve(model_ref).map_err(|e| e.to_string())?;
-
-        let mut pools = self.pools.lock().unwrap();
-        let pool = match pools.get(&provider.id) {
-            Some(pool) => pool.clone(),
-            None => {
-                let creds = self.store.load_credentials().map_err(|e| e.to_string())?;
-                let pool = Pool::new(self.client.clone(), provider, &creds)
-                    .map_err(|e| e.to_string())?
-                    .saving_to(self.store.clone());
-                pools.insert(provider.id.clone(), pool.clone());
-                pool
+        // A chain: each of its models with its provider's pool, in order.
+        if let Some(members) = config.chain(model_ref) {
+            let mut links: Vec<sqwrt_providers::Link> = Vec::new();
+            for member in members {
+                let (provider, model) = config.resolve(member).map_err(|e| e.to_string())?;
+                links.push((Arc::new(self.pool(provider)?), model.to_owned(), member.clone()));
             }
-        };
-        Ok((Arc::new(pool), model.to_owned()))
+            if links.is_empty() {
+                return Err(format!("the chain `{model_ref}` has no models"));
+            }
+            return Ok((Arc::new(sqwrt_providers::Chain::new(model_ref, links)), model_ref.to_owned()));
+        }
+        let (provider, model) = config.resolve(model_ref).map_err(|e| e.to_string())?;
+        Ok((Arc::new(self.pool(provider)?), model.to_owned()))
     }
 
     fn context_window(&self, model_ref: &str) -> Option<u64> {
@@ -160,7 +173,8 @@ pub fn build(resolver: Arc<StoreResolver>, shared: &Shared, model_ref: &str, cwd
     });
     let models: sqwrt_core::Models = Arc::new(move || {
         let config = store.load_config().unwrap_or_default();
-        config.providers.iter().flat_map(|p| p.models.iter().map(move |m| format!("{}/{}", p.id, m.id))).collect()
+        let chains = config.combos.keys().map(|name| format!("{}/{name}", sqwrt_providers::COMBO));
+        chains.chain(config.providers.iter().flat_map(|p| p.models.iter().map(move |m| format!("{}/{}", p.id, m.id)))).collect()
     });
     agent.tools.register(Arc::new(TaskTool::new(defs, factory).with_models(models)));
     Ok(agent)
@@ -306,6 +320,18 @@ mod tests {
         assert!(system.contains("# Trail") && system.contains("- src/agent.rs · edited 1×"), "{system}");
         assert!(agent.tools.get("mark_dead_end").is_some());
         assert!(agent.checkpoints.is_some(), "in a repository the files are saved for /rewind");
+
+        // A chain resolves like a model, to its models in order; one that is not there says how to make it.
+        let resolver = StoreResolver::new(store.clone());
+        let mut config = store.load_config().unwrap();
+        config.combos.insert("main".into(), vec!["p/m".into(), "p/other".into()]);
+        store.save_config(&config).unwrap();
+        let (chain, name) = resolver.resolve("combo/main").unwrap();
+        assert_eq!((chain.name(), name.as_str()), ("combo/main", "combo/main"));
+        assert!(resolver.resolve("combo/nope").err().unwrap().contains("sqwrt combo set nope"));
+        config.combos.insert("broken".into(), vec!["gone/m".into()]);
+        store.save_config(&config).unwrap();
+        assert!(resolver.resolve("combo/broken").err().unwrap().contains("unknown provider `gone`"));
 
         // One journal feeds both the transcript and the trail.
         let session = SessionId::new();
