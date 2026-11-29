@@ -70,6 +70,34 @@ pub struct SessionLink {
     /// Tools the user allowed for the whole session.
     pub approved: Vec<String>,
     pub children: Children,
+    /// Where the tool asks the session to run another tool for it; None
+    /// for a call that was itself made this way.
+    pub calls: Option<UnboundedSender<NestedCall>>,
+}
+
+/// A call a running tool asks its session to make.
+pub struct NestedCall {
+    pub tool: String,
+    pub input: Value,
+    pub reply: tokio::sync::oneshot::Sender<ToolOutput>,
+}
+
+impl SessionLink {
+    /// Have the session run another tool and wait for what it answers. The
+    /// call goes through the hooks, permissions and approvals the model's
+    /// own calls go through, so a tool that composes others (a script, a
+    /// macro) can do no more than the model could; a refusal comes back as
+    /// an error output.
+    pub async fn call(&self, tool: &str, input: Value) -> ToolOutput {
+        let Some(calls) = &self.calls else {
+            return ToolOutput::err("a tool called by another tool cannot call tools itself");
+        };
+        let (reply, answer) = tokio::sync::oneshot::channel();
+        if calls.send(NestedCall { tool: tool.to_owned(), input, reply }).is_err() {
+            return ToolOutput::err("interrupted");
+        }
+        answer.await.unwrap_or_else(|_| ToolOutput::err("interrupted"))
+    }
 }
 
 impl std::fmt::Debug for SessionLink {

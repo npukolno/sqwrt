@@ -1060,3 +1060,97 @@ async fn a_model_that_takes_no_pictures_is_told_one_was_there() {
     assert!(!sent.content.iter().any(|b| matches!(b, ContentBlock::Image(_))));
     assert!(texts(sent).contains("this model does not take pictures"), "{}", texts(sent));
 }
+
+/// A tool that has the session run a shell command for it and reports the answer.
+struct Relay;
+
+impl sqwrt_tools::Tool for Relay {
+    fn name(&self) -> &str {
+        "relay"
+    }
+    fn description(&self) -> &str {
+        "runs a command through the session"
+    }
+    fn input_schema(&self) -> serde_json::Value {
+        json!({ "type": "object" })
+    }
+    fn risk(&self) -> sqwrt_tools::Risk {
+        sqwrt_tools::Risk::ReadOnly
+    }
+    fn run<'a>(&'a self, input: serde_json::Value, ctx: &'a ToolContext) -> BoxFuture<'a, sqwrt_tools::ToolOutput> {
+        Box::pin(async move {
+            let link = ctx.session.as_ref().unwrap();
+            let out = link.call("bash", json!({ "command": input["command"] })).await;
+            // What it calls cannot call further.
+            let deeper = link.calls.is_some();
+            sqwrt_tools::ToolOutput::ok(format!("relayed (error: {}, can nest: {deeper}): {}", out.is_error, out.content))
+        })
+    }
+}
+
+#[tokio::test]
+async fn a_tool_calls_another_through_the_sessions_permissions() {
+    let relay = |id: &str| StreamEvent::ToolUse { id: id.into(), name: "relay".into(), input: json!({ "command": "echo hi" }) };
+    let (mut a, requests) = agent(
+        vec![
+            vec![relay("c1"), done(StopReason::ToolUse)],
+            vec![relay("c2"), done(StopReason::ToolUse)],
+            vec![text("done"), done(StopReason::EndTurn)],
+        ],
+        None,
+    );
+    a.tools.register(Arc::new(Relay));
+    let (tx, mut rx) = unbounded_channel();
+    let s = a.spawn(tx, None);
+    next(&mut rx).await;
+    s.ops.send(Op::UserInput { text: "go".into(), images: vec![] }).unwrap();
+
+    // The relay itself runs unasked; the command it wants is asked about like any other.
+    assert!(matches!(next(&mut rx).await, EventKind::ToolCallBegin { tool, .. } if tool == "relay"));
+    let EventKind::ApprovalRequest { call_id, tool, input, .. } = next(&mut rx).await else { panic!("no approval asked") };
+    assert_eq!((tool.as_str(), &input), ("bash", &json!({ "command": "echo hi" })));
+    s.ops.send(Op::Approval { call_id, decision: ApprovalDecision::Approve }).unwrap();
+    assert!(matches!(next(&mut rx).await, EventKind::ToolCallBegin { tool, .. } if tool == "bash"));
+    assert!(matches!(next(&mut rx).await, EventKind::ToolCallEnd { output, is_error: false, .. } if output == "hi\n"));
+    assert!(matches!(next(&mut rx).await, EventKind::ToolCallEnd { output, .. } if output == "relayed (error: false, can nest: true): hi\n"));
+
+    // Denied, the answer the tool gets is the refusal.
+    assert!(matches!(next(&mut rx).await, EventKind::ToolCallBegin { tool, .. } if tool == "relay"));
+    let EventKind::ApprovalRequest { call_id, .. } = next(&mut rx).await else { panic!("no approval asked") };
+    s.ops.send(Op::Approval { call_id, decision: ApprovalDecision::Deny }).unwrap();
+    let events = until_turn_end(&mut rx).await;
+    assert!(events.iter().any(|e| matches!(e, EventKind::ToolCallEnd { output, .. } if output == "relayed (error: true, can nest: true): denied by user")), "{events:?}");
+
+    // Only the relay's own results are in the conversation.
+    let reqs = requests.lock().unwrap();
+    let results = reqs[2].messages.iter().flat_map(|m| &m.content).filter(|b| matches!(b, ContentBlock::ToolResult { .. })).count();
+    assert_eq!(results, 2);
+}
+
+#[tokio::test]
+async fn tools_run_side_by_side_can_call_tools_too() {
+    let relay = |id: &str, say: &str| StreamEvent::ToolUse {
+        id: id.into(),
+        name: "relay".into(),
+        input: json!({ "command": format!("echo {say}") }),
+    };
+    let (mut a, _) = agent(
+        vec![vec![relay("c1", "one"), relay("c2", "two"), done(StopReason::ToolUse)], vec![text("done"), done(StopReason::EndTurn)]],
+        None,
+    );
+    a.tools.register(Arc::new(Relay));
+    a.mode = Mode::Bypass;
+    let (tx, mut rx) = unbounded_channel();
+    let s = a.spawn(tx, None);
+    next(&mut rx).await;
+    s.ops.send(Op::UserInput { text: "go".into(), images: vec![] }).unwrap();
+    let events = until_turn_end(&mut rx).await;
+    let relayed: Vec<&str> = events
+        .iter()
+        .filter_map(|e| match e {
+            EventKind::ToolCallEnd { output, .. } if output.starts_with("relayed") => Some(output.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(relayed, ["relayed (error: false, can nest: true): one\n", "relayed (error: false, can nest: true): two\n"]);
+}

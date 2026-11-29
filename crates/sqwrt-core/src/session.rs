@@ -5,7 +5,7 @@ use futures::StreamExt;
 use futures::future::{BoxFuture, join_all};
 use sqwrt_llm::{ContentBlock, Effort, LlmError, Message, Provider, Request, Role, StopReason, StreamEvent, Tokens};
 use sqwrt_protocol::{ApprovalDecision, Event, EventKind, Mode, Op, SessionId};
-use sqwrt_tools::{Children, Risk, SessionLink, Tool, ToolContext, ToolOutput, ToolRegistry};
+use sqwrt_tools::{Children, NestedCall, Risk, SessionLink, Tool, ToolContext, ToolOutput, ToolRegistry};
 use serde_json::Value;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::task::JoinHandle;
@@ -171,6 +171,7 @@ impl Agent {
             halted: None,
             account: None,
             tool_images: Vec::new(),
+            nested_calls: 0,
             checkpoints: Vec::new(),
             next_checkpoint: 0,
         };
@@ -232,6 +233,8 @@ struct Session {
     /// Pictures the tools of the calls being run handed over; they join
     /// the message that carries the results.
     tool_images: Vec<sqwrt_llm::Image>,
+    /// Calls tools made through the session so far, to name the next one.
+    nested_calls: u64,
     /// The prompts of this session that can be gone back to, oldest first.
     checkpoints: Vec<Checkpoint>,
     next_checkpoint: u32,
@@ -860,7 +863,8 @@ impl Session {
             }
         }
         if !interrupted && !ready.is_empty() {
-            let ctxs: Vec<ToolContext> = ready.iter().map(|(c, _)| self.tool_ctx(&c.id)).collect();
+            let (calls, mut nested) = unbounded_channel();
+            let ctxs: Vec<ToolContext> = ready.iter().map(|(c, _)| self.tool_ctx(&c.id, Some(calls.clone()))).collect();
             let outs = {
                 let all = join_all(ready.iter().zip(&ctxs).map(|((c, t), ctx)| t.run(c.input.clone(), ctx)));
                 tokio::pin!(all);
@@ -868,6 +872,11 @@ impl Session {
                     tokio::select! {
                         outs = &mut all => break Some(outs),
                         op = ops.recv() => if self.midturn(op).is_err() { break None },
+                        Some(call) = nested.recv() => match self.nested(call, ops).await {
+                            Ok(()) => {}
+                            Err(TurnError::Interrupted) => break None,
+                            Err(e) => return Err(e),
+                        },
                     }
                 }
             };
@@ -898,7 +907,7 @@ impl Session {
     }
 
     /// The context a call runs in: the session's, plus a link back to it.
-    fn tool_ctx(&self, call_id: &str) -> ToolContext {
+    fn tool_ctx(&self, call_id: &str, calls: Option<UnboundedSender<NestedCall>>) -> ToolContext {
         let mut ctx = self.agent.ctx.clone();
         ctx.session = Some(SessionLink {
             id: self.id,
@@ -910,6 +919,7 @@ impl Session {
             effort: self.agent.effort,
             approved: self.approved_tools.iter().cloned().collect(),
             children: self.children.clone(),
+            calls,
         });
         ctx
     }
@@ -919,7 +929,8 @@ impl Session {
             Prepared::Done(block) => return Ok(block),
             Prepared::Ready(call, tool) => (call, tool),
         };
-        let ctx = self.tool_ctx(&call.id);
+        let (calls, mut nested) = unbounded_channel();
+        let ctx = self.tool_ctx(&call.id, Some(calls));
         let out = {
             let fut = tool.run(call.input.clone(), &ctx);
             tokio::pin!(fut);
@@ -927,10 +938,45 @@ impl Session {
                 tokio::select! {
                     out = &mut fut => break out,
                     op = ops.recv() => self.midturn(op)?,
+                    // The tool waits for the answer, so nothing is lost by
+                    // not polling it meanwhile.
+                    Some(call) = nested.recv() => self.nested(call, ops).await?,
                 }
             }
         };
         self.finish_run(call, out, ops).await
+    }
+
+    /// A call a running tool makes: hooks, permission, approval and events
+    /// as for the model's own, but the answer goes to the tool, not into
+    /// the conversation. It cannot make calls of its own.
+    async fn nested(&mut self, call: NestedCall, ops: &mut UnboundedReceiver<Op>) -> Result<(), TurnError> {
+        self.nested_calls += 1;
+        let asked = ToolCall { id: format!("nested_{}", self.nested_calls), name: call.tool, input: call.input };
+        let held = self.tool_images.len();
+        let block = match self.prepare(asked, ops).await? {
+            Prepared::Done(block) => block,
+            Prepared::Ready(asked, tool) => {
+                let ctx = self.tool_ctx(&asked.id, None);
+                let out = {
+                    let fut = tool.run(asked.input.clone(), &ctx);
+                    tokio::pin!(fut);
+                    loop {
+                        tokio::select! {
+                            out = &mut fut => break out,
+                            op = ops.recv() => self.midturn(op)?,
+                        }
+                    }
+                };
+                self.finish_run(asked, out, ops).await?
+            }
+        };
+        // Its pictures are the calling tool's to pass on or not.
+        let images = self.tool_images.split_off(held);
+        if let ContentBlock::ToolResult { content, is_error, .. } = block {
+            let _ = call.reply.send(ToolOutput { content, is_error, images });
+        }
+        Ok(())
     }
 
     /// Hooks, permission and approval for a call; announces it when it may run.
