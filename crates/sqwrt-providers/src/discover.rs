@@ -5,7 +5,7 @@ use anyhow::{Result, bail};
 use sqwrt_llm::{Effort, LlmError};
 use serde_json::Value;
 
-use crate::{ModelInfo, Protocol, authorize};
+use crate::{ModelInfo, Price, Protocol, authorize};
 
 #[derive(Debug, Clone)]
 pub struct Discovered {
@@ -102,7 +102,7 @@ fn parse_models(text: &str) -> Result<Vec<ModelInfo>, LlmError> {
                 .find_map(|k| m[*k].as_u64())
                 .filter(|n| *n > 0);
             let (efforts, default_effort) = efforts(m);
-            Some(ModelInfo { id, name, context, efforts, default_effort })
+            Some(ModelInfo { id, name, context, efforts, default_effort, price: price(&m["pricing"]) })
         })
         .collect();
     models.sort_by(|a, b| a.id.cmp(&b.id));
@@ -137,6 +137,21 @@ fn efforts(m: &Value) -> (Option<Vec<Effort>>, Option<Effort>) {
     (None, None)
 }
 
+/// OpenRouter's `pricing`: USD per token, as strings. A model priced per
+/// request (`-1`, the router itself) has no price to count by.
+fn price(p: &Value) -> Option<Price> {
+    let usd = |k: &str| {
+        let v = &p[k];
+        v.as_f64().or_else(|| v.as_str()?.trim().parse().ok()).filter(|n: &f64| *n >= 0.0)
+    };
+    Some(Price {
+        prompt: usd("prompt")?,
+        completion: usd("completion")?,
+        cache_read: usd("input_cache_read"),
+        cache_write: usd("input_cache_write"),
+    })
+}
+
 fn snippet(s: &str) -> String {
     let s = s.trim();
     match s.char_indices().nth(200) {
@@ -169,6 +184,26 @@ mod tests {
         let found = parse_models(plan).unwrap();
         assert_eq!((found.len(), found[0].id.as_str(), found[0].name.as_deref()), (1, "gpt-6.1", Some("GPT-6.1")));
         assert_eq!(found[0].efforts, None, "a list that does not say leaves it open");
+    }
+
+    #[test]
+    fn prices_come_from_openrouter_pricing() {
+        let text = r#"{"data":[
+            {"id":"a/claude","pricing":{"prompt":"0.000003","completion":"0.000015","request":"0",
+                "input_cache_read":"0.0000003","input_cache_write":"0.00000375"}},
+            {"id":"b/free","pricing":{"prompt":"0","completion":"0"}},
+            {"id":"c/auto","pricing":{"prompt":"-1","completion":"-1"}},
+            {"id":"d/plain"}]}"#;
+        let prices: Vec<_> = parse_models(text).unwrap().into_iter().map(|m| m.price).collect();
+        assert_eq!(
+            prices,
+            [
+                Some(Price { prompt: 3e-6, completion: 1.5e-5, cache_read: Some(3e-7), cache_write: Some(3.75e-6) }),
+                Some(Price { prompt: 0.0, completion: 0.0, cache_read: None, cache_write: None }),
+                None,
+                None,
+            ]
+        );
     }
 
     #[test]

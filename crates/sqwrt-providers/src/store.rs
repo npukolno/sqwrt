@@ -58,6 +58,12 @@ impl Config {
         }
     }
 
+    /// What `provider/model` costs, when its model list said.
+    pub fn price(&self, model_ref: &str) -> Option<Price> {
+        let (p, model) = self.resolve(model_ref).ok()?;
+        p.models.iter().find(|m| m.id == model)?.price
+    }
+
     /// The effort `provider/model` runs at when none is sent, when its list said.
     pub fn default_effort(&self, model_ref: &str) -> Option<sqwrt_llm::Effort> {
         let (p, model) = self.resolve(model_ref).ok()?;
@@ -101,7 +107,7 @@ pub enum Strategy {
     RoundRobin,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ModelInfo {
     pub id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -116,6 +122,34 @@ pub struct ModelInfo {
     /// The effort it runs at when none is sent, when the list says.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_effort: Option<sqwrt_llm::Effort>,
+    /// What it costs, when the list says (OpenRouter).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub price: Option<Price>,
+}
+
+/// A model's price in USD per token, as OpenRouter lists it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub struct Price {
+    pub prompt: f64,
+    pub completion: f64,
+    /// Prompt tokens read from the cache; None when they cost a full prompt token.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_read: Option<f64>,
+    /// Prompt tokens written to the cache; None when they cost a full prompt token.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_write: Option<f64>,
+}
+
+impl Price {
+    /// What `tokens` cost at this price, in USD. The cached parts of the
+    /// prompt are priced apart from the rest of it.
+    pub fn usd(&self, tokens: &sqwrt_llm::Tokens) -> f64 {
+        let fresh = tokens.input.saturating_sub(tokens.cache_read + tokens.cache_write);
+        fresh as f64 * self.prompt
+            + tokens.cache_read as f64 * self.cache_read.unwrap_or(self.prompt)
+            + tokens.cache_write as f64 * self.cache_write.unwrap_or(self.prompt)
+            + tokens.output as f64 * self.completion
+    }
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -272,7 +306,11 @@ mod tests {
             base_url: "https://openrouter.ai/api/v1".into(),
             strategy: Strategy::RoundRobin,
             accounts: vec!["main".into()],
-            models: vec![ModelInfo { id: "anthropic/claude".into(), ..Default::default() }],
+            models: vec![ModelInfo {
+                id: "anthropic/claude".into(),
+                price: Some(Price { prompt: 3e-6, completion: 1.5e-5, cache_read: Some(3e-7), cache_write: None }),
+                ..Default::default()
+            }],
         });
         store.save_config(&config).unwrap();
 
@@ -285,6 +323,8 @@ mod tests {
         assert_eq!((p.id.as_str(), model), ("or", "anthropic/claude"));
         assert_eq!(loaded.effort("or/anthropic/claude"), Some(sqwrt_llm::Effort::XHigh));
         assert_eq!(loaded.effort("or/other"), None);
+        assert_eq!(loaded.price("or/anthropic/claude"), config.price("or/anthropic/claude"));
+        assert!(loaded.price("or/anthropic/claude").is_some() && loaded.price("or/other").is_none());
         assert_eq!(store.load_credentials().unwrap().get("or", "main"), creds.get("or", "main"));
 
         #[cfg(unix)]
@@ -294,5 +334,19 @@ mod tests {
             assert_eq!(mode & 0o777, 0o600);
         }
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn prices_cached_tokens_apart() {
+        let price = Price { prompt: 3e-6, completion: 1.5e-5, cache_read: Some(3e-7), cache_write: Some(3.75e-6) };
+        let tokens = sqwrt_llm::Tokens { input: 1_000_000, output: 100_000, cache_read: 600_000, cache_write: 200_000 };
+        // 200k fresh at $3/M, 600k read at $0.30/M, 200k written at $3.75/M, 100k out at $15/M.
+        let usd = price.usd(&tokens);
+        assert!((usd - (0.6 + 0.18 + 0.75 + 1.5)).abs() < 1e-9, "{usd}");
+
+        // Without cache prices every prompt token costs the same.
+        let flat = Price { cache_read: None, cache_write: None, ..price };
+        assert!((flat.usd(&tokens) - (3.0 + 1.5)).abs() < 1e-9);
+        assert_eq!(price.usd(&sqwrt_llm::Tokens::default()), 0.0);
     }
 }
