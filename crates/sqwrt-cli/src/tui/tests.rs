@@ -1231,3 +1231,41 @@ async fn the_side_panel_keeps_the_todo_list_and_what_was_spent_in_view() {
     assert!(s.contains("$0.23"), "and what it cost");
     assert!((app.cost.unwrap() - 0.234).abs() < 1e-9);
 }
+
+#[tokio::test]
+async fn a_dropped_screenshot_is_attached_and_goes_with_the_prompt() {
+    let store = store(&[("or", &["default"], &["claude"])]);
+    let mut config = store.load_config().unwrap();
+    config.default_model = Some("or/claude".into());
+    store.save_config(&config).unwrap();
+    let mut app = app(store.clone());
+
+    // A file manager drops a file:// URL with an escaped space.
+    let png = store.dir().join("my shot.png");
+    std::fs::write(&png, [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0]).unwrap();
+    let url = format!("file://{}", png.display().to_string().replace(' ', "%20"));
+    app.on_terminal(Event::Paste(url));
+    assert_eq!(app.attachments.len(), 1);
+    assert!(app.input.is_empty(), "the path is not typed in");
+    let s = screen(&mut app);
+    println!("{s}");
+    assert!(s.contains("▣ my shot.png") && s.contains("attached my shot.png"));
+
+    // Not an image: the paste is text after all.
+    let notes = store.dir().join("notes.txt");
+    std::fs::write(&notes, "hi").unwrap();
+    app.on_terminal(Event::Paste(notes.display().to_string()));
+    assert_eq!(app.attachments.len(), 1);
+    assert!(app.input.text().ends_with("notes.txt"));
+    app.input.clear();
+
+    // Backspace on an empty prompt takes it off again; a new one goes with the prompt.
+    key(&mut app, KeyCode::Backspace);
+    assert!(app.attachments.is_empty());
+    app.on_terminal(Event::Paste(format!("'{}'", png.display())));
+    typed(&mut app, "what is on it?");
+    key(&mut app, KeyCode::Enter);
+    assert!(app.attachments.is_empty());
+    let s = screen(&mut app);
+    assert!(s.contains("what is on it?") && s.contains("▣ my shot.png"), "{s}");
+}

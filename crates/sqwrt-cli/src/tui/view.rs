@@ -48,7 +48,9 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     };
     // Inside the prompt box: border, a space, `› `, text.
     let text_width = column.width.saturating_sub(6) as usize;
-    let input_rows = app.input.layout(text_width).0.len().clamp(1, 8) as u16;
+    // Attached pictures take a row of their own above the text.
+    let attach_row = u16::from(!app.attachments.is_empty());
+    let input_rows = app.input.layout(text_width).0.len().clamp(1, 8) as u16 + attach_row;
     let panel_height = panel(app).map_or(0, |p| panel_height(&p, column.width));
 
     let [transcript, panel_area, input] = Layout::vertical([
@@ -358,6 +360,18 @@ fn draw_input(f: &mut Frame, app: &App, area: Rect, show_cursor: bool) {
     f.render_widget(block, area);
 
     let ready = !app.busy() && app.approval().is_none();
+    let inner = if app.attachments.is_empty() {
+        inner
+    } else {
+        let [chips, rest] = Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(inner);
+        let mut spans = Vec::new();
+        for (name, _) in &app.attachments {
+            spans.push(Span::styled(format!(" {} {name} ", super::app::IMAGE_MARK), theme::button(false)));
+            spans.push(Span::raw(" "));
+        }
+        f.render_widget(Paragraph::new(Line::from(spans)), chips);
+        rest
+    };
     let [gutter, text_area] = Layout::horizontal([Constraint::Length(2), Constraint::Min(1)]).areas(inner);
     f.render_widget(Paragraph::new(Span::styled("›", theme::bold(if ready { ACCENT } else { MUTED }))), gutter);
 

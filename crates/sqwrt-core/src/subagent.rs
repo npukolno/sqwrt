@@ -152,7 +152,7 @@ impl Tool for TaskTool {
             };
             if handle
                 .ops
-                .send(Op::UserInput { text: input.prompt })
+                .send(Op::UserInput { text: input.prompt, images: vec![] })
                 .is_err()
             {
                 return ToolOutput::err("the subagent did not start");

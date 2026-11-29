@@ -28,6 +28,13 @@ impl Message {
             content: vec![ContentBlock::Text { text: text.into() }],
         }
     }
+
+    /// A prompt with pictures after its text.
+    pub fn user(text: impl Into<String>, images: Vec<Image>) -> Self {
+        let mut m = Self::user_text(text);
+        m.content.extend(images.into_iter().map(ContentBlock::Image));
+        m
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -48,6 +55,43 @@ pub enum ContentBlock {
     },
     /// What the model thought before it answered, kept to be sent back.
     Reasoning(Reasoning),
+    /// A picture the user attached, e.g. a screenshot.
+    Image(Image),
+}
+
+/// An image as the APIs take it inline: its type and its bytes in base64.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Image {
+    /// `image/png`, `image/jpeg`, `image/gif` or `image/webp`.
+    pub media_type: String,
+    pub data: String,
+}
+
+impl Image {
+    /// The largest image sent; Anthropic refuses more than 5 MB.
+    pub const MAX_BYTES: usize = 5 * 1024 * 1024;
+
+    /// An image from its bytes, when they are one of the kinds every API
+    /// takes. The type comes from the bytes, not a file name.
+    pub fn from_bytes(bytes: &[u8]) -> Result<Image, String> {
+        use base64::Engine;
+        let media_type = match bytes {
+            [0x89, b'P', b'N', b'G', ..] => "image/png",
+            [0xFF, 0xD8, 0xFF, ..] => "image/jpeg",
+            [b'G', b'I', b'F', b'8', ..] => "image/gif",
+            [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P', ..] => "image/webp",
+            _ => return Err("not a PNG, JPEG, GIF or WebP image".into()),
+        };
+        if bytes.len() > Self::MAX_BYTES {
+            return Err(format!("the image is {} MB; at most 5 MB go to the model", bytes.len() / (1024 * 1024)));
+        }
+        Ok(Image { media_type: media_type.into(), data: base64::engine::general_purpose::STANDARD.encode(bytes) })
+    }
+
+    /// `data:` URL, as the OpenAI formats take it.
+    pub fn data_url(&self) -> String {
+        format!("data:{};base64,{}", self.media_type, self.data)
+    }
 }
 
 /// A model's reasoning, kept so it can go back to the model unchanged: it

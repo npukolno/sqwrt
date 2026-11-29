@@ -21,6 +21,7 @@ pub(crate) fn body(req: &Request) -> Value {
         let mut text = String::new();
         let mut reasoning = String::new();
         let mut calls = Vec::new();
+        let mut images = Vec::new();
         for block in &m.content {
             match block {
                 ContentBlock::Text { text: t } => {
@@ -44,10 +45,21 @@ pub(crate) fn body(req: &Request) -> Value {
                     reasoning.push_str(&r.text)
                 }
                 ContentBlock::Reasoning(_) => {}
+                ContentBlock::Image(i) => images.push(json!({ "type": "image_url", "image_url": { "url": i.data_url() } })),
             }
         }
 
         match m.role {
+            // With pictures the content is a list of parts; plain text stays
+            // a string, which every server that copies the format takes.
+            Role::User if !images.is_empty() => {
+                let mut parts = vec![];
+                if !text.is_empty() {
+                    parts.push(json!({ "type": "text", "text": text }));
+                }
+                parts.extend(images);
+                messages.push(json!({ "role": "user", "content": parts }));
+            }
             Role::User if !text.is_empty() => messages.push(json!({ "role": "user", "content": text })),
             Role::User => {}
             Role::Assistant => {
@@ -311,5 +323,22 @@ mod tests {
         assert_eq!(events[0], Ok(StreamEvent::TextDelta("hal".into())));
         assert!(matches!(&events[1], Err(e) if e.starts_with("transport error")));
         assert_eq!(events.len(), 2);
+    }
+
+    #[test]
+    fn a_prompt_with_images_is_a_list_of_parts() {
+        let req = Request {
+            model: "m".into(),
+            system: None,
+            messages: vec![Message::user("look", vec![sqwrt_llm::Image { media_type: "image/png".into(), data: "AAAA".into() }]), Message::user_text("plain")],
+            tools: vec![],
+            max_tokens: 10,
+            effort: None,
+            cache_key: None,
+        };
+        let b = body(&req);
+        assert_eq!(b["messages"][0]["content"][0], json!({ "type": "text", "text": "look" }));
+        assert_eq!(b["messages"][0]["content"][1]["image_url"]["url"], "data:image/png;base64,AAAA");
+        assert_eq!(b["messages"][1]["content"], "plain");
     }
 }

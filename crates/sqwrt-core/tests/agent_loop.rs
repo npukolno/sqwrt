@@ -107,7 +107,7 @@ async fn journal_records_the_conversation_and_resume_continues_it() {
     let (tx, mut rx) = unbounded_channel();
     let s = a.spawn(tx, None);
     next(&mut rx).await;
-    s.ops.send(Op::UserInput { text: "hello".into() }).unwrap();
+    s.ops.send(Op::UserInput { text: "hello".into(), images: vec![] }).unwrap();
     until_turn_end(&mut rx).await;
 
     let saved: Vec<_> = memory.0.lock().unwrap().clone();
@@ -122,7 +122,7 @@ async fn journal_records_the_conversation_and_resume_continues_it() {
     let r = b.resume(tx, s.id, history);
     assert_eq!(r.id, s.id);
     next(&mut rx).await;
-    r.ops.send(Op::UserInput { text: "more".into() }).unwrap();
+    r.ops.send(Op::UserInput { text: "more".into(), images: vec![] }).unwrap();
     until_turn_end(&mut rx).await;
     assert_eq!(requests.lock().unwrap()[0].messages.len(), 3);
     assert_eq!(memory.0.lock().unwrap().len(), 4);
@@ -170,7 +170,7 @@ async fn text_only_turn() {
     let (s, mut rx, _) = start(vec![vec![text("hel"), text("lo"), done(StopReason::EndTurn)]]);
     assert_eq!(next(&mut rx).await, EventKind::SessionStarted { parent: None, call_id: None });
 
-    s.ops.send(Op::UserInput { text: "hi".into() }).unwrap();
+    s.ops.send(Op::UserInput { text: "hi".into(), images: vec![] }).unwrap();
     assert_eq!(
         until_turn_end(&mut rx).await,
         vec![
@@ -188,7 +188,7 @@ async fn read_only_tool_runs_without_approval_and_result_is_fed_back() {
         vec![text("done"), done(StopReason::EndTurn)],
     ]);
     next(&mut rx).await;
-    s.ops.send(Op::UserInput { text: "read it".into() }).unwrap();
+    s.ops.send(Op::UserInput { text: "read it".into(), images: vec![] }).unwrap();
 
     let events = until_turn_end(&mut rx).await;
     assert!(matches!(&events[0], EventKind::ToolCallBegin { tool, .. } if tool == "read_file"));
@@ -210,7 +210,7 @@ async fn exec_tool_asks_and_denial_is_reported_to_model() {
         vec![text("ok"), done(StopReason::EndTurn)],
     ]);
     next(&mut rx).await;
-    s.ops.send(Op::UserInput { text: "run".into() }).unwrap();
+    s.ops.send(Op::UserInput { text: "run".into(), images: vec![] }).unwrap();
 
     assert!(matches!(next(&mut rx).await, EventKind::ApprovalRequest { call_id, .. } if call_id == "c1"));
     s.ops
@@ -231,7 +231,7 @@ async fn approve_for_session_skips_later_prompts() {
         vec![text("done"), done(StopReason::EndTurn)],
     ]);
     next(&mut rx).await;
-    s.ops.send(Op::UserInput { text: "go".into() }).unwrap();
+    s.ops.send(Op::UserInput { text: "go".into(), images: vec![] }).unwrap();
 
     assert!(matches!(next(&mut rx).await, EventKind::ApprovalRequest { .. }));
     s.ops
@@ -261,14 +261,14 @@ async fn interrupt_while_awaiting_approval_aborts_turn_and_keeps_history_valid()
         vec![text("again"), done(StopReason::EndTurn)],
     ]);
     next(&mut rx).await;
-    s.ops.send(Op::UserInput { text: "go".into() }).unwrap();
+    s.ops.send(Op::UserInput { text: "go".into(), images: vec![] }).unwrap();
     assert!(matches!(next(&mut rx).await, EventKind::ApprovalRequest { .. }));
 
     s.ops.send(Op::Interrupt).unwrap();
     assert_eq!(until_turn_end(&mut rx).await.last(), Some(&EventKind::TurnAborted { reason: "interrupted".into() }));
 
     // Next turn must carry a tool_result for every tool_use.
-    s.ops.send(Op::UserInput { text: "continue".into() }).unwrap();
+    s.ops.send(Op::UserInput { text: "continue".into(), images: vec![] }).unwrap();
     until_turn_end(&mut rx).await;
     let requests = requests.lock().unwrap();
     let results = &requests[1].messages[2];
@@ -285,7 +285,7 @@ async fn in_mode(mode: Mode, cmd: &str) -> (SessionHandle, UnboundedReceiver<Eve
     next(&mut rx).await;
     s.ops.send(Op::SetMode { mode }).unwrap();
     assert_eq!(next(&mut rx).await, EventKind::ModeChanged { mode });
-    s.ops.send(Op::UserInput { text: "go".into() }).unwrap();
+    s.ops.send(Op::UserInput { text: "go".into(), images: vec![] }).unwrap();
     let first = next(&mut rx).await;
     let mut events = vec![first];
     if !matches!(events[0], EventKind::ApprovalRequest { .. }) {
@@ -328,7 +328,7 @@ async fn switching_to_bypass_mid_turn_skips_later_prompts() {
         vec![text("done"), done(StopReason::EndTurn)],
     ]);
     next(&mut rx).await;
-    s.ops.send(Op::UserInput { text: "go".into() }).unwrap();
+    s.ops.send(Op::UserInput { text: "go".into(), images: vec![] }).unwrap();
     assert!(matches!(next(&mut rx).await, EventKind::ApprovalRequest { .. }));
     s.ops.send(Op::SetMode { mode: Mode::Bypass }).unwrap();
     assert_eq!(next(&mut rx).await, EventKind::ModeChanged { mode: Mode::Bypass });
@@ -360,11 +360,11 @@ async fn compacts_before_the_window_fills_and_carries_on() {
     let (tx, mut rx) = unbounded_channel();
     let s = a.spawn(tx, None);
     next(&mut rx).await;
-    s.ops.send(Op::UserInput { text: "first".into() }).unwrap();
+    s.ops.send(Op::UserInput { text: "first".into(), images: vec![] }).unwrap();
     let events = until_turn_end_all(&mut rx).await;
     assert!(events.contains(&EventKind::Usage { used: 870, window: 1000 }), "{events:?}");
 
-    s.ops.send(Op::UserInput { text: "now do X".into() }).unwrap();
+    s.ops.send(Op::UserInput { text: "now do X".into(), images: vec![] }).unwrap();
     let events = until_turn_end(&mut rx).await;
     assert!(events.contains(&EventKind::Compacting));
     assert!(events.contains(&EventKind::Compacted { summary: "SUMMARY: user wants X".into() }));
@@ -405,7 +405,7 @@ async fn compact_op_and_overflow_errors_compact_too() {
     let (tx, mut rx) = unbounded_channel();
     let s = a.spawn(tx, None);
     next(&mut rx).await;
-    s.ops.send(Op::UserInput { text: "hi".into() }).unwrap();
+    s.ops.send(Op::UserInput { text: "hi".into(), images: vec![] }).unwrap();
     until_turn_end(&mut rx).await;
 
     s.ops.send(Op::Compact { focus: Some("the API design".into()) }).unwrap();
@@ -414,7 +414,7 @@ async fn compact_op_and_overflow_errors_compact_too() {
     assert_eq!(events.last(), Some(&EventKind::TurnComplete));
     assert!(texts(requests.lock().unwrap()[1].messages.last().unwrap()).contains("Pay particular attention to: the API design"));
 
-    s.ops.send(Op::UserInput { text: "big one".into() }).unwrap();
+    s.ops.send(Op::UserInput { text: "big one".into(), images: vec![] }).unwrap();
     let events = until_turn_end(&mut rx).await;
     assert_eq!(events.last(), Some(&EventKind::TurnComplete), "{events:?}");
     let reqs = requests.lock().unwrap();
@@ -475,11 +475,11 @@ async fn hooks_shape_prompts_tools_and_stopping() {
     let s = a.spawn(tx, None);
     next(&mut rx).await;
 
-    s.ops.send(Op::UserInput { text: "forbidden".into() }).unwrap();
+    s.ops.send(Op::UserInput { text: "forbidden".into(), images: vec![] }).unwrap();
     let events = until_turn_end(&mut rx).await;
     assert_eq!(events, [EventKind::TurnAborted { reason: "prompt blocked by a hook: not that".into() }]);
 
-    s.ops.send(Op::UserInput { text: "look around".into() }).unwrap();
+    s.ops.send(Op::UserInput { text: "look around".into(), images: vec![] }).unwrap();
     let events = until_turn_end(&mut rx).await;
     assert_eq!(events.last(), Some(&EventKind::TurnComplete));
     assert!(events.contains(&EventKind::HookNote { event: "PreToolUse".into(), text: "guarded".into(), is_error: false }));
@@ -561,7 +561,7 @@ async fn subagents_run_in_parallel_and_report_back() {
     let (tx, mut rx) = unbounded_channel();
     let s = a.spawn(tx, None);
     next(&mut rx).await;
-    s.ops.send(Op::UserInput { text: "map the code".into() }).unwrap();
+    s.ops.send(Op::UserInput { text: "map the code".into(), images: vec![] }).unwrap();
 
     let mut children = Vec::new();
     let mut parent_events = Vec::new();
@@ -605,7 +605,7 @@ async fn subagent_approvals_go_through_the_parent() {
     let (tx, mut rx) = unbounded_channel();
     let s = a.spawn(tx, None);
     next(&mut rx).await;
-    s.ops.send(Op::UserInput { text: "go".into() }).unwrap();
+    s.ops.send(Op::UserInput { text: "go".into(), images: vec![] }).unwrap();
 
     loop {
         let ev = tokio::time::timeout(Duration::from_secs(5), rx.recv()).await.expect("stuck").unwrap();
@@ -646,7 +646,7 @@ async fn leaving_the_sandbox_is_always_asked() {
     let (tx, mut rx) = unbounded_channel();
     let s = a.spawn(tx, None);
     next(&mut rx).await;
-    s.ops.send(Op::UserInput { text: "go".into() }).unwrap();
+    s.ops.send(Op::UserInput { text: "go".into(), images: vec![] }).unwrap();
     match next(&mut rx).await {
         EventKind::ApprovalRequest { reason, .. } => assert_eq!(reason.as_deref(), Some("runs outside the sandbox")),
         other => panic!("expected a question, got {other:?}"),
@@ -663,7 +663,7 @@ async fn subagents_skip_session_and_prompt_hooks() {
     let (tx, mut rx) = unbounded_channel();
     let s = a.spawn_child(tx, SessionId::new(), "t1".into());
     next(&mut rx).await;
-    s.ops.send(Op::UserInput { text: "forbidden".into() }).unwrap();
+    s.ops.send(Op::UserInput { text: "forbidden".into(), images: vec![] }).unwrap();
     assert_eq!(until_turn_end(&mut rx).await.last(), Some(&EventKind::TurnComplete));
     assert_eq!(*hooks.0.lock().unwrap(), ["SubagentStop"]);
 }
@@ -682,14 +682,14 @@ async fn effort_goes_out_with_requests_and_raises_the_output_room() {
     let s = a.spawn(tx, None);
     next(&mut rx).await;
 
-    s.ops.send(Op::UserInput { text: "a".into() }).unwrap();
+    s.ops.send(Op::UserInput { text: "a".into(), images: vec![] }).unwrap();
     until_turn_end(&mut rx).await;
     s.ops.send(Op::SetEffort { effort: Some(Effort::Max) }).unwrap();
     assert_eq!(next(&mut rx).await, EventKind::EffortChanged { effort: Some(Effort::Max) });
-    s.ops.send(Op::UserInput { text: "b".into() }).unwrap();
+    s.ops.send(Op::UserInput { text: "b".into(), images: vec![] }).unwrap();
     until_turn_end(&mut rx).await;
     s.ops.send(Op::SetEffort { effort: None }).unwrap();
-    s.ops.send(Op::UserInput { text: "c".into() }).unwrap();
+    s.ops.send(Op::UserInput { text: "c".into(), images: vec![] }).unwrap();
     until_turn_end(&mut rx).await;
 
     let sent: Vec<_> = requests.lock().unwrap().iter().map(|r| (r.effort, r.max_tokens)).collect();
@@ -703,11 +703,11 @@ async fn a_reply_cut_short_says_why_instead_of_finishing() {
         vec![done(StopReason::Other("SAFETY".into()))],
     ]);
     next(&mut rx).await;
-    s.ops.send(Op::UserInput { text: "a".into() }).unwrap();
+    s.ops.send(Op::UserInput { text: "a".into(), images: vec![] }).unwrap();
     let events = until_turn_end(&mut rx).await;
     let Some(EventKind::TurnAborted { reason }) = events.last() else { panic!("{events:?}") };
     assert!(reason.contains("output limit (1024 tokens)"), "{reason}");
-    s.ops.send(Op::UserInput { text: "b".into() }).unwrap();
+    s.ops.send(Op::UserInput { text: "b".into(), images: vec![] }).unwrap();
     let events = until_turn_end(&mut rx).await;
     assert_eq!(events.last(), Some(&EventKind::TurnAborted { reason: "the model stopped: SAFETY".into() }));
 }
@@ -737,9 +737,9 @@ async fn the_journal_hears_of_turns_the_work_cut_short_but_not_of_interrupts() {
     let (tx, mut rx) = unbounded_channel();
     let s = a.spawn(tx, None);
     next(&mut rx).await;
-    s.ops.send(Op::UserInput { text: "a".into() }).unwrap();
+    s.ops.send(Op::UserInput { text: "a".into(), images: vec![] }).unwrap();
     until_turn_end(&mut rx).await;
-    s.ops.send(Op::UserInput { text: "b".into() }).unwrap();
+    s.ops.send(Op::UserInput { text: "b".into(), images: vec![] }).unwrap();
     assert!(matches!(next(&mut rx).await, EventKind::ApprovalRequest { .. }));
     s.ops.send(Op::Interrupt).unwrap();
     until_turn_end(&mut rx).await;
@@ -759,7 +759,7 @@ async fn an_empty_reply_after_tools_is_nudged_then_reported() {
         vec![done(StopReason::EndTurn)],
     ]);
     next(&mut rx).await;
-    s.ops.send(Op::UserInput { text: "look".into() }).unwrap();
+    s.ops.send(Op::UserInput { text: "look".into(), images: vec![] }).unwrap();
     let events = until_turn_end(&mut rx).await;
     assert_eq!(events.last(), Some(&EventKind::TurnComplete), "{events:?}");
     {
@@ -768,7 +768,7 @@ async fn an_empty_reply_after_tools_is_nudged_then_reported() {
         assert!(texts(last).contains("Your last reply was empty"), "the model was asked to go on");
     }
 
-    s.ops.send(Op::UserInput { text: "again".into() }).unwrap();
+    s.ops.send(Op::UserInput { text: "again".into(), images: vec![] }).unwrap();
     let events = until_turn_end(&mut rx).await;
     assert_eq!(events.last(), Some(&EventKind::TurnAborted { reason: "the model replied with nothing, twice".into() }));
 }
@@ -781,7 +781,7 @@ async fn a_broken_stream_is_retried_and_its_text_dropped() {
         vec![text("more"), done(StopReason::EndTurn)],
     ]);
     next(&mut rx).await;
-    s.ops.send(Op::UserInput { text: "ask".into() }).unwrap();
+    s.ops.send(Op::UserInput { text: "ask".into(), images: vec![] }).unwrap();
     let events = until_turn_end(&mut rx).await;
     assert_eq!(
         events,
@@ -797,7 +797,7 @@ async fn a_broken_stream_is_retried_and_its_text_dropped() {
         ]
     );
 
-    s.ops.send(Op::UserInput { text: "go on".into() }).unwrap();
+    s.ops.send(Op::UserInput { text: "go on".into(), images: vec![] }).unwrap();
     until_turn_end(&mut rx).await;
     let sent = requests.lock().unwrap();
     assert_eq!(sent[1].messages, sent[0].messages, "the same request went out again");
@@ -829,7 +829,7 @@ async fn reasoning_goes_first_in_the_reply_and_alone_counts_as_empty() {
         vec![text("found it"), done(StopReason::EndTurn)],
     ]);
     next(&mut rx).await;
-    s.ops.send(Op::UserInput { text: "look".into() }).unwrap();
+    s.ops.send(Op::UserInput { text: "look".into(), images: vec![] }).unwrap();
     let events = until_turn_end(&mut rx).await;
     assert_eq!(events.last(), Some(&EventKind::TurnComplete), "{events:?}");
 
@@ -845,4 +845,15 @@ async fn reasoning_goes_first_in_the_reply_and_alone_counts_as_empty() {
     let last = &sent[2].messages;
     assert!(texts(last.last().unwrap()).contains("Your last reply was empty"));
     assert_eq!(last.len(), 4, "prompt, reply, results, nudge: {last:?}");
+}
+
+#[tokio::test]
+async fn pictures_go_with_the_prompt_they_came_with() {
+    let (s, mut rx, requests) = start(vec![vec![text("a cat"), done(StopReason::EndTurn)]]);
+    next(&mut rx).await;
+    let png = sqwrt_llm::Image::from_bytes(&[0x89, b'P', b'N', b'G', 0, 0]).unwrap();
+    s.ops.send(Op::UserInput { text: "what is this?".into(), images: vec![png.clone()] }).unwrap();
+    until_turn_end(&mut rx).await;
+    let sent = requests.lock().unwrap();
+    assert_eq!(sent[0].messages[0], Message::user("what is this?", vec![png]));
 }

@@ -25,6 +25,7 @@ const NAMESPACE: &str = "sqwrt";
 pub(crate) fn body(req: &Request, plan: bool) -> Value {
     let mut input = Vec::new();
     for m in &req.messages {
+        let mut images = Vec::new();
         let mut text = String::new();
         let flush = |text: &mut String, input: &mut Vec<Value>| {
             if text.is_empty() {
@@ -66,9 +67,17 @@ pub(crate) fn body(req: &Request, plan: bool) -> Value {
                     input.push(reasoning_item(r));
                 }
                 ContentBlock::Reasoning(_) => {}
+                // Pictures join the user message they came with.
+                ContentBlock::Image(i) => images.push(json!({ "type": "input_image", "image_url": i.data_url() })),
             }
         }
         flush(&mut text, &mut input);
+        if !images.is_empty() {
+            match input.last_mut() {
+                Some(last) if last["role"] == "user" => last["content"].as_array_mut().expect("user content is a list").extend(images),
+                _ => input.push(json!({ "type": "message", "role": "user", "content": images })),
+            }
+        }
     }
 
     let mut body = json!({
@@ -357,5 +366,14 @@ mod tests {
                 Ok(StreamEvent::Done { stop: StopReason::EndTurn }),
             ]
         );
+    }
+
+    #[test]
+    fn images_join_their_user_message() {
+        let req = Request { messages: vec![Message::user("look", vec![sqwrt_llm::Image { media_type: "image/png".into(), data: "AAAA".into() }])], ..request() };
+        let b = body(&req, true);
+        let content = &b["input"][0]["content"];
+        assert_eq!((content[0]["type"].as_str(), content[1]["type"].as_str()), (Some("input_text"), Some("input_image")));
+        assert_eq!(content[1]["image_url"], "data:image/png;base64,AAAA");
     }
 }

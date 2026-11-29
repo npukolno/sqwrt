@@ -70,6 +70,7 @@ follow the mouse and the wheel scrolls.
 | ctrl+o · click       | expand tool output           |
 | ctrl+b               | side panel                   |
 | drag                 | select transcript text and copy it |
+| ctrl+v · drop a file | attach a screenshot or image  |
 | y · a · n            | approve / always / deny a tool |
 | shift+tab            | cycle the permission mode    |
 
@@ -114,6 +115,15 @@ need be; a prompt the API rejects as too long is compacted and retried once.
 `/compact` does it on demand, `/compact keep the API notes` says what to
 keep. The summary shows as a card you can open. Windows come from the
 providers' model lists; 128k is assumed when they do not say.
+
+### Images
+
+Paste a screenshot with ctrl+v (sqwrt reads the clipboard through
+`wl-paste` or `xclip`), or drop image files on the terminal: their paths
+arrive as a paste and are attached instead of typed. Attached pictures show
+above the prompt and go with it; backspace on an empty prompt takes the last
+one off. PNG, JPEG, GIF and WebP up to 5 MB, sent inline in every protocol.
+A model without vision answers with the API's error.
 
 ### Effort
 

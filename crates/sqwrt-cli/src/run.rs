@@ -52,7 +52,7 @@ pub async fn run(store: &Store, model: Option<String>, prompt: Option<String>, y
     let mut stdin = BufReader::new(tokio::io::stdin()).lines();
 
     if let Some(prompt) = prompt {
-        session.ops.send(Op::UserInput { text: prompt })?;
+        session.ops.send(Op::UserInput { text: prompt, images: vec![] })?;
         return drive(&session, &mut events, &mut stdin).await;
     }
 
@@ -64,7 +64,7 @@ pub async fn run(store: &Store, model: Option<String>, prompt: Option<String>, y
         if line.trim().is_empty() {
             continue;
         }
-        session.ops.send(Op::UserInput { text: line })?;
+        session.ops.send(Op::UserInput { text: line, images: vec![] })?;
         drive(&session, &mut events, &mut stdin).await?;
     }
     Ok(())

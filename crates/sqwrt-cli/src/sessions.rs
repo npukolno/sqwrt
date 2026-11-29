@@ -129,7 +129,7 @@ fn read(path: &Path) -> Result<Vec<Message>> {
 /// Text the user typed, as opposed to tool results sent back as the user.
 pub fn prompt(m: &Message) -> Option<&str> {
     match (m.role, m.content.as_slice()) {
-        (Role::User, [ContentBlock::Text { text }]) => Some(text),
+        (Role::User, [ContentBlock::Text { text }, rest @ ..]) if rest.iter().all(|b| matches!(b, ContentBlock::Image(_))) => Some(text),
         _ => None,
     }
 }

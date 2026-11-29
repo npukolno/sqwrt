@@ -222,8 +222,8 @@ impl Session {
                     None => break,
                 },
             };
-            let text = match op {
-                Op::UserInput { text } => text,
+            let (text, images) = match op {
+                Op::UserInput { text, images } => (text, images),
                 Op::SetModel { model } => {
                     self.set_model(model);
                     continue;
@@ -255,7 +255,7 @@ impl Session {
                     continue;
                 }
             };
-            self.push(Message::user_text(text));
+            self.push(Message::user(text, images));
             match self.turn(&mut ops).await {
                 Ok(()) => self.emit(EventKind::TurnComplete),
                 Err(e) => self.abort(e),

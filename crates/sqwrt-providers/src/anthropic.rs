@@ -65,6 +65,9 @@ fn block(b: &ContentBlock, model: &str) -> Option<Value> {
             json!({ "type": "redacted_thinking", "data": r.data.as_deref()? })
         }
         ContentBlock::Reasoning(_) => return None,
+        ContentBlock::Image(i) => {
+            json!({ "type": "image", "source": { "type": "base64", "media_type": i.media_type, "data": i.data } })
+        }
     })
 }
 
@@ -367,5 +370,20 @@ mod tests {
         let last = events.last().unwrap();
         assert!(matches!(last, Err(e) if e.starts_with("transport error")), "{last:?}");
         assert!(!events.iter().any(|e| matches!(e, Ok(StreamEvent::Done { .. }))));
+    }
+
+    #[test]
+    fn images_go_as_base64_sources() {
+        let req = Request {
+            model: "m".into(),
+            system: None,
+            messages: vec![Message::user("look", vec![sqwrt_llm::Image { media_type: "image/png".into(), data: "AAAA".into() }])],
+            tools: vec![],
+            max_tokens: 10,
+            effort: None,
+            cache_key: None,
+        };
+        let b = body(&req);
+        assert_eq!(b["messages"][0]["content"][1], json!({ "type": "image", "source": { "type": "base64", "media_type": "image/png", "data": "AAAA" } }));
     }
 }

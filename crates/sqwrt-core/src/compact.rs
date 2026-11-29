@@ -42,6 +42,8 @@ fn block_len(b: &ContentBlock) -> usize {
         ContentBlock::ToolUse { name, input, .. } => name.len() + input.to_string().len(),
         ContentBlock::ToolResult { content, .. } => content.len(),
         ContentBlock::Reasoning(r) => r.text.len(),
+        // Providers count an image as a fixed number of tokens, roughly this.
+        ContentBlock::Image(_) => 6_000,
     }
 }
 
@@ -67,7 +69,7 @@ pub fn is_overflow(e: &LlmError) -> bool {
 
 /// A plain prompt the user typed, not tool results.
 fn is_prompt(m: &Message) -> bool {
-    m.role == Role::User && m.content.iter().all(|b| matches!(b, ContentBlock::Text { .. }))
+    m.role == Role::User && m.content.iter().all(|b| matches!(b, ContentBlock::Text { .. } | ContentBlock::Image(_)))
 }
 
 /// What the summary request sends: long tool output clipped, reasoning left
@@ -82,7 +84,8 @@ pub fn for_summary(history: &[Message], budget: u64) -> Vec<Message> {
             content: m
                 .content
                 .iter()
-                .filter(|b| !matches!(b, ContentBlock::Reasoning(_)))
+                // A summary is text; pictures would only cost tokens there.
+                .filter(|b| !matches!(b, ContentBlock::Reasoning(_) | ContentBlock::Image(_)))
                 .map(|b| match b {
                     ContentBlock::ToolResult { tool_use_id, content, is_error } if content.len() > CLIP => {
                         let mut cut = CLIP;

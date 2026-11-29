@@ -35,7 +35,12 @@ impl std::fmt::Display for SessionId {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Op {
-    UserInput { text: String },
+    UserInput {
+        text: String,
+        /// Pictures sent with the prompt.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        images: Vec<sqwrt_llm::Image>,
+    },
     Approval { call_id: String, decision: ApprovalDecision },
     Interrupt,
     /// Switch to another `provider/model`. History is kept; it is provider-agnostic.

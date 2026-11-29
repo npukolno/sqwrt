@@ -632,6 +632,7 @@ pub(crate) fn body(req: &Request, project: &str) -> Value {
                 }
                 // Gemini's thinking travels as the call's signature instead.
                 ContentBlock::Reasoning(_) => {}
+                ContentBlock::Image(i) => parts.push(json!({ "inlineData": { "mimeType": i.media_type, "data": i.data } })),
             }
         }
         if parts.is_empty() {
@@ -951,5 +952,12 @@ mod tests {
         let cut = "data: {\"response\":{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"hi\"}]}}]}}\n\n";
         let events = crate::collect(parse(crate::sse(cut).await)).await;
         assert!(matches!(events.last(), Some(Err(e)) if e.starts_with("transport error")), "{events:?}");
+    }
+
+    #[test]
+    fn images_go_inline() {
+        let req = Request { messages: vec![Message::user("look", vec![sqwrt_llm::Image { media_type: "image/png".into(), data: "AAAA".into() }])], ..request() };
+        let parts = &body(&req, "p")["request"]["contents"][0]["parts"];
+        assert_eq!(parts[1], json!({ "inlineData": { "mimeType": "image/png", "data": "AAAA" } }));
     }
 }

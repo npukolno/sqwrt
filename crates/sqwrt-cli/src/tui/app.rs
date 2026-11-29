@@ -11,7 +11,7 @@ use ratatui::layout::{Position, Rect};
 use ratatui::text::Line;
 use serde_json::Value;
 use sqwrt_core::SessionHandle;
-use sqwrt_llm::{ContentBlock, Effort, Message, Role, Tokens};
+use sqwrt_llm::{ContentBlock, Effort, Image, Message, Role, Tokens};
 use sqwrt_mcp::{Mcp, Status};
 use sqwrt_protocol::{ApprovalDecision, Event, EventKind, Mode, Op, SessionId};
 use sqwrt_providers::{Discovered, ModelInfo, Store};
@@ -247,6 +247,8 @@ pub struct App {
     /// Tokens the session and its subagents have taken since it started,
     /// summaries included; `/clear` and `/resume` start it over.
     pub spent: Tokens,
+    /// Pictures waiting to go with the next prompt, with what to call them.
+    pub attachments: Vec<(String, Image)>,
     /// What `spent` cost in USD, when the models' lists gave prices; each
     /// response is priced at the model it came from.
     pub cost: Option<f64>,
@@ -332,6 +334,7 @@ impl App {
             copied: None,
             context: None,
             spent: Tokens::default(),
+            attachments: Vec::new(),
             cost: None,
             children: Default::default(),
             sign_in: None,
@@ -1159,7 +1162,14 @@ impl App {
                     p.query.push_str(text.trim());
                     p.selected = 0;
                 }
-                _ => self.input.insert_str(&text),
+                // A file dropped on the terminal arrives as its path; an image
+                // copied with nothing else on the clipboard as an empty paste.
+                _ if text.trim().is_empty() => self.attach_clipboard(),
+                _ => {
+                    if !self.attach_paths(&text) {
+                        self.input.insert_str(&text)
+                    }
+                }
             },
             TermEvent::Mouse(m) => self.on_mouse(m),
             _ => {}
@@ -1237,6 +1247,11 @@ impl App {
                 }
             }
             KeyCode::Char('p') if ctrl => self.open_models(),
+            KeyCode::Char('v') if ctrl => self.attach_clipboard(),
+            KeyCode::Backspace if self.input.is_empty() && !self.attachments.is_empty() => {
+                let (name, _) = self.attachments.pop().expect("checked");
+                self.toast(format!("removed {name}"), Level::Info);
+            }
             KeyCode::Char('t') if ctrl => self.open_effort(),
             KeyCode::Char('o') if ctrl => self.expand_tools = !self.expand_tools,
             KeyCode::Char('d') if ctrl && self.input.is_empty() => self.quit = true,
@@ -1365,8 +1380,14 @@ impl App {
         if self.session.is_none() {
             return self.nudge(if self.has_providers { "pick a model first — /model" } else { "add a provider first — /providers" });
         }
+        let attached = std::mem::take(&mut self.attachments);
+        let mut display = display;
+        for (name, _) in &attached {
+            display.push_str(&format!("\n{IMAGE_MARK} {name}"));
+        }
+        let images = attached.into_iter().map(|(_, i)| i).collect();
         self.push(EntryKind::User(display));
-        self.send(Op::UserInput { text });
+        self.send(Op::UserInput { text, images });
         self.turns_pending += 1;
         self.turn_started.get_or_insert_with(Instant::now);
         self.scroll = 0;
@@ -1469,6 +1490,52 @@ impl App {
         if let Some(Overlay::Models(p)) = &mut self.overlay {
             let count = if matches!(key.code, KeyCode::Backspace | KeyCode::Char(_)) { p.filtered().len() } else { count };
             p.selected = p.selected.min(count.saturating_sub(1));
+        }
+    }
+
+    // ── images ──────────────────────────────────────────────────────────
+
+    /// Attach the image on the clipboard, if there is one.
+    fn attach_clipboard(&mut self) {
+        match clipboard_image() {
+            Some(bytes) => {
+                let n = self.attachments.len() + 1;
+                self.attach(format!("pasted image {n}"), &bytes);
+            }
+            None => self.toast("no image on the clipboard (wl-paste or xclip reads it)", Level::Error),
+        }
+    }
+
+    /// Attach pasted paths that are image files; false when the paste is
+    /// anything else, which then goes in as text.
+    fn attach_paths(&mut self, text: &str) -> bool {
+        let lines: Vec<&str> = text.split('\n').map(str::trim).filter(|l| !l.is_empty()).collect();
+        let paths: Vec<PathBuf> = lines.iter().filter_map(|l| dropped_path(l)).collect();
+        if paths.is_empty() || paths.len() != lines.len() {
+            return false;
+        }
+        let mut read = Vec::new();
+        for p in &paths {
+            match std::fs::read(p) {
+                Ok(bytes) if Image::from_bytes(&bytes).is_ok() => read.push((p, bytes)),
+                _ => return false,
+            }
+        }
+        for (p, bytes) in read {
+            let name = p.file_name().map_or_else(|| p.display().to_string(), |n| n.to_string_lossy().into_owned());
+            self.attach(name, &bytes);
+        }
+        true
+    }
+
+    fn attach(&mut self, name: String, bytes: &[u8]) {
+        match Image::from_bytes(bytes) {
+            Ok(image) => {
+                let kb = bytes.len().div_ceil(1024);
+                self.toast(format!("attached {name} · {kb} KB · backspace on an empty prompt removes it"), Level::Info);
+                self.attachments.push((name, image));
+            }
+            Err(e) => self.toast(format!("{name}: {e}"), Level::Error),
         }
     }
 
@@ -2511,6 +2578,10 @@ fn replay(history: &[Message]) -> Vec<EntryKind> {
                 }),
                 // Kept for the model, not shown.
                 (_, ContentBlock::Reasoning(_)) => {}
+                (_, ContentBlock::Image(_)) => match out.last_mut() {
+                    Some(EntryKind::User(text)) => text.push_str(&format!("\n{IMAGE_MARK} image")),
+                    _ => out.push(EntryKind::User(format!("{IMAGE_MARK} image"))),
+                },
                 (_, ContentBlock::ToolResult { tool_use_id, content, is_error }) => {
                     let card = out.iter_mut().rev().find_map(|e| match e {
                         EntryKind::Tool { call_id, state, output, .. } if call_id == tool_use_id => Some((state, output)),
@@ -2529,6 +2600,60 @@ fn replay(history: &[Message]) -> Vec<EntryKind> {
 
 /// Put `text` on the clipboard through the terminal (OSC 52), which works
 /// over SSH too where the terminal supports it.
+/// How an attached picture shows in the transcript and on the prompt.
+pub const IMAGE_MARK: &str = "▣";
+
+/// A path from a paste: as typed, quoted, `~/`, or a `file://` URL as file
+/// managers drop them. None unless it names a file that exists.
+fn dropped_path(line: &str) -> Option<PathBuf> {
+    let line = line.trim().trim_matches(|c| c == '\'' || c == '"');
+    let line = line.strip_prefix("file://").map_or_else(|| line.to_owned(), percent_decode);
+    // A shell-escaped drop: `my\ shot.png`.
+    let line = line.replace("\\ ", " ");
+    let path = match line.strip_prefix("~/") {
+        Some(rest) => PathBuf::from(std::env::var_os("HOME")?).join(rest),
+        None => PathBuf::from(line),
+    };
+    path.is_file().then_some(path)
+}
+
+fn percent_decode(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let hex = bytes.get(i + 1..i + 3).and_then(|h| u8::from_str_radix(std::str::from_utf8(h).ok()?, 16).ok());
+        match (bytes[i], hex) {
+            (b'%', Some(b)) => {
+                out.push(b);
+                i += 3;
+            }
+            (b, _) => {
+                out.push(b);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// The image on the desktop's clipboard, through its own tool.
+fn clipboard_image() -> Option<Vec<u8>> {
+    if cfg!(test) {
+        return None;
+    }
+    use std::process::{Command, Stdio};
+    let tries: [(&str, &[&str]); 3] = [
+        ("wl-paste", &["--no-newline", "--type", "image/png"]),
+        ("xclip", &["-selection", "clipboard", "-t", "image/png", "-o"]),
+        ("pngpaste", &["-"]),
+    ];
+    tries.iter().find_map(|(tool, args)| {
+        let out = Command::new(tool).args(*args).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
+        (out.status.success() && Image::from_bytes(&out.stdout).is_ok()).then_some(out.stdout)
+    })
+}
+
 fn copy(text: &str) {
     use base64::Engine;
     use std::io::Write;
