@@ -330,8 +330,8 @@ dead sign-ins move on the same way. `s` signs an account in again, `d` (or
 `sqwrt provider logout chatgpt EMAIL`) signs it out at OpenAI too.
 
 **Google Antigravity** (`antigravity`) signs in with a Google account through
-the Gemini CLI's own OAuth client and the Cloud Code Assist backend — the
-route the Gemini CLI and Antigravity take, so the account's plan pays instead
+the Antigravity app's OAuth client and the Cloud Code Assist backend — the
+route Antigravity itself takes, so the account's plan pays instead
 of an API key: `/providers` → `Google Antigravity`, or `sqwrt provider login
 antigravity`. The first sign-in also finds (or creates) the Cloud Code
 Assistant project the account bills against; it is stored with the token and
