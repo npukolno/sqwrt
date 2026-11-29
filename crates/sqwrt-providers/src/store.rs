@@ -25,9 +25,27 @@ pub struct Config {
     /// Providers whose sign-in risk notice the user has accepted.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub acknowledged: Vec<String>,
+    /// When each provider's model list was fetched, in seconds since 1970.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub models_at: BTreeMap<String, u64>,
 }
 
 impl Config {
+    /// Replace a provider's model list with one fetched just now.
+    pub fn set_models(&mut self, provider: &str, models: Vec<ModelInfo>) {
+        if let Some(p) = self.provider_mut(provider) {
+            p.models = models;
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+            self.models_at.insert(provider.to_owned(), now);
+        }
+    }
+
+    /// The providers whose model list is older than `ttl` seconds at `now`,
+    /// or of unknown age.
+    pub fn stale(&self, now: u64, ttl: u64) -> Vec<&ProviderConfig> {
+        self.providers.iter().filter(|p| self.models_at.get(&p.id).is_none_or(|at| now.saturating_sub(*at) > ttl)).collect()
+    }
+
     pub fn provider(&self, id: &str) -> Option<&ProviderConfig> {
         self.providers.iter().find(|p| p.id == id)
     }
@@ -332,6 +350,16 @@ mod tests {
         assert_eq!((p.id.as_str(), model), ("or", "anthropic/claude"));
         assert_eq!(loaded.effort("or/anthropic/claude"), Some(sqwrt_llm::Effort::XHigh));
         assert_eq!(loaded.effort("or/other"), None);
+
+        // A list's age: unknown until it is fetched, then counted from the fetch.
+        let mut fetched = loaded.clone();
+        assert_eq!(fetched.stale(u64::MAX, 60).len(), 1, "never fetched, as far as the file says");
+        fetched.set_models("or", vec![ModelInfo { id: "new/model".into(), ..Default::default() }]);
+        store.save_config(&fetched).unwrap();
+        let fetched = store.load_config().unwrap();
+        let at = fetched.models_at["or"];
+        assert_eq!(fetched.provider("or").unwrap().models[0].id, "new/model");
+        assert!(fetched.stale(at + 60, 60).is_empty() && fetched.stale(at + 61, 60).len() == 1);
         assert_eq!(loaded.price("or/anthropic/claude"), config.price("or/anthropic/claude"));
         assert!(loaded.price("or/anthropic/claude").is_some() && loaded.price("or/other").is_none());
         assert_eq!(store.load_credentials().unwrap().get("or", "main"), creds.get("or", "main"));

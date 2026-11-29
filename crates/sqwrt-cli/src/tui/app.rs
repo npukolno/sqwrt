@@ -55,6 +55,8 @@ pub const COMMANDS: [(&str, &str); 16] = [
 ];
 
 const TOAST_TTL: Duration = Duration::from_secs(4);
+/// How old a provider's model list may get before it is fetched anew.
+const MODELS_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 /// How long Sqwrtik stays happy or sad after a turn ends.
 const MOOD_TTL: Duration = Duration::from_millis(2500);
 
@@ -63,6 +65,8 @@ pub enum Bg {
     Probed { result: Result<Discovered, String>, key: String, name: String },
     KeyChecked { provider: String, label: String, key: String, result: Result<(), String> },
     Refreshed { provider: String, result: Result<Vec<ModelInfo>, String> },
+    /// A list that had gone stale was fetched anew, unasked.
+    Listed { provider: String, models: Vec<ModelInfo> },
     /// The sign-in's browser link is ready.
     SignInUrl { url: String },
     /// A pasted address that did not work; the sign-in goes on.
@@ -920,6 +924,7 @@ impl App {
         let bg = match bg {
             Bg::SignedIn { result } => return self.signed_in(result),
             Bg::SignedOut { provider, label, result } => return self.signed_out(provider, label, result),
+            Bg::Listed { provider, models } => return self.listed(provider, models),
             bg => bg,
         };
         // Results for a dialog that was closed meanwhile are dropped.
@@ -976,7 +981,7 @@ impl App {
                 }
             }
             Bg::SignInBadPaste { error } => d.error = Some(error),
-            Bg::SignedIn { .. } | Bg::SignedOut { .. } => unreachable!("handled above"),
+            Bg::SignedIn { .. } | Bg::SignedOut { .. } | Bg::Listed { .. } => unreachable!("handled above"),
             Bg::Refreshed { provider, result } => {
                 let models = match result {
                     Ok(m) => m,
@@ -984,9 +989,7 @@ impl App {
                 };
                 let count = models.len();
                 let saved = self.store.load_config().and_then(|mut config| {
-                    if let Some(p) = config.provider_mut(&provider) {
-                        p.models = models;
-                    }
+                    config.set_models(&provider, models);
                     self.store.save_config(&config)
                 });
                 match saved {
@@ -2059,6 +2062,34 @@ impl App {
         match &mut self.overlay {
             Some(Overlay::Providers(d)) => Some(d),
             _ => None,
+        }
+    }
+
+    /// Fetch anew, in the background, the model lists that are older than
+    /// a day: new models show up without a visit to /providers. A provider
+    /// that cannot be reached keeps the list it has.
+    pub fn refresh_stale_models(&self) {
+        let (Ok(config), Ok(creds)) = (self.store.load_config(), self.store.load_credentials()) else { return };
+        let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        for p in config.stale(now, MODELS_TTL.as_secs()).into_iter().cloned() {
+            let (store, creds, tx) = (self.store.clone(), creds.clone(), self.bg_tx.clone());
+            tokio::spawn(async move {
+                if let Ok(models) = fetch_models(&store, &p, &creds).await {
+                    let _ = tx.send(Bg::Listed { provider: p.id, models });
+                }
+            });
+        }
+    }
+
+    /// Keep a list fetched in the background.
+    fn listed(&mut self, provider: String, models: Vec<ModelInfo>) {
+        let saved = self.store.load_config().and_then(|mut config| {
+            config.set_models(&provider, models);
+            self.store.save_config(&config)
+        });
+        if saved.is_ok() {
+            self.resolver.forget(&provider);
+            self.reload_providers();
         }
     }
 

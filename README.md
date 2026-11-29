@@ -327,6 +327,9 @@ xAI Grok, OpenRouter, DeepSeek, Mistral, Groq, Moonshot, Z.ai, Qwen, MiniMax,
 Cerebras, Together, Fireworks, Ollama, LM Studio — with their URL and protocol
 filled in and a link to get a key. Anything else: give sqwrt a URL and a key;
 it finds the API base, detects the protocol and pulls the model list.
+Lists older than a day are fetched anew in the background when the TUI
+starts; models that cannot hold a conversation (embeddings, speech, image
+generation, moderation) are left out of them.
 
 ```sh
 sqwrt provider add --url https://openrouter.ai/api      # prompts for the key

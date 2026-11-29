@@ -81,6 +81,9 @@ pub(crate) fn save_new_provider(store: &Store, id: &str, found: Discovered, key:
         accounts: vec!["default".into()],
         models: found.models,
     });
+    // The list came with the discovery, just now.
+    let models = config.provider(id).map(|p| p.models.clone()).unwrap_or_default();
+    config.set_models(id, models);
     creds.set(id, "default", Secret::ApiKey { key });
     store.save_credentials(&creds)?;
     store.save_config(&config)
@@ -124,6 +127,7 @@ pub(crate) fn remove_provider(store: &Store, id: &str) -> Result<()> {
     if config.providers.len() == before {
         bail!("no provider `{id}`");
     }
+    config.models_at.remove(id);
     if config.default_model.as_deref().is_some_and(|m| m.split('/').next() == Some(id)) {
         config.default_model = None;
     }
@@ -138,12 +142,13 @@ pub async fn refresh(store: &Store, only: Option<&str>) -> Result<()> {
     let creds = store.load_credentials()?;
     let mut touched = false;
 
-    for p in config.providers.iter_mut().filter(|p| only.is_none_or(|id| p.id == id)) {
+    let wanted: Vec<ProviderConfig> = config.providers.iter().filter(|p| only.is_none_or(|id| p.id == id)).cloned().collect();
+    for p in wanted {
         touched = true;
-        match fetch_models(store, p, &creds).await {
+        match fetch_models(store, &p, &creds).await {
             Ok(models) => {
                 eprintln!("{}: {} models", p.id, models.len());
-                p.models = models;
+                config.set_models(&p.id, models);
             }
             Err(e) => eprintln!("{}: failed — {e:#}", p.id),
         }

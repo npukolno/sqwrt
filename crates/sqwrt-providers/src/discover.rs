@@ -88,6 +88,7 @@ fn parse_models(text: &str) -> Result<Vec<ModelInfo>, LlmError> {
     let mut models: Vec<ModelInfo> = items
         .iter()
         .filter(|m| m["visibility"].as_str().is_none_or(|v| v == "list"))
+        .filter(|m| converses(m))
         .filter_map(|m| {
             let id = m["id"].as_str().or_else(|| m["slug"].as_str()).or_else(|| m["name"].as_str())?.to_owned();
             let name = m["display_name"]
@@ -117,6 +118,31 @@ fn parse_models(text: &str) -> Result<Vec<ModelInfo>, LlmError> {
 /// `reasoning.supported_efforts` and `default_effort`, and leaves
 /// `reasoning` out of `supported_parameters` for a model that cannot think.
 /// None when the entry does not say (most servers).
+/// What a list entry is, when its name gives it away as something else
+/// than a model to talk with.
+const NOT_CHAT: [&str; 11] =
+    ["embed", "whisper", "tts", "dall-e", "moderation", "transcribe", "rerank", "imagen", "gpt-image", "realtime", "sora"];
+
+/// Whether a list entry is a model that answers in text. Lists also carry
+/// embedding, speech, image and moderation models, which cannot hold a
+/// conversation and only crowd the picker.
+fn converses(m: &Value) -> bool {
+    // Together says what each one is; Anthropic's `type` is just "model".
+    if let Some(kind) = m["type"].as_str()
+        && ["embedding", "image", "audio", "transcribe", "moderation", "rerank", "video"].contains(&kind)
+    {
+        return false;
+    }
+    // OpenRouter says what each one writes.
+    if let Some(writes) = m["architecture"]["output_modalities"].as_array()
+        && !writes.iter().any(|k| k == "text")
+    {
+        return false;
+    }
+    let id = m["id"].as_str().or_else(|| m["slug"].as_str()).or_else(|| m["name"].as_str()).unwrap_or_default().to_lowercase();
+    !NOT_CHAT.iter().any(|part| id.contains(part))
+}
+
 fn efforts(m: &Value) -> (Option<Vec<Effort>>, Option<Effort>) {
     let parse = |v: &Value| v.as_str().and_then(|s| s.parse::<Effort>().ok());
     let anthropic = &m["capabilities"]["effort"];
@@ -191,6 +217,20 @@ mod tests {
         let found = parse_models(plan).unwrap();
         assert_eq!((found.len(), found[0].id.as_str(), found[0].name.as_deref()), (1, "gpt-6.1", Some("GPT-6.1")));
         assert_eq!(found[0].efforts, None, "a list that does not say leaves it open");
+    }
+
+    #[test]
+    fn models_that_cannot_converse_are_left_out() {
+        let list = r#"{"data":[
+            {"id":"gpt-5"}, {"id":"text-embedding-3-small"}, {"id":"whisper-1"}, {"id":"gpt-4o-mini-tts"},
+            {"id":"dall-e-3"}, {"id":"omni-moderation-latest"}, {"id":"gpt-4o-realtime-preview"},
+            {"id":"claude-x","type":"model"},
+            {"id":"black-forest/pictures","type":"image"},
+            {"id":"a/draws","architecture":{"output_modalities":["image"]}},
+            {"id":"a/writes","architecture":{"output_modalities":["text"]}}
+        ]}"#;
+        let ids: Vec<String> = parse_models(list).unwrap().into_iter().map(|m| m.id).collect();
+        assert_eq!(ids, ["a/writes", "claude-x", "gpt-5"]);
     }
 
     #[test]

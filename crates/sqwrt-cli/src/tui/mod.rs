@@ -57,6 +57,7 @@ async fn event_loop(terminal: &mut Term, store: Store, model: Option<String>, yo
     let (events_tx, mut events) = unbounded_channel();
     let (bg_tx, mut bg) = unbounded_channel();
     let mut app = App::new(store, model, yolo, events_tx, bg_tx)?;
+    app.refresh_stale_models();
     let mut input = EventStream::new();
     let mut tick = tokio::time::interval(Duration::from_millis(80));
     let mut dirty = true;

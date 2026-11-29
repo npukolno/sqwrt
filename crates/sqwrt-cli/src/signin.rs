@@ -215,9 +215,7 @@ pub async fn save(store: &Store, provider: &str, secret: Secret) -> Result<Signe
     {
         models = list.len();
         let mut config = store.load_config()?;
-        if let Some(p) = config.provider_mut(provider) {
-            p.models = list;
-        }
+        config.set_models(provider, list);
         store.save_config(&config)?;
     }
     Ok(SignedIn { provider: provider.into(), label, first, models })
