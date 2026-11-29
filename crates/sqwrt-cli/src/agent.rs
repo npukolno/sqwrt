@@ -152,12 +152,12 @@ pub fn build(resolver: Arc<StoreResolver>, shared: &Shared, model_ref: &str, cwd
     agent.resolver = Some(resolver.clone());
 
     let defs = crate::agents::discover(resolver.store.dir(), &cwd);
+    // Every model of every provider, as the store has them now.
+    let store = resolver.store.clone();
     let (resolver, shared_for_children, dir) = (resolver.clone(), shared.clone(), cwd.clone());
     let factory: AgentFactory = Arc::new(move |def, provider, model| {
         subagent(&resolver, &shared_for_children, def, provider, model, &dir)
     });
-    // Every model of every provider, as the store has them now.
-    let store = resolver.store.clone();
     let models: sqwrt_core::Models = Arc::new(move || {
         let config = store.load_config().unwrap_or_default();
         config.providers.iter().flat_map(|p| p.models.iter().map(move |m| format!("{}/{}", p.id, m.id))).collect()
