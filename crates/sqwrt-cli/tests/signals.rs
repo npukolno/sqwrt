@@ -102,7 +102,13 @@ fn child_is_stopped_by(signal_name: &str, dir: &Path) -> bool {
     let child = std::fs::read_to_string(&pid_file).unwrap().trim().to_owned();
     assert!(alive(&child));
 
-    signal(signal_name, &sqwrt.id().to_string());
+    if signal_name == "stop" {
+        // What a key bound in the compositor would run.
+        let stop = Command::new(env!("CARGO_BIN_EXE_sqwrt")).arg("stop").env("SQWRT_HOME", &home).output().unwrap();
+        assert!(String::from_utf8_lossy(&stop.stderr).contains("interrupted 1 sqwrt"), "{stop:?}");
+    } else {
+        signal(signal_name, &sqwrt.id().to_string());
+    }
     let exited = within(Duration::from_secs(10), || sqwrt.try_wait().unwrap().is_some());
     let stopped = within(Duration::from_secs(2), || !alive(&child));
     if !exited {
@@ -121,5 +127,6 @@ fn a_running_command_ends_with_sqwrt() {
     let dir = std::env::temp_dir().join(format!("sqwrt-signals-{}", std::process::id()));
     assert!(child_is_stopped_by("-TERM", &dir.join("term")), "SIGTERM left the command's child running");
     assert!(child_is_stopped_by("-HUP", &dir.join("hup")), "a closed terminal left the command's child running");
+    assert!(child_is_stopped_by("stop", &dir.join("stop")), "`sqwrt stop` did not interrupt the command");
     let _ = std::fs::remove_dir_all(&dir);
 }

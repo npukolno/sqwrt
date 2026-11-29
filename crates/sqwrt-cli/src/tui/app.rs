@@ -747,6 +747,14 @@ impl App {
         }
     }
 
+    /// Stop the turn that is running, as esc does.
+    pub fn interrupt(&mut self) {
+        if self.busy() {
+            self.send(Op::Interrupt);
+            self.toast("interrupted by `sqwrt stop`", Level::Info);
+        }
+    }
+
     fn select_model(&mut self, model_ref: String) {
         if let Err(e) = self.save_default(&model_ref) {
             self.toast(format!("could not save default model: {e:#}"), Level::Error);

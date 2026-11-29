@@ -163,6 +163,28 @@ says it takes no pictures (OpenRouter says) gets a line in their place
 instead of an API error; where the list does not say, they are sent.
 Saved sessions keep pictures as files in `images/` beside them.
 
+### Computer use
+
+`sqwrt --computer` gives the agent two more tools: `screenshot` to look at
+your desktop and `desktop` to use the pointer and keyboard on it (click,
+type, keys, scroll, focus a window). It sees a picture scaled to 1280
+pixels on its longer side, with the pointer and the windows listed, and
+every action answers with a new picture. Subagents do not get these tools.
+
+Looking asks once in default mode and is free in auto and plan mode;
+acting asks in every mode until you allow it for the session, and never
+runs in plan mode. `sqwrt stop` interrupts every running sqwrt, as esc
+does: bind it to a key in the compositor, since the terminal sqwrt runs
+in will not have the focus while the agent works elsewhere.
+
+```
+bind = SUPER, Escape, exec, sqwrt stop
+```
+
+Hyprland only for now, through `hyprctl`, `grim`, `wtype` and `ydotool`
+with its daemon. There is no isolation: the agent acts on your real
+session, with whatever is open in it.
+
 ### Effort
 
 `/effort` (or ctrl+t, or a click on the status line) sets how hard the
@@ -435,6 +457,7 @@ crates/
   sqwrt-providers  wire adapters, discovery, account pools, store
   sqwrt-core       agent loop, sessions, approval policy
   sqwrt-mcp        MCP client: `.mcp.json`, stdio and HTTP servers as tools
+  sqwrt-desktop    screenshots, windows, pointer and keyboard (Hyprland)
   sqwrt-cli        the `sqwrt` binary
 ```
 
@@ -468,6 +491,8 @@ to the same bus as their parent.
 - [x] spores: skills (`SKILL.md`, Claude-compatible)
 - [x] hooks (Claude-compatible, project hooks need trust)
 - [x] trail: files and dead ends per folder, reinforced by use, fading with time
+- [x] computer use on Hyprland (`--computer`, `sqwrt stop`)
+- [ ] computer use elsewhere: X11, other Wayland compositors, accessibility tree
 - [ ] headless mode / JSON-RPC server
 
 ## Development

@@ -1,0 +1,15 @@
+[package]
+name = "sqwrt-desktop"
+description = "Seeing and operating the desktop for sqwrt: screenshots, windows, pointer and keyboard"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+sqwrt-llm.workspace = true
+sqwrt-tools.workspace = true
+futures.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true

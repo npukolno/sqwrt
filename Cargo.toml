@@ -15,6 +15,7 @@ sqwrt-tools = { path = "crates/sqwrt-tools" }
 sqwrt-core = { path = "crates/sqwrt-core" }
 sqwrt-providers = { path = "crates/sqwrt-providers" }
 sqwrt-mcp = { path = "crates/sqwrt-mcp" }
+sqwrt-desktop = { path = "crates/sqwrt-desktop" }
 
 anyhow = "1"
 async-stream = "0.3"

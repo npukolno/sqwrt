@@ -27,6 +27,12 @@ pub enum Risk {
     /// Reads from the internet. Changes nothing here, but the request
     /// itself (a URL, a query) can carry data out.
     Network,
+    /// Looks at the user's screen. Changes nothing, but whatever is on it
+    /// goes to the model.
+    Screen,
+    /// Uses the user's pointer and keyboard: it can do whatever the user
+    /// could, in any application.
+    Input,
     Write,
     Exec,
 }

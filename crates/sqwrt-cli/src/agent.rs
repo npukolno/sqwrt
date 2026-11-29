@@ -22,6 +22,14 @@ use crate::trust::{self, Kind, Trust};
 
 const MAX_TOKENS: u32 = 8192;
 
+/// The desktop the agent may look at and operate; set once, by `--computer`.
+static DESKTOP: std::sync::OnceLock<Arc<dyn sqwrt_desktop::Desktop>> = std::sync::OnceLock::new();
+
+/// Give the main agent of every session of this run the desktop tools.
+pub fn enable_desktop(desktop: Arc<dyn sqwrt_desktop::Desktop>) {
+    let _ = DESKTOP.set(desktop);
+}
+
 /// Resolves `provider/model` against the store, re-reading it every time so
 /// providers added mid-session work. Pools are cached so account health
 /// (cooldowns, dead keys) survives model switches.
@@ -219,6 +227,12 @@ fn assemble(
     let trail = Arc::new(trail(&resolver.store, cwd));
     tools.register(Arc::new(MarkDeadEnd(trail.clone())));
     tools.add_source(shared.mcp.clone());
+    // The user's screen and hands are for the agent they talk to, not for
+    // the subagents it starts.
+    if let (None, Some(desktop)) = (def, DESKTOP.get()) {
+        tools.register(Arc::new(sqwrt_desktop::tools::Screenshot(desktop.clone())));
+        tools.register(Arc::new(sqwrt_desktop::tools::DesktopInput(desktop.clone())));
+    }
     let skills = crate::skills::discover(resolver.store.dir(), cwd);
     let skill_list = crate::skills::render(&skills);
     if !skills.is_empty() {

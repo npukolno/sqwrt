@@ -86,6 +86,11 @@ async fn drive(
                 session.ops.send(Op::Interrupt)?;
                 continue;
             }
+            // `sqwrt stop`, from another terminal or a key in the compositor.
+            () = crate::running::asked_to_interrupt() => {
+                session.ops.send(Op::Interrupt)?;
+                continue;
+            }
         };
         // A subagent's events: its calls show indented; its text and turn
         // end are its report's business.

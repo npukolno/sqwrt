@@ -27,6 +27,10 @@ pub struct Policy {
     pub network: Verdict,
     pub write: Verdict,
     pub exec: Verdict,
+    /// Looking at the screen.
+    pub screen: Verdict,
+    /// Using the pointer and the keyboard.
+    pub input: Verdict,
     overrides: HashMap<String, Verdict>,
 }
 
@@ -37,6 +41,8 @@ impl Default for Policy {
             network: Verdict::Ask,
             write: Verdict::Ask,
             exec: Verdict::Ask,
+            screen: Verdict::Ask,
+            input: Verdict::Ask,
             overrides: HashMap::new(),
         }
     }
@@ -54,8 +60,11 @@ impl Policy {
         let overridden = self.overrides.get(tool.name()).copied();
         match mode {
             Mode::Bypass => allow,
-            // Looking things up on the web is part of investigating.
-            Mode::Plan if matches!(tool.risk(), Risk::ReadOnly | Risk::Network) && overridden != Some(Verdict::Deny) => {
+            // Looking things up on the web, or at the screen, is part of
+            // investigating: neither changes anything.
+            Mode::Plan
+                if matches!(tool.risk(), Risk::ReadOnly | Risk::Network | Risk::Screen) && overridden != Some(Verdict::Deny) =>
+            {
                 allow
             }
             Mode::Plan => Decision {
@@ -80,6 +89,8 @@ impl Policy {
         match tool.risk() {
             Risk::ReadOnly => self.read_only,
             Risk::Network => self.network,
+            Risk::Screen => self.screen,
+            Risk::Input => self.input,
             Risk::Write => self.write,
             Risk::Exec => self.exec,
         }
@@ -110,6 +121,37 @@ mod tests {
         fn run<'a>(&'a self, _: Value, _: &'a ToolContext) -> BoxFuture<'a, ToolOutput> {
             Box::pin(async { ToolOutput::ok("") })
         }
+    }
+
+    struct Hands;
+
+    impl Tool for Hands {
+        fn name(&self) -> &str {
+            "desktop"
+        }
+        fn description(&self) -> &str {
+            ""
+        }
+        fn input_schema(&self) -> Value {
+            Value::Null
+        }
+        fn risk(&self) -> Risk {
+            Risk::Input
+        }
+        fn run<'a>(&'a self, _: Value, _: &'a ToolContext) -> BoxFuture<'a, ToolOutput> {
+            Box::pin(async { ToolOutput::ok("") })
+        }
+    }
+
+    #[test]
+    fn the_pointer_and_keyboard_ask_in_every_mode_but_bypass() {
+        let (policy, input) = (Policy::default(), serde_json::json!({ "action": "click", "x": 1, "y": 1 }));
+        let decide = |mode| policy.decide(&Hands, &input, mode, Path::new("/work"));
+        assert_eq!(decide(Mode::Default).verdict, Verdict::Ask);
+        let auto = decide(Mode::Auto);
+        assert_eq!((auto.verdict, auto.reason.as_deref()), (Verdict::Ask, Some("uses your pointer and keyboard")));
+        assert_eq!(decide(Mode::Plan).verdict, Verdict::Deny, "acting is not investigating");
+        assert_eq!(decide(Mode::Bypass).verdict, Verdict::Allow);
     }
 
     #[test]

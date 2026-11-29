@@ -80,6 +80,12 @@ async fn event_loop(terminal: &mut Term, store: Store, model: Option<String>, yo
                 Some(Err(e)) => return Err(e.into()),
                 None => break,
             },
+            // `sqwrt stop`: esc from anywhere, for when the agent has the
+            // pointer and keyboard and this terminal does not have the focus.
+            () = crate::running::asked_to_interrupt() => {
+                app.interrupt();
+                dirty = true;
+            }
             Some(ev) = events.recv() => {
                 app.on_event(ev);
                 // Drain the burst so a fast stream costs one redraw, not one per token.

@@ -4,6 +4,7 @@ mod checkpoints;
 mod context;
 mod hooks;
 mod providers;
+mod running;
 mod run;
 mod sandbox;
 mod sessions;
@@ -36,6 +37,12 @@ struct Cli {
     /// the bypass mode reachable with shift+tab in the TUI.
     #[arg(long, global = true)]
     yolo: bool,
+
+    /// Let the agent look at the desktop and use the pointer and keyboard
+    /// (Hyprland). Looking and acting ask like other tools; `sqwrt stop`
+    /// interrupts it from anywhere.
+    #[arg(long, global = true)]
+    computer: bool,
 }
 
 #[derive(Subcommand)]
@@ -50,6 +57,9 @@ enum Command {
     /// Chains of models: the first answers, the next when it cannot.
     #[command(subcommand)]
     Combo(ComboCmd),
+    /// Interrupt every running sqwrt, as esc does. Bind it to a key in the
+    /// compositor to stop an agent that has the pointer and keyboard.
+    Stop,
 }
 
 #[derive(Subcommand)]
@@ -172,20 +182,28 @@ pub(crate) async fn asked_to_stop() {
 async fn cli() -> anyhow::Result<()> {
     let cli = Cli::parse();
     let store = Store::open()?;
+    if cli.computer {
+        agent::enable_desktop(sqwrt_desktop::detect().map_err(|e| anyhow::anyhow!("--computer: {e}"))?);
+    }
 
     match cli.command {
         None if cli.prompt.is_none() && std::io::stdout().is_terminal() && std::io::stdin().is_terminal() => {
+            let _running = running::mark(&store);
             tui::run(store, cli.model, cli.yolo).await
         }
-        None => tokio::select! {
-            result = run::run(&store, cli.model, cli.prompt, cli.yolo) => result,
-            () = asked_to_stop() => anyhow::bail!("stopped by a signal"),
-        },
+        None => {
+            let _running = running::mark(&store);
+            tokio::select! {
+                result = run::run(&store, cli.model, cli.prompt, cli.yolo) => result,
+                () = asked_to_stop() => anyhow::bail!("stopped by a signal"),
+            }
+        }
         Some(Command::Models { provider }) => providers::models(&store, provider.as_deref()),
         Some(Command::Use { model }) => providers::use_model(&store, &model),
         Some(Command::Combo(ComboCmd::Set { name, models })) => providers::combo_set(&store, &name, models),
         Some(Command::Combo(ComboCmd::Remove { name })) => providers::combo_set(&store, &name, Vec::new()),
         Some(Command::Combo(ComboCmd::List)) => providers::combo_list(&store),
+        Some(Command::Stop) => running::stop(&store),
         Some(Command::Provider(cmd)) => match cmd {
             ProviderCmd::Add { url, key, name, protocol } => providers::add(&store, url, key, name, protocol).await,
             ProviderCmd::Login { provider, again } => {

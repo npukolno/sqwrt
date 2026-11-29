@@ -2848,6 +2848,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "sqwrt-core",
+ "sqwrt-desktop",
  "sqwrt-llm",
  "sqwrt-mcp",
  "sqwrt-protocol",
@@ -2866,6 +2867,18 @@ dependencies = [
  "serde_json",
  "sqwrt-llm",
  "sqwrt-protocol",
+ "sqwrt-tools",
+ "tokio",
+]
+
+[[package]]
+name = "sqwrt-desktop"
+version = "0.1.0"
+dependencies = [
+ "futures",
+ "serde",
+ "serde_json",
+ "sqwrt-llm",
  "sqwrt-tools",
  "tokio",
 ]

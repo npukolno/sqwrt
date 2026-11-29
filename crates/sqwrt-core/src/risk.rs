@@ -12,8 +12,11 @@ use sqwrt_tools::Risk;
 pub fn assess(risk: Risk, input: &Value, cwd: &Path) -> Option<String> {
     match risk {
         // A fetch or a search leaks at most what is in its URL; auto mode
-        // trusts the model with that, as it does with reads.
-        Risk::ReadOnly | Risk::Network => None,
+        // trusts the model with that, as it does with reads. Looking at the
+        // screen is a read too, of a desktop the user opened to the agent.
+        Risk::ReadOnly | Risk::Network | Risk::Screen => None,
+        // No rule can tell a harmless click from one that sends or buys.
+        Risk::Input => Some("uses your pointer and keyboard".into()),
         Risk::Write => {
             let path = input.get("path").and_then(Value::as_str)?;
             outside(path, cwd).then(|| format!("writes outside the project: {path}"))
