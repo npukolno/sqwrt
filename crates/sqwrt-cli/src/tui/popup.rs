@@ -35,6 +35,7 @@ pub fn draw(f: &mut Frame, app: &App, area: Rect, hits: &mut Hits) -> Option<Rec
         Overlay::Help(sel) => (plain("help"), help(*sel)),
         Overlay::Sessions(p) => (plain("resume"), sessions(p, inner_w)),
         Overlay::Memory { selected, confirm } => (plain("memory"), memory(app, *selected, *confirm, inner_w)),
+        Overlay::Trail { selected, confirm } => (plain("trail"), trail(app, *selected, *confirm, inner_w)),
         Overlay::Skills(sel) => (plain("skills"), skills(app, *sel, inner_w)),
         Overlay::Mcp(sel) => (plain("mcp"), mcp(app, *sel, inner_w)),
         Overlay::Hooks(sel) => (plain("hooks"), hooks(app, *sel, inner_w)),
@@ -358,6 +359,95 @@ fn memory(app: &App, selected: usize, confirm: bool, width: usize) -> Body {
         Span::styled("press d again to forget it", theme::fg(ERR))
     } else {
         dim("# fact in the prompt remembers here · ## everywhere · d forget")
+    };
+    b.line(Line::from(hint));
+    b
+}
+
+// ── trail ───────────────────────────────────────────────────────────────
+
+const TRAIL_ROWS: usize = 14;
+const WEIGHT_W: usize = 6;
+
+/// `weight` of `top` as a bar of eighths, so the strongest fills it.
+fn weight_bar(weight: f64, top: f64) -> Vec<Span<'static>> {
+    let eighths = if top > 0.0 { ((weight / top) * (WEIGHT_W * 8) as f64).round().max(1.0) as usize } else { 0 };
+    let (full, part) = (eighths / 8, eighths % 8);
+    let mut lit = "█".repeat(full);
+    if part > 0 {
+        lit.push([' ', '▏', '▎', '▍', '▌', '▋', '▊', '▉'][part]);
+    }
+    let rest = WEIGHT_W.saturating_sub(lit.chars().count());
+    vec![Span::styled(lit, theme::fg(ACCENT)), dim("░".repeat(rest)), Span::raw(" ")]
+}
+
+/// Files, then dead ends, each with a bar for how strong it still is; the
+/// line under the list tells more about the selected one.
+fn trail(app: &App, selected: usize, confirm: bool, width: usize) -> Body {
+    use crate::trail::{age, uses};
+
+    let mut b = Body::default();
+    let data = app.trail();
+    let now = crate::trail::now();
+    let files = data.files.len();
+    let total = files + data.dead_ends.len();
+    if total == 0 {
+        b.line(Line::from(dim("nothing yet — sqwrt lays it down as the agent reads, edits and fails here")));
+        b.blank();
+        b.line(Line::from(dim("esc close")));
+        return b;
+    }
+    let top = |ws: &mut dyn Iterator<Item = f64>| ws.fold(0.0, f64::max);
+    let top_file = top(&mut data.files.iter().map(|f| f.weight_at(now)));
+    let top_end = top(&mut data.dead_ends.iter().map(|d| d.weight_at(now)));
+
+    let first = selected.saturating_sub(TRAIL_ROWS - 1);
+    for i in first..total.min(first + TRAIL_ROWS) {
+        let sel = i == selected;
+        if i == first && i < files {
+            b.line(Line::from(dim(format!("files · {files}"))));
+        }
+        if i == files {
+            if i > first {
+                b.blank();
+            }
+            b.line(Line::from(dim(format!("dead ends · {}", total - files))));
+        }
+        let mut spans = vec![marker(sel)];
+        let (text, meta) = match data.files.get(i) {
+            Some(f) => {
+                spans.extend(weight_bar(f.weight_at(now), top_file));
+                (f.path.clone(), uses(f))
+            }
+            None => {
+                let d = &data.dead_ends[i - files];
+                spans.extend(weight_bar(d.weight_at(now), top_end));
+                spans.push(dim(format!("{:<5}", d.kind.name())));
+                let times = if d.count > 1 { format!("{}× · ", d.count) } else { String::new() };
+                (d.what.clone(), format!("{times}{}", age(now, d.at)))
+            }
+        };
+        let used: usize = spans.iter().map(|s| s.content.width()).sum();
+        let room = width.saturating_sub(used + meta.width() + 2);
+        let text = cut(&text, room);
+        let pad = room.saturating_sub(text.width()) + 2;
+        spans.extend([item(text, sel), Span::raw(" ".repeat(pad)), dim(meta)]);
+        b.row(Line::from(spans), Hit::Row(i));
+    }
+
+    b.blank();
+    let detail = match data.files.get(selected) {
+        Some(f) => format!("{} · last {}", f.path, age(now, f.at)),
+        None => data.dead_ends.get(selected - files).map_or(String::new(), |d| match d.why.as_str() {
+            "" => d.what.clone(),
+            why => format!("→ {why}"),
+        }),
+    };
+    b.line(Line::from(dim(cut(&detail, width))));
+    let hint = if confirm {
+        Span::styled("press d again to forget it", theme::fg(ERR))
+    } else {
+        dim("↑↓ choose · d forget · the rest fades by itself")
     };
     b.line(Line::from(hint));
     b

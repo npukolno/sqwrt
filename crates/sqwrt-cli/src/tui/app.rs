@@ -24,6 +24,7 @@ use crate::agent::{self, StoreResolver};
 use crate::context::{Context, Scope};
 use crate::hooks::HookRunner;
 use crate::skills::Skill;
+use crate::trail::{self, Kind};
 use crate::providers::{
     client, fetch_models, id_from_url, remove_provider, save_account, save_new_provider, set_strategy,
 };
@@ -32,7 +33,7 @@ use crate::providers::{
 pub const APPROVAL_CHOICES: [ApprovalDecision; 3] =
     [ApprovalDecision::Approve, ApprovalDecision::ApproveForSession, ApprovalDecision::Deny];
 
-pub const COMMANDS: [(&str, &str); 14] = [
+pub const COMMANDS: [(&str, &str); 15] = [
     ("/model", "switch model"),
     ("/effort", "how hard the model thinks (ctrl+t)"),
     ("/providers", "add and manage providers"),
@@ -42,6 +43,7 @@ pub const COMMANDS: [(&str, &str); 14] = [
     ("/expand", "show full tool output (ctrl+o)"),
     ("/help", "keys and commands"),
     ("/memory", "instructions and remembered facts"),
+    ("/trail", "files the agent worked with and what failed"),
     ("/skills", "skills this folder can use"),
     ("/agents", "subagents the model can hand work to"),
     ("/mcp", "MCP servers and their tools"),
@@ -142,6 +144,9 @@ pub enum Overlay {
     Sessions(SessionPicker),
     /// Remembered facts; the selected one and whether it awaits a second `d`.
     Memory { selected: usize, confirm: bool },
+    /// The trail: files, then dead ends; the selected one and whether it
+    /// awaits a second `d`.
+    Trail { selected: usize, confirm: bool },
     /// The skills list; the selected row.
     Skills(usize),
     /// MCP servers; the selected row.
@@ -1271,6 +1276,7 @@ impl App {
             "/expand" => self.expand_tools = !self.expand_tools,
             "/help" => self.overlay = Some(Overlay::Help(0)),
             "/memory" => self.open_memory(),
+            "/trail" => self.overlay = Some(Overlay::Trail { selected: 0, confirm: false }),
             "/skills" => self.open_skills(),
             "/mcp" => self.open_mcp(),
             "/agents" => self.overlay = Some(Overlay::Agents(crate::agents::discover(self.store.dir(), &self.cwd), 0)),
@@ -1457,6 +1463,57 @@ impl App {
         *selected = selected.saturating_sub(usize::from(*selected + 1 >= memories.len()));
         match self.context().forget(scope, &fact) {
             Ok(()) => self.toast(format!("forgot: {fact}"), Level::Info),
+            Err(e) => self.toast(format!("{e:#}"), Level::Error),
+        }
+    }
+
+    // ── trail ───────────────────────────────────────────────────────────
+
+    /// The trail as `/trail` lists it: files, then failures, then notes.
+    pub fn trail(&self) -> trail::Data {
+        let mut data = agent::trail(&self.store, &self.cwd).load();
+        data.dead_ends.sort_by_key(|d| d.kind == Kind::Note);
+        data
+    }
+
+    fn on_trail_key(&mut self, key: KeyEvent) {
+        let data = self.trail();
+        let n = data.files.len() + data.dead_ends.len();
+        let Some(Overlay::Trail { selected, confirm }) = &mut self.overlay else { return };
+        match key.code {
+            KeyCode::Esc => self.overlay = None,
+            KeyCode::Up => (*selected, *confirm) = (selected.saturating_sub(1), false),
+            KeyCode::Down => (*selected, *confirm) = ((*selected + 1).min(n.saturating_sub(1)), false),
+            KeyCode::Char('d') | KeyCode::Delete => self.forget_trail_selected(),
+            _ => {}
+        }
+    }
+
+    /// Asks once, then takes the selected file or dead end off the trail.
+    fn forget_trail_selected(&mut self) {
+        let data = self.trail();
+        let n = data.files.len() + data.dead_ends.len();
+        let Some(Overlay::Trail { selected, confirm }) = &mut self.overlay else { return };
+        let i = *selected;
+        if i >= n {
+            return;
+        }
+        if !*confirm {
+            *confirm = true;
+            return;
+        }
+        *confirm = false;
+        *selected = selected.saturating_sub(usize::from(i + 1 >= n));
+        let trail = agent::trail(&self.store, &self.cwd);
+        let (shown, result) = match data.files.get(i) {
+            Some(f) => (f.path.clone(), trail.update(|d, _| d.forget_file(&f.path))),
+            None => {
+                let d = &data.dead_ends[i - data.files.len()];
+                (d.what.clone(), trail.update(|t, _| t.forget_dead_end(d.kind, &d.what)))
+            }
+        };
+        match result {
+            Ok(()) => self.toast(format!("forgot: {shown}"), Level::Info),
             Err(e) => self.toast(format!("{e:#}"), Level::Error),
         }
     }
@@ -1983,6 +2040,7 @@ impl App {
             Some(Overlay::Providers(_)) => self.on_providers_key(key),
             Some(Overlay::Sessions(_)) => self.on_sessions_key(key),
             Some(Overlay::Memory { .. }) => self.on_memory_key(key),
+            Some(Overlay::Trail { .. }) => self.on_trail_key(key),
             Some(Overlay::Skills(_)) => self.on_skills_key(key),
             Some(Overlay::Mcp(_)) => self.on_mcp_key(key),
             Some(Overlay::Agents(..)) => self.on_agents_key(key),
@@ -2061,6 +2119,13 @@ impl App {
                         (*selected, *confirm) = (selected.saturating_add_signed(scroll).min(n.saturating_sub(1)), false);
                     }
                 }
+                Some(Overlay::Trail { .. }) => {
+                    let data = self.trail();
+                    let n = data.files.len() + data.dead_ends.len();
+                    if let Some(Overlay::Trail { selected, confirm }) = &mut self.overlay {
+                        (*selected, *confirm) = (selected.saturating_add_signed(scroll).min(n.saturating_sub(1)), false);
+                    }
+                }
                 None if matches!(hit, Some(Hit::Command(_))) => {
                     let n = self.suggestions().len();
                     self.command_choice = self.command_choice.min(n.saturating_sub(1)).saturating_add_signed(scroll).min(n.saturating_sub(1));
@@ -2090,6 +2155,7 @@ impl App {
                         | Some(Overlay::Agents(_, sel)) => *sel = i,
                         Some(Overlay::Sessions(p)) => p.selected = i,
                         Some(Overlay::Memory { selected, confirm }) if *selected != i => (*selected, *confirm) = (i, false),
+                        Some(Overlay::Trail { selected, confirm }) if *selected != i => (*selected, *confirm) = (i, false),
                         _ => {}
                     }
                 }
@@ -2160,6 +2226,13 @@ impl App {
                 Some(Overlay::Memory { selected, confirm }) => {
                     if *selected == i {
                         self.forget_selected();
+                    } else {
+                        (*selected, *confirm) = (i, false);
+                    }
+                }
+                Some(Overlay::Trail { selected, confirm }) => {
+                    if *selected == i {
+                        self.forget_trail_selected();
                     } else {
                         (*selected, *confirm) = (i, false);
                     }

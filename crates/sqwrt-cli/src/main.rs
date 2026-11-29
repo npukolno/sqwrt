@@ -8,6 +8,7 @@ mod sandbox;
 mod sessions;
 mod signin;
 mod skills;
+mod trail;
 mod tui;
 
 use std::io::IsTerminal;

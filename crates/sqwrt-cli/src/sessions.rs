@@ -146,7 +146,11 @@ fn encode(cwd: &Path) -> String {
 
 /// `42s ago`, `5m ago`, `3h ago`, `2d ago`.
 pub fn ago(t: SystemTime) -> String {
-    let s = SystemTime::now().duration_since(t).map_or(0, |d| d.as_secs());
+    age(SystemTime::now().duration_since(t).map_or(0, |d| d.as_secs()))
+}
+
+/// [`ago`] for an age in seconds.
+pub fn age(s: u64) -> String {
     match s {
         0..60 => "just now".into(),
         60..3600 => format!("{}m ago", s / 60),
