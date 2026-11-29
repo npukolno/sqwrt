@@ -8,6 +8,7 @@ mod anthropic;
 mod catalog;
 pub mod chatgpt;
 mod discover;
+pub mod metadata;
 pub mod google;
 mod openai;
 mod pool;

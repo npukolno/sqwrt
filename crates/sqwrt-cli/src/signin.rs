@@ -211,8 +211,10 @@ pub async fn save(store: &Store, provider: &str, secret: Secret) -> Result<Signe
     let mut models = 0;
     let config_p = config.provider(provider).expect("saved").clone();
     if let Ok(pool) = Pool::new(client(), &config_p, &store.load_credentials()?)
-        && let Ok(list) = pool.saving_to(store.clone()).models().await
+        && let Ok(mut list) = pool.saving_to(store.clone()).models().await
     {
+        // A plan pays by the month, so no prices.
+        crate::providers::enrich(store, false, &config_p.base_url, &mut list).await;
         models = list.len();
         let mut config = store.load_config()?;
         config.set_models(provider, list);

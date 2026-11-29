@@ -2388,9 +2388,13 @@ impl App {
                 }
                 d.busy = Some("probing the endpoint, fetching models".into());
                 d.error = None;
+                let store = self.store.clone();
                 tokio::spawn(async move {
-                    let result =
+                    let mut result =
                         sqwrt_providers::discover(&client(), &url, &key, protocol).await.map_err(|e| format!("{e:#}"));
+                    if let Ok(found) = &mut result {
+                        crate::providers::enrich(&store, true, &found.base_url, &mut found.models).await;
+                    }
                     let _ = tx.send(Bg::Probed { result, key, name });
                 });
             }

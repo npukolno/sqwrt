@@ -50,7 +50,8 @@ pub async fn add(
     };
 
     eprintln!("probing {url} …");
-    let found = discover(&client(), &url, &key, protocol).await?;
+    let mut found = discover(&client(), &url, &key, protocol).await?;
+    enrich(store, true, &found.base_url, &mut found.models).await;
     eprintln!("✓ {} at {} — {} models", found.protocol, found.base_url, found.models.len());
 
     let id = match name {
@@ -216,7 +217,43 @@ pub(crate) fn save_account(store: &Store, provider: &str, label: &str, key: Stri
 /// renewing sign-ins on the way.
 pub(crate) async fn fetch_models(store: &Store, p: &ProviderConfig, creds: &Credentials) -> Result<Vec<ModelInfo>> {
     let pool = sqwrt_providers::Pool::new(client(), p, creds)?.saving_to(store.clone());
-    Ok(pool.models().await?)
+    let mut models = pool.models().await?;
+    enrich(store, !crate::signin::signs_in(&p.id), &p.base_url, &mut models).await;
+    Ok(models)
+}
+
+/// How old the copy of the models.dev catalogue may get.
+const CATALOGUE_TTL: std::time::Duration = std::time::Duration::from_secs(7 * 24 * 60 * 60);
+
+/// The models.dev catalogue: the copy kept in `$SQWRT_HOME`, fetched anew
+/// when it is missing or over a week old. None with neither a copy nor a
+/// network; the lists then stay as the providers gave them.
+async fn catalogue(store: &Store) -> Option<serde_json::Value> {
+    let path = store.dir().join("models.dev.json");
+    let age = std::fs::metadata(&path).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
+    // Tests work from a copy they put there, never from the network.
+    if age.is_none_or(|age| age > CATALOGUE_TTL) && !cfg!(test) {
+        let fetched = async {
+            let request = client().get(sqwrt_providers::metadata::CATALOGUE_URL).timeout(std::time::Duration::from_secs(30));
+            request.send().await.ok()?.error_for_status().ok()?.bytes().await.ok()
+        };
+        // Whole or not at all: a half-written copy would read as a broken one.
+        if let Some(bytes) = fetched.await.filter(|b| serde_json::from_slice::<serde_json::Value>(b).is_ok()) {
+            let tmp = path.with_extension("json.tmp");
+            if std::fs::create_dir_all(store.dir()).is_ok() && std::fs::write(&tmp, &bytes).is_ok() {
+                let _ = std::fs::rename(&tmp, &path);
+            }
+        }
+    }
+    serde_json::from_slice(&std::fs::read(&path).ok()?).ok()
+}
+
+/// Fill in from the catalogue what a provider's list left out: context
+/// windows, vision, efforts and, for accounts that pay per token, prices.
+pub(crate) async fn enrich(store: &Store, priced: bool, base_url: &str, models: &mut [ModelInfo]) {
+    if let Some(catalogue) = catalogue(store).await {
+        sqwrt_providers::metadata::fill(models, &catalogue, base_url, priced);
+    }
 }
 
 /// `sk-or-v1-abcdef…1234` → `sk-or…1234`; short keys are fully hidden.

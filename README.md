@@ -336,7 +336,11 @@ filled in and a link to get a key. Anything else: give sqwrt a URL and a key;
 it finds the API base, detects the protocol and pulls the model list.
 Lists older than a day are fetched anew in the background when the TUI
 starts; models that cannot hold a conversation (embeddings, speech, image
-generation, moderation) are left out of them.
+generation, moderation) are left out of them. Most lists are ids and little
+else, so what they leave out (context window, vision, efforts, price per
+token) is filled in from the [models.dev](https://models.dev) catalogue,
+a copy of which is kept in `$SQWRT_HOME` and renewed weekly; what a
+provider's own list says is never overruled.
 
 ```sh
 sqwrt provider add --url https://openrouter.ai/api      # prompts for the key
