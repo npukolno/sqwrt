@@ -43,7 +43,11 @@ pub async fn run(store: Store, model: Option<String>, yolo: bool) -> Result<()> 
     let keyboard_enhanced = supports_keyboard_enhancement().unwrap_or(false);
     install_panic_hook(keyboard_enhanced);
     let mut terminal = setup(keyboard_enhanced)?;
-    let result = event_loop(&mut terminal, store, model, yolo).await;
+    let result = tokio::select! {
+        result = event_loop(&mut terminal, store, model, yolo) => result,
+        // The terminal is put back and the sessions end as on /quit.
+        () = crate::asked_to_stop() => Ok(()),
+    };
     restore(keyboard_enhanced);
     terminal.show_cursor()?;
     result

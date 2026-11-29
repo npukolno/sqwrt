@@ -123,7 +123,31 @@ fn main() -> anyhow::Result<()> {
     if std::env::args_os().nth(1).is_some_and(|a| a == sandbox::ARG) {
         sandbox::enter(std::env::args_os().skip(2).collect());
     }
-    tokio::runtime::Builder::new_multi_thread().enable_all().build()?.block_on(cli())
+    let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
+    let result = runtime.block_on(cli());
+    // Dropping the sessions stops the commands they run. A read of the
+    // terminal that will never return is not waited for.
+    runtime.shutdown_timeout(std::time::Duration::from_secs(2));
+    result
+}
+
+/// Resolves when sqwrt is asked to end from outside: SIGTERM, or SIGHUP when
+/// its terminal goes away. Commands run in process groups of their own, so
+/// neither signal reaches them; leaving through the door lets the sessions
+/// stop them.
+pub(crate) async fn asked_to_stop() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        if let (Ok(mut term), Ok(mut hup)) = (signal(SignalKind::terminate()), signal(SignalKind::hangup())) {
+            tokio::select! {
+                _ = term.recv() => {}
+                _ = hup.recv() => {}
+            }
+            return;
+        }
+    }
+    std::future::pending::<()>().await
 }
 
 async fn cli() -> anyhow::Result<()> {
@@ -134,7 +158,10 @@ async fn cli() -> anyhow::Result<()> {
         None if cli.prompt.is_none() && std::io::stdout().is_terminal() && std::io::stdin().is_terminal() => {
             tui::run(store, cli.model, cli.yolo).await
         }
-        None => run::run(&store, cli.model, cli.prompt, cli.yolo).await,
+        None => tokio::select! {
+            result = run::run(&store, cli.model, cli.prompt, cli.yolo) => result,
+            () = asked_to_stop() => anyhow::bail!("stopped by a signal"),
+        },
         Some(Command::Models { provider }) => providers::models(&store, provider.as_deref()),
         Some(Command::Use { model }) => providers::use_model(&store, &model),
         Some(Command::Provider(cmd)) => match cmd {
