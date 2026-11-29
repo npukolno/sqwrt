@@ -384,8 +384,7 @@ impl Session {
         let trigger = if mid_turn { "auto" } else { "manual" };
         self.hook_in_turn(HookEvent::PreCompact { trigger, focus: focus.as_deref() }, ops).await?;
         self.emit(EventKind::Compacting);
-        let budget = (self.window() as f64 * compact::THRESHOLD) as u64;
-        let mut messages = compact::for_summary(&self.history, budget.saturating_sub(self.max_tokens() as u64));
+        let mut messages = compact::for_summary(&self.history, compact::limit(self.window(), self.max_tokens() as u64));
         let mut prompt = compact::PROMPT.to_owned();
         if let Some(focus) = focus.filter(|f| !f.trim().is_empty()) {
             prompt.push_str(&format!("\n\nPay particular attention to: {focus}"));
@@ -513,7 +512,7 @@ impl Session {
         // Tries of the current request that broke off or failed on the server.
         let mut failures = 0;
         loop {
-            if self.context_used() as f64 > self.window() as f64 * compact::THRESHOLD && self.history.len() > 1 {
+            if self.context_used() > compact::limit(self.window(), self.max_tokens() as u64) && self.history.len() > 1 {
                 self.compact(None, true, ops).await?;
             }
             let request = Request {

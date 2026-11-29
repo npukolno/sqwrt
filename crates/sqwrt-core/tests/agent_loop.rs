@@ -388,6 +388,29 @@ async fn compacts_before_the_window_fills_and_carries_on() {
 }
 
 #[tokio::test]
+async fn compaction_leaves_room_for_the_reply() {
+    let (mut a, _) = agent(
+        vec![
+            vec![text("read"), StreamEvent::Usage(Tokens { input: 50_000, output: 20, ..Default::default() }), done(StopReason::EndTurn)],
+            vec![text("SUMMARY"), done(StopReason::EndTurn)],
+            vec![text("continuing"), done(StopReason::EndTurn)],
+        ],
+        None,
+    );
+    // Half the window is used, but at this effort a reply may take 64k of the 100k.
+    a.context_window = Some(100_000);
+    a.effort = Some(sqwrt_llm::Effort::Max);
+    let (tx, mut rx) = unbounded_channel();
+    let s = a.spawn(tx, None);
+    next(&mut rx).await;
+    s.ops.send(Op::UserInput { text: "first".into(), images: vec![] }).unwrap();
+    until_turn_end(&mut rx).await;
+    s.ops.send(Op::UserInput { text: "go on".into(), images: vec![] }).unwrap();
+    let events = until_turn_end(&mut rx).await;
+    assert!(events.contains(&EventKind::Compacted { summary: "SUMMARY".into() }), "{events:?}");
+}
+
+#[tokio::test]
 async fn compact_op_and_overflow_errors_compact_too() {
     let memory = Arc::new(Memory::default());
     let (a, requests) = agent(

@@ -112,7 +112,8 @@ and plan mode. `bash_output`, `kill_shell` and `todo_write` never ask.
 
 ### Context
 
-The status line shows how full the model's context is. At 80 % sqwrt has
+The status line shows how full the model's context is. At 80 %, or sooner
+when the reply's own limit needs the room (the high efforts), sqwrt has
 the model summarize the conversation (request, decisions, files, errors,
 where it stopped, next steps) and carries on from the summary, mid-task if
 need be; a prompt the API rejects as too long is compacted and retried once.

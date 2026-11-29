@@ -8,6 +8,15 @@ use sqwrt_llm::{ContentBlock, LlmError, Message, Role};
 pub const DEFAULT_WINDOW: u64 = 128_000;
 /// Compact once this share of the window is used.
 pub const THRESHOLD: f64 = 0.8;
+/// The context size past which to compact: `THRESHOLD` of the window, or
+/// less when the reply may take more than the rest of it, since the prompt
+/// and the reply share the window. Never under half the window: a reply
+/// limit that large is a ceiling, not what replies need.
+pub fn limit(window: u64, max_tokens: u64) -> u64 {
+    let share = (window as f64 * THRESHOLD) as u64;
+    share.min(window.saturating_sub(max_tokens)).max(window / 2)
+}
+
 /// Tool output longer than this is clipped in the summary request; the
 /// summary needs what was learned, not every line.
 const CLIP: usize = 2_000;
@@ -189,6 +198,13 @@ mod tests {
         assert!(text.contains("did things") && text.contains("<request>\nfix the parser\n</request>"));
         let between = replacement("did things", &old, false);
         assert_eq!(between.iter().map(|m| m.role).collect::<Vec<_>>(), [Role::User, Role::Assistant]);
+    }
+
+    #[test]
+    fn the_limit_leaves_room_for_the_reply() {
+        assert_eq!(limit(200_000, 8_192), 160_000, "a small reply fits in the spare fifth");
+        assert_eq!(limit(128_000, 65_536), 64_000, "a long one needs more than that");
+        assert_eq!(limit(1_000, 1_024), 500, "but never more than half");
     }
 
     #[test]
