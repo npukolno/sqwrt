@@ -41,6 +41,7 @@ fn block_len(b: &ContentBlock) -> usize {
         ContentBlock::Text { text } => text.len(),
         ContentBlock::ToolUse { name, input, .. } => name.len() + input.to_string().len(),
         ContentBlock::ToolResult { content, .. } => content.len(),
+        ContentBlock::Reasoning(r) => r.text.len(),
     }
 }
 
@@ -69,9 +70,10 @@ fn is_prompt(m: &Message) -> bool {
     m.role == Role::User && m.content.iter().all(|b| matches!(b, ContentBlock::Text { .. }))
 }
 
-/// What the summary request sends: long tool output clipped, and when that
-/// is still too much, the oldest turns dropped. Cuts land on a typed prompt
-/// so no tool result is left without its call.
+/// What the summary request sends: long tool output clipped, reasoning left
+/// out (the summary needs what was done, not how it was thought through),
+/// and when that is still too much, the oldest turns dropped. Cuts land on
+/// a typed prompt so no tool result is left without its call.
 pub fn for_summary(history: &[Message], budget: u64) -> Vec<Message> {
     let clipped: Vec<Message> = history
         .iter()
@@ -80,6 +82,7 @@ pub fn for_summary(history: &[Message], budget: u64) -> Vec<Message> {
             content: m
                 .content
                 .iter()
+                .filter(|b| !matches!(b, ContentBlock::Reasoning(_)))
                 .map(|b| match b {
                     ContentBlock::ToolResult { tool_use_id, content, is_error } if content.len() > CLIP => {
                         let mut cut = CLIP;
@@ -96,6 +99,7 @@ pub fn for_summary(history: &[Message], budget: u64) -> Vec<Message> {
                 })
                 .collect(),
         })
+        .filter(|m| !m.content.is_empty())
         .collect();
     let starts: Vec<usize> = (0..clipped.len()).filter(|&i| is_prompt(&clipped[i])).collect();
     let fits = starts.iter().find(|&&i| estimate(&clipped[i..]) <= budget);
@@ -153,6 +157,24 @@ mod tests {
         assert!(estimate(&all) < 1_000, "the big output is clipped");
         let tail = for_summary(&history, 100);
         assert_eq!(tail[0], Message::user_text("second"), "dropped the oldest turn at a prompt");
+    }
+
+    #[test]
+    fn summary_request_leaves_reasoning_out() {
+        let thought = ContentBlock::Reasoning(sqwrt_llm::Reasoning {
+            format: sqwrt_llm::ReasoningFormat::AnthropicThinking,
+            model: "m".into(),
+            text: "hmm".into(),
+            data: Some("sig".into()),
+            id: None,
+            issuer: None,
+        });
+        let mut thinking = call();
+        thinking.content.insert(0, thought.clone());
+        let only = Message { role: Role::Assistant, content: vec![thought] };
+        let history = vec![Message::user_text("go"), only, thinking, result(5)];
+        let sent = for_summary(&history, u64::MAX);
+        assert_eq!(sent, vec![Message::user_text("go"), call(), result(5)]);
     }
 
     #[test]

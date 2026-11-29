@@ -6,7 +6,7 @@ use async_stream::try_stream;
 use eventsource_stream::Eventsource;
 use futures::StreamExt;
 use futures::stream::BoxStream;
-use sqwrt_llm::{ContentBlock, LlmError, Request, Role, StopReason, StreamEvent};
+use sqwrt_llm::{ContentBlock, LlmError, Reasoning, ReasoningFormat, Request, Role, StopReason, StreamEvent, Tokens};
 use serde_json::{Value, json};
 
 use crate::finish_tool_call;
@@ -19,6 +19,7 @@ pub(crate) fn body(req: &Request) -> Value {
 
     for m in &req.messages {
         let mut text = String::new();
+        let mut reasoning = String::new();
         let mut calls = Vec::new();
         for block in &m.content {
             match block {
@@ -39,6 +40,10 @@ pub(crate) fn body(req: &Request) -> Value {
                     "tool_call_id": tool_use_id,
                     "content": if *is_error { format!("[error] {content}") } else { content.clone() },
                 })),
+                ContentBlock::Reasoning(r) if r.replays_as(ReasoningFormat::ChatCompletions, &req.model) => {
+                    reasoning.push_str(&r.text)
+                }
+                ContentBlock::Reasoning(_) => {}
             }
         }
 
@@ -50,6 +55,11 @@ pub(crate) fn body(req: &Request) -> Value {
                     "role": "assistant",
                     "content": if text.is_empty() { Value::Null } else { text.into() },
                 });
+                // DeepSeek refuses a tool conversation whose thinking is not
+                // passed back.
+                if !reasoning.is_empty() {
+                    msg["reasoning_content"] = reasoning.into();
+                }
                 if !calls.is_empty() {
                     msg["tool_calls"] = calls.into();
                 }
@@ -92,15 +102,19 @@ struct PartialCall {
     args: String,
 }
 
-pub(crate) fn parse(resp: reqwest::Response) -> BoxStream<'static, Result<StreamEvent, LlmError>> {
+/// `model` is the one asked, recorded on the reasoning it returns.
+pub(crate) fn parse(resp: reqwest::Response, model: String) -> BoxStream<'static, Result<StreamEvent, LlmError>> {
     Box::pin(try_stream! {
         let mut events = resp.bytes_stream().eventsource();
         let mut calls: BTreeMap<u64, PartialCall> = BTreeMap::new();
+        let mut reasoning = String::new();
         let mut stop = StopReason::EndTurn;
+        let mut finished = false;
 
         while let Some(ev) = events.next().await {
             let ev = ev.map_err(|e| LlmError::Transport(e.to_string()))?;
             if ev.data == "[DONE]" {
+                finished = true;
                 break;
             }
             let chunk: Value = serde_json::from_str(&ev.data).map_err(|e| LlmError::Decode(e.to_string()))?;
@@ -108,14 +122,19 @@ pub(crate) fn parse(resp: reqwest::Response) -> BoxStream<'static, Result<Stream
                 Err::<(), _>(LlmError::Api { status: 200, body: err.to_string() })?;
             }
             if let Some(u) = chunk.get("usage").filter(|u| u.is_object()) {
-                let n = |k: &str| u[k].as_u64().unwrap_or(0);
-                yield StreamEvent::Usage { input: n("prompt_tokens"), output: n("completion_tokens") };
+                yield StreamEvent::Usage(usage(u));
             }
             let Some(choice) = chunk["choices"].get(0) else { continue };
 
             let delta = &choice["delta"];
             if let Some(t) = delta["content"].as_str().filter(|t| !t.is_empty()) {
                 yield StreamEvent::TextDelta(t.to_owned());
+            }
+            // DeepSeek and most gateways say `reasoning_content`, OpenRouter
+            // `reasoning`; a server that sends both means the same text.
+            let said = |k: &str| delta[k].as_str().filter(|t| !t.is_empty());
+            if let Some(t) = said("reasoning_content").or_else(|| said("reasoning")) {
+                reasoning.push_str(t);
             }
             for tc in delta["tool_calls"].as_array().into_iter().flatten() {
                 let call = calls.entry(tc["index"].as_u64().unwrap_or(0)).or_default();
@@ -130,6 +149,7 @@ pub(crate) fn parse(resp: reqwest::Response) -> BoxStream<'static, Result<Stream
                 }
             }
             if let Some(reason) = choice["finish_reason"].as_str() {
+                finished = true;
                 stop = match reason {
                     // Servers that copy the format do not all say `stop`.
                     "stop" | "end_turn" | "eos" | "stop_sequence" => StopReason::EndTurn,
@@ -139,12 +159,40 @@ pub(crate) fn parse(resp: reqwest::Response) -> BoxStream<'static, Result<Stream
                 };
             }
         }
+        // A connection cut mid-answer must not pass for a finished one.
+        if !finished {
+            Err::<(), _>(LlmError::Transport("the stream ended before the answer did".into()))?;
+        }
 
+        if !reasoning.is_empty() {
+            yield StreamEvent::Reasoning(Reasoning {
+                format: ReasoningFormat::ChatCompletions,
+                model,
+                text: reasoning,
+                data: None,
+                id: None,
+                issuer: None,
+            });
+        }
         for (index, call) in calls {
             yield finish_tool_call(call.id, call.name, &call.args, index);
         }
         yield StreamEvent::Done { stop };
     })
+}
+
+/// `prompt_tokens` counts the cached part too. OpenAI says how much of it
+/// was cached in `prompt_tokens_details`, DeepSeek in `prompt_cache_hit_tokens`;
+/// OpenRouter adds what was written to the cache.
+fn usage(u: &Value) -> Tokens {
+    let n = |v: &Value| v.as_u64().unwrap_or(0);
+    let details = &u["prompt_tokens_details"];
+    Tokens {
+        input: n(&u["prompt_tokens"]),
+        output: n(&u["completion_tokens"]),
+        cache_read: details["cached_tokens"].as_u64().unwrap_or_else(|| n(&u["prompt_cache_hit_tokens"])),
+        cache_write: n(&details["cache_write_tokens"]),
+    }
 }
 
 #[cfg(test)]
@@ -179,6 +227,7 @@ mod tests {
             tools: vec![ToolSpec { name: "bash".into(), description: "d".into(), input_schema: json!({}) }],
             max_tokens: 100,
             effort: Some(sqwrt_llm::Effort::Low),
+            cache_key: None,
         };
         let b = body(&req);
         assert_eq!(b["reasoning_effort"], "low");
@@ -187,5 +236,80 @@ mod tests {
         assert_eq!(b["messages"][2]["tool_calls"][0]["function"]["arguments"], r#"{"command":"ls"}"#);
         assert_eq!(b["messages"][3]["tool_call_id"], "c1");
         assert_eq!(b["tools"][0]["function"]["name"], "bash");
+    }
+
+    #[test]
+    fn reasoning_content_goes_back_to_its_model_only() {
+        let thought = |model: &str| {
+            ContentBlock::Reasoning(Reasoning {
+                format: ReasoningFormat::ChatCompletions,
+                model: model.into(),
+                text: "think".into(),
+                data: None,
+                id: None,
+                issuer: None,
+            })
+        };
+        let req = Request {
+            model: "deepseek".into(),
+            system: None,
+            messages: vec![
+                Message::user_text("hi"),
+                Message {
+                    role: Role::Assistant,
+                    content: vec![thought("deepseek"), ContentBlock::ToolUse { id: "c1".into(), name: "ls".into(), input: json!({}) }],
+                },
+                Message {
+                    role: Role::Assistant,
+                    content: vec![thought("other"), ContentBlock::Text { text: "ok".into() }],
+                },
+            ],
+            tools: vec![],
+            max_tokens: 100,
+            effort: None,
+            cache_key: None,
+        };
+        let b = body(&req);
+        assert_eq!(b["messages"][1]["reasoning_content"], "think");
+        assert_eq!(b["messages"][1]["content"], Value::Null);
+        assert!(b["messages"][2].get("reasoning_content").is_none(), "another model's thinking is dropped");
+    }
+
+    #[tokio::test]
+    async fn parses_reasoning_and_cached_usage() {
+        let body = concat!(
+            "data: {\"choices\":[{\"index\":0,\"delta\":{\"reasoning_content\":\"let me \"}}]}\n\n",
+            "data: {\"choices\":[{\"index\":0,\"delta\":{\"reasoning\":\"see\"}}]}\n\n",
+            "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hi\"},\"finish_reason\":\"stop\"}]}\n\n",
+            "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":50,\"completion_tokens\":5,\"prompt_tokens_details\":{\"cached_tokens\":40}}}\n\n",
+            "data: [DONE]\n\n",
+        );
+        let events = crate::collect(parse(crate::sse(body).await, "deepseek".into())).await;
+        assert_eq!(
+            events,
+            vec![
+                Ok(StreamEvent::TextDelta("hi".into())),
+                Ok(StreamEvent::Usage(Tokens { input: 50, output: 5, cache_read: 40, cache_write: 0 })),
+                Ok(StreamEvent::Reasoning(Reasoning {
+                    format: ReasoningFormat::ChatCompletions,
+                    model: "deepseek".into(),
+                    text: "let me see".into(),
+                    data: None,
+                    id: None,
+                    issuer: None,
+                })),
+                Ok(StreamEvent::Done { stop: StopReason::EndTurn }),
+            ]
+        );
+        assert_eq!(usage(&json!({ "prompt_tokens": 9, "prompt_cache_hit_tokens": 4 })).cache_read, 4, "DeepSeek's own field");
+    }
+
+    #[tokio::test]
+    async fn a_stream_cut_before_it_finished_is_an_error() {
+        let body = "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hal\"}}]}\n\n";
+        let events = crate::collect(parse(crate::sse(body).await, "m".into())).await;
+        assert_eq!(events[0], Ok(StreamEvent::TextDelta("hal".into())));
+        assert!(matches!(&events[1], Err(e) if e.starts_with("transport error")));
+        assert_eq!(events.len(), 2);
     }
 }

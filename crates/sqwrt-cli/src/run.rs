@@ -136,12 +136,14 @@ async fn drive(
             }
             EventKind::Compacting => eprintln!("\n● compacting the context"),
             EventKind::Compacted { .. } => eprintln!("  ⎿ the summary now stands in for the conversation"),
+            EventKind::Retrying { attempt, of, reason } => eprintln!("\n[retrying {attempt}/{of}: {reason}]"),
             EventKind::SessionStarted { .. }
             | EventKind::ModelChanged { .. }
             | EventKind::ModeChanged { .. }
             | EventKind::EffortChanged { .. }
             | EventKind::AccountUsed { .. }
-            | EventKind::Usage { .. } => {}
+            | EventKind::Usage { .. }
+            | EventKind::Tokens { .. } => {}
         }
     }
 }

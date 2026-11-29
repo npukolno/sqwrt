@@ -18,7 +18,7 @@ use futures::StreamExt;
 use futures::stream::BoxStream;
 use reqwest::StatusCode;
 use reqwest::header::RETRY_AFTER;
-use sqwrt_llm::{LlmError, Provider, Request, StreamEvent};
+use sqwrt_llm::{ContentBlock, LlmError, Provider, ReasoningFormat, Request, StreamEvent};
 
 use crate::chatgpt::{self, PlanToken, TokenError};
 use crate::google::{self, GoogleToken};
@@ -249,6 +249,7 @@ impl Inner {
     }
 
     fn request(&self, account: &Account, key: &str, req: &Request) -> reqwest::RequestBuilder {
+        let req = &issued_to(req, &format!("{}/{}", self.id, account.label));
         let secret = account.secret.lock().unwrap().clone();
         let plan = matches!(secret, Secret::ChatGpt(_));
         let (path, body) = match self.protocol {
@@ -386,16 +387,41 @@ impl Provider for Pool {
         let inner = self.inner.clone();
         Box::pin(try_stream! {
             let (resp, account) = inner.send(&request).await?;
+            let issuer = format!("{}/{account}", inner.id);
             yield StreamEvent::Account(account);
             let mut events = match inner.protocol {
-                Protocol::OpenAi => openai::parse(resp),
-                Protocol::Anthropic => anthropic::parse(resp),
-                Protocol::Responses => responses::parse(resp),
+                Protocol::OpenAi => openai::parse(resp, request.model.clone()),
+                Protocol::Anthropic => anthropic::parse(resp, request.model.clone()),
+                Protocol::Responses => responses::parse(resp, request.model.clone()),
                 Protocol::Google => google::parse(resp),
             };
             while let Some(ev) = events.next().await {
-                yield ev?;
+                match ev? {
+                    StreamEvent::Reasoning(mut r) => {
+                        r.issuer = Some(issuer.clone());
+                        yield StreamEvent::Reasoning(r);
+                    }
+                    ev => yield ev,
+                }
             }
         })
     }
+}
+
+/// `req` without the encrypted or signed reasoning another account or
+/// provider issued: it would not verify here, and the API refuses the whole
+/// request over it. Plain reasoning text stays; anyone can read it.
+fn issued_to<'a>(req: &'a Request, issuer: &str) -> std::borrow::Cow<'a, Request> {
+    let foreign = |b: &ContentBlock| {
+        matches!(b, ContentBlock::Reasoning(r)
+            if r.format != ReasoningFormat::ChatCompletions && r.issuer.as_deref().is_some_and(|i| i != issuer))
+    };
+    if !req.messages.iter().any(|m| m.content.iter().any(foreign)) {
+        return std::borrow::Cow::Borrowed(req);
+    }
+    let mut req = req.clone();
+    for m in &mut req.messages {
+        m.content.retain(|b| !foreign(b));
+    }
+    std::borrow::Cow::Owned(req)
 }

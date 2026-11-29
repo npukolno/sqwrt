@@ -46,6 +46,56 @@ pub enum ContentBlock {
         content: String,
         is_error: bool,
     },
+    /// What the model thought before it answered, kept to be sent back.
+    Reasoning(Reasoning),
+}
+
+/// A model's reasoning, kept so it can go back to the model unchanged: it
+/// then keeps its train of thought across tool calls, and some APIs refuse
+/// a conversation that lost it (DeepSeek with tools, Anthropic thinking).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Reasoning {
+    pub format: ReasoningFormat,
+    /// The model that produced it. Signatures only hold for that model, so
+    /// after a switch it is dropped instead of sent.
+    pub model: String,
+    /// What the model showed of its thinking (a summary on the Responses
+    /// API); may be empty.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub text: String,
+    /// What the API must get back verbatim: Anthropic's `signature` or
+    /// redacted `data`, the Responses `encrypted_content`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data: Option<String>,
+    /// The Responses item id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    /// Who returned it, as `provider/account`, when a pool did. Encrypted
+    /// reasoning and signatures only hold for the caller they were issued
+    /// to, so another account must not be sent them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issuer: Option<String>,
+}
+
+impl Reasoning {
+    /// Whether this can be sent back as `format` to `model`.
+    pub fn replays_as(&self, format: ReasoningFormat, model: &str) -> bool {
+        self.format == format && self.model == model
+    }
+}
+
+/// The wire shape a [`Reasoning`] came in; each protocol takes back only its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReasoningFormat {
+    /// An Anthropic `thinking` block.
+    AnthropicThinking,
+    /// An Anthropic `redacted_thinking` block.
+    AnthropicRedacted,
+    /// A Responses `reasoning` output item.
+    Responses,
+    /// Chat completions' `reasoning_content` (or OpenRouter's `reasoning`).
+    ChatCompletions,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -65,6 +115,9 @@ pub struct Request {
     /// How hard the model should think. None sends nothing, so the model
     /// runs at its own default.
     pub effort: Option<Effort>,
+    /// The same for a whole conversation, so an API that routes by it
+    /// (the Responses `prompt_cache_key`) keeps its prompt cache warm.
+    pub cache_key: Option<String>,
 }
 
 /// How much work a model puts into a response: thinking, tool calls and
@@ -133,12 +186,36 @@ impl std::str::FromStr for Effort {
 pub enum StreamEvent {
     TextDelta(String),
     ToolUse { id: String, name: String, input: Value },
-    /// Tokens the request took in (prompt, cached or not) and gave out.
-    /// Providers report it once per response, when the API tells them.
-    Usage { input: u64, output: u64 },
+    /// A finished piece of reasoning, in the order the model produced it.
+    Reasoning(Reasoning),
+    /// What the response cost in tokens. Providers report it once per
+    /// response, when the API tells them.
+    Usage(Tokens),
     /// The account of a pool that took the request, by its label.
     Account(String),
     Done { stop: StopReason },
+}
+
+/// Tokens one or more responses took. `input` is the whole prompt, cached
+/// or not; `cache_read` and `cache_write` are the parts of it read from and
+/// written to the provider's prompt cache.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Tokens {
+    pub input: u64,
+    pub output: u64,
+    #[serde(default)]
+    pub cache_read: u64,
+    #[serde(default)]
+    pub cache_write: u64,
+}
+
+impl std::ops::AddAssign for Tokens {
+    fn add_assign(&mut self, other: Tokens) {
+        self.input += other.input;
+        self.output += other.output;
+        self.cache_read += other.cache_read;
+        self.cache_write += other.cache_write;
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

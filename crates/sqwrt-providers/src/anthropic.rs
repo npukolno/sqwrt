@@ -6,20 +6,33 @@ use async_stream::try_stream;
 use eventsource_stream::Eventsource;
 use futures::StreamExt;
 use futures::stream::BoxStream;
-use sqwrt_llm::{LlmError, Message, Request, StopReason, StreamEvent};
+use sqwrt_llm::{
+    ContentBlock, LlmError, Message, Reasoning, ReasoningFormat, Request, StopReason, StreamEvent, Tokens,
+};
 use serde_json::{Value, json};
 
 use crate::finish_tool_call;
 
 pub(crate) fn body(req: &Request) -> Value {
+    let messages: Vec<Value> = merge_consecutive(&req.messages)
+        .iter()
+        .filter_map(|m| {
+            let content: Vec<Value> = m.content.iter().filter_map(|b| block(b, &req.model)).collect();
+            (!content.is_empty()).then(|| json!({ "role": m.role, "content": content }))
+        })
+        .collect();
+    // Automatic caching puts the breakpoint on the last block and moves it
+    // along as the conversation grows; the system prompt gets one of its own
+    // so it stays cached when the conversation is compacted.
     let mut body = json!({
         "model": req.model,
         "max_tokens": req.max_tokens,
-        "messages": merge_consecutive(&req.messages),
+        "messages": messages,
         "stream": true,
+        "cache_control": { "type": "ephemeral" },
     });
     if let Some(system) = &req.system {
-        body["system"] = system.as_str().into();
+        body["system"] = json!([{ "type": "text", "text": system, "cache_control": { "type": "ephemeral" } }]);
     }
     if let Some(effort) = req.effort {
         body["output_config"] = json!({ "effort": effort.name() });
@@ -33,6 +46,26 @@ pub(crate) fn body(req: &Request) -> Value {
             .into();
     }
     body
+}
+
+/// One content block on the wire. Thinking goes back exactly as it came,
+/// and only to the model that wrote it; unsigned or foreign reasoning is
+/// dropped, since the API would refuse it.
+fn block(b: &ContentBlock, model: &str) -> Option<Value> {
+    Some(match b {
+        ContentBlock::Text { text } => json!({ "type": "text", "text": text }),
+        ContentBlock::ToolUse { id, name, input } => json!({ "type": "tool_use", "id": id, "name": name, "input": input }),
+        ContentBlock::ToolResult { tool_use_id, content, is_error } => {
+            json!({ "type": "tool_result", "tool_use_id": tool_use_id, "content": content, "is_error": is_error })
+        }
+        ContentBlock::Reasoning(r) if r.replays_as(ReasoningFormat::AnthropicThinking, model) => {
+            json!({ "type": "thinking", "thinking": r.text, "signature": r.data.as_deref()? })
+        }
+        ContentBlock::Reasoning(r) if r.replays_as(ReasoningFormat::AnthropicRedacted, model) => {
+            json!({ "type": "redacted_thinking", "data": r.data.as_deref()? })
+        }
+        ContentBlock::Reasoning(_) => return None,
+    })
 }
 
 /// Roles must alternate; an interrupted turn can leave two user messages in a row.
@@ -53,14 +86,15 @@ struct PartialCall {
     args: String,
 }
 
-pub(crate) fn parse(resp: reqwest::Response) -> BoxStream<'static, Result<StreamEvent, LlmError>> {
+/// `model` is the one asked, recorded on the thinking it returns.
+pub(crate) fn parse(resp: reqwest::Response, model: String) -> BoxStream<'static, Result<StreamEvent, LlmError>> {
     Box::pin(try_stream! {
         let mut events = resp.bytes_stream().eventsource();
         let mut calls: HashMap<u64, PartialCall> = HashMap::new();
+        let mut thinking: HashMap<u64, Reasoning> = HashMap::new();
         let mut stop = StopReason::EndTurn;
-        // message_start has the input side, message_delta the output.
-        let mut input = 0;
-        let mut output = 0;
+        let mut usage = Tokens::default();
+        let mut stopped = false;
 
         while let Some(ev) = events.next().await {
             let ev = ev.map_err(|e| LlmError::Transport(e.to_string()))?;
@@ -70,12 +104,33 @@ pub(crate) fn parse(resp: reqwest::Response) -> BoxStream<'static, Result<Stream
             match v["type"].as_str().unwrap_or(&ev.event) {
                 "content_block_start" => {
                     let block = &v["content_block"];
-                    if block["type"] == "tool_use" {
-                        calls.insert(index, PartialCall {
-                            id: block["id"].as_str().unwrap_or_default().to_owned(),
-                            name: block["name"].as_str().unwrap_or_default().to_owned(),
-                            args: String::new(),
-                        });
+                    let text = |k: &str| block[k].as_str().unwrap_or_default().to_owned();
+                    match block["type"].as_str() {
+                        Some("tool_use") => {
+                            calls.insert(index, PartialCall { id: text("id"), name: text("name"), args: String::new() });
+                        }
+                        Some("thinking") => {
+                            let signature = Some(text("signature")).filter(|s| !s.is_empty());
+                            thinking.insert(index, Reasoning {
+                                format: ReasoningFormat::AnthropicThinking,
+                                model: model.clone(),
+                                text: text("thinking"),
+                                data: signature,
+                                id: None,
+                                issuer: None,
+                            });
+                        }
+                        Some("redacted_thinking") => {
+                            thinking.insert(index, Reasoning {
+                                format: ReasoningFormat::AnthropicRedacted,
+                                model: model.clone(),
+                                text: String::new(),
+                                data: Some(text("data")),
+                                id: None,
+                                issuer: None,
+                            });
+                        }
+                        _ => {}
                     }
                 }
                 "content_block_delta" => {
@@ -91,6 +146,16 @@ pub(crate) fn parse(resp: reqwest::Response) -> BoxStream<'static, Result<Stream
                                 call.args.push_str(part);
                             }
                         }
+                        Some("thinking_delta") => {
+                            if let (Some(r), Some(t)) = (thinking.get_mut(&index), delta["thinking"].as_str()) {
+                                r.text.push_str(t);
+                            }
+                        }
+                        Some("signature_delta") => {
+                            if let (Some(r), Some(s)) = (thinking.get_mut(&index), delta["signature"].as_str()) {
+                                r.data.get_or_insert_default().push_str(s);
+                            }
+                        }
                         _ => {}
                     }
                 }
@@ -98,19 +163,15 @@ pub(crate) fn parse(resp: reqwest::Response) -> BoxStream<'static, Result<Stream
                     if let Some(call) = calls.remove(&index) {
                         yield finish_tool_call(call.id, call.name, &call.args, index);
                     }
-                }
-                "message_start" => {
-                    let u = &v["message"]["usage"];
-                    input = ["input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"]
-                        .iter()
-                        .filter_map(|k| u[*k].as_u64())
-                        .sum();
-                    output = u["output_tokens"].as_u64().unwrap_or(0);
-                }
-                "message_delta" => {
-                    if let Some(n) = v["usage"]["output_tokens"].as_u64() {
-                        output = n;
+                    if let Some(r) = thinking.remove(&index) {
+                        yield StreamEvent::Reasoning(r);
                     }
+                }
+                // message_start has the input side, message_delta the output
+                // (and, lately, the input again).
+                "message_start" => read_usage(&v["message"]["usage"], &mut usage),
+                "message_delta" => {
+                    read_usage(&v["usage"], &mut usage);
                     if let Some(reason) = v["delta"]["stop_reason"].as_str() {
                         stop = match reason {
                             "end_turn" | "stop_sequence" => StopReason::EndTurn,
@@ -120,34 +181,76 @@ pub(crate) fn parse(resp: reqwest::Response) -> BoxStream<'static, Result<Stream
                         };
                     }
                 }
-                "message_stop" => break,
+                "message_stop" => {
+                    stopped = true;
+                    break;
+                }
                 "error" => Err::<(), _>(LlmError::Api { status: 200, body: v["error"].to_string() })?,
                 _ => {} // ping
             }
         }
-        if input + output > 0 {
-            yield StreamEvent::Usage { input, output };
+        // A connection cut mid-answer must not pass for a finished one.
+        if !stopped {
+            Err::<(), _>(LlmError::Transport("the stream ended before the message did".into()))?;
+        }
+        if usage.input + usage.output > 0 {
+            yield StreamEvent::Usage(usage);
         }
         yield StreamEvent::Done { stop };
     })
 }
 
+/// Anthropic counts the uncached, cache-read and cache-written parts of the
+/// prompt apart; `input` is their sum.
+fn read_usage(u: &Value, usage: &mut Tokens) {
+    let n = |k: &str| u[k].as_u64();
+    if let Some(n) = n("cache_read_input_tokens") {
+        usage.cache_read = n;
+    }
+    if let Some(n) = n("cache_creation_input_tokens") {
+        usage.cache_write = n;
+    }
+    if let Some(n) = n("input_tokens") {
+        usage.input = n + usage.cache_read + usage.cache_write;
+    }
+    if let Some(n) = n("output_tokens") {
+        usage.output = n;
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use sqwrt_llm::{ContentBlock, Role};
+    use sqwrt_llm::{Role, ToolSpec};
 
     use super::*;
+    use crate::{collect, sse};
 
-    #[test]
-    fn consecutive_user_messages_are_merged() {
-        let req = Request {
-            model: "m".into(),
+    fn request(messages: Vec<Message>) -> Request {
+        Request {
+            model: "claude-x".into(),
             system: None,
-            messages: vec![Message::user_text("a"), Message::user_text("b")],
+            messages,
             tools: vec![],
             max_tokens: 10,
             effort: None,
-        };
+            cache_key: None,
+        }
+    }
+
+    fn thought(format: ReasoningFormat, model: &str, text: &str, data: &str) -> ContentBlock {
+        ContentBlock::Reasoning(Reasoning {
+            format,
+            model: model.into(),
+            text: text.into(),
+            data: Some(data.into()),
+            id: None,
+            issuer: None,
+        })
+    }
+
+    #[test]
+    fn consecutive_user_messages_are_merged() {
+        let req = request(vec![Message::user_text("a"), Message::user_text("b")]);
         let b = body(&req);
         assert_eq!(b["messages"].as_array().unwrap().len(), 1);
         assert_eq!(b["messages"][0]["content"][1]["text"], "b");
@@ -158,12 +261,111 @@ mod tests {
     }
 
     #[test]
-    fn tool_result_serializes_in_anthropic_shape() {
+    fn tool_result_goes_out_in_anthropic_shape() {
         let m = Message {
             role: Role::User,
             content: vec![ContentBlock::ToolResult { tool_use_id: "t".into(), content: "x".into(), is_error: true }],
         };
-        let v = serde_json::to_value(&m).unwrap();
-        assert_eq!(v, json!({"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t", "content": "x", "is_error": true}]}));
+        let b = body(&request(vec![m]));
+        assert_eq!(
+            b["messages"][0],
+            json!({"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t", "content": "x", "is_error": true}]})
+        );
+    }
+
+    #[test]
+    fn thinking_goes_back_first_and_only_to_its_model() {
+        let assistant = Message {
+            role: Role::Assistant,
+            content: vec![
+                thought(ReasoningFormat::AnthropicThinking, "claude-x", "hmm", "sig"),
+                thought(ReasoningFormat::AnthropicRedacted, "claude-x", "", "opaque"),
+                thought(ReasoningFormat::Responses, "claude-x", "summary", "enc"),
+                ContentBlock::Text { text: "looking".into() },
+                ContentBlock::ToolUse { id: "t1".into(), name: "bash".into(), input: json!({}) },
+            ],
+        };
+        let req = request(vec![Message::user_text("go"), assistant]);
+        let content = body(&req)["messages"][1]["content"].clone();
+        assert_eq!(
+            content,
+            json!([
+                { "type": "thinking", "thinking": "hmm", "signature": "sig" },
+                { "type": "redacted_thinking", "data": "opaque" },
+                { "type": "text", "text": "looking" },
+                { "type": "tool_use", "id": "t1", "name": "bash", "input": {} },
+            ])
+        );
+
+        // Another model would reject the signatures.
+        let other = body(&Request { model: "claude-y".into(), ..req });
+        let kinds: Vec<_> = other["messages"][1]["content"].as_array().unwrap().iter().map(|b| b["type"].clone()).collect();
+        assert_eq!(kinds, ["text", "tool_use"]);
+    }
+
+    #[test]
+    fn caches_the_system_prompt_and_the_conversation() {
+        let req = Request {
+            system: Some("be brief".into()),
+            tools: vec![ToolSpec { name: "bash".into(), description: "run".into(), input_schema: json!({}) }],
+            ..request(vec![Message::user_text("hi")])
+        };
+        let b = body(&req);
+        assert_eq!(b["cache_control"], json!({ "type": "ephemeral" }), "automatic caching follows the last block");
+        assert_eq!(
+            b["system"],
+            json!([{ "type": "text", "text": "be brief", "cache_control": { "type": "ephemeral" } }])
+        );
+        let breakpoints = b.to_string().matches("cache_control").count();
+        assert!(breakpoints <= 4);
+    }
+
+    const THINKING: &str = concat!(
+        "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":10,\"cache_read_input_tokens\":100,\"cache_creation_input_tokens\":20,\"output_tokens\":1}}}\n\n",
+        "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"thinking\",\"thinking\":\"\",\"signature\":\"\"}}\n\n",
+        "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"let me \"}}\n\n",
+        "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"see\"}}\n\n",
+        "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"signature_delta\",\"signature\":\"EqQB\"}}\n\n",
+        "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+        "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"redacted_thinking\",\"data\":\"secret\"}}\n\n",
+        "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":1}\n\n",
+        "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":2,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+        "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":2,\"delta\":{\"type\":\"text_delta\",\"text\":\"done\"}}\n\n",
+        "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":2}\n\n",
+        "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":7}}\n\n",
+    );
+
+    #[tokio::test]
+    async fn parses_thinking_redacted_thinking_and_cache_usage() {
+        let body = format!("{THINKING}event: message_stop\ndata: {{\"type\":\"message_stop\"}}\n\n");
+        let events = collect(parse(sse(&body).await, "claude-x".into())).await;
+        let reasoning = |format, text: &str, data: &str| {
+            Ok(StreamEvent::Reasoning(Reasoning {
+                format,
+                model: "claude-x".into(),
+                text: text.into(),
+                data: Some(data.into()),
+                id: None,
+                issuer: None,
+            }))
+        };
+        assert_eq!(
+            events,
+            vec![
+                reasoning(ReasoningFormat::AnthropicThinking, "let me see", "EqQB"),
+                reasoning(ReasoningFormat::AnthropicRedacted, "", "secret"),
+                Ok(StreamEvent::TextDelta("done".into())),
+                Ok(StreamEvent::Usage(Tokens { input: 130, output: 7, cache_read: 100, cache_write: 20 })),
+                Ok(StreamEvent::Done { stop: StopReason::EndTurn }),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_stream_cut_before_message_stop_is_an_error() {
+        let events = collect(parse(sse(THINKING).await, "claude-x".into())).await;
+        let last = events.last().unwrap();
+        assert!(matches!(last, Err(e) if e.starts_with("transport error")), "{last:?}");
+        assert!(!events.iter().any(|e| matches!(e, Ok(StreamEvent::Done { .. }))));
     }
 }

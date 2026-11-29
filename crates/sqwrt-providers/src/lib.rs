@@ -99,3 +99,45 @@ fn finish_tool_call(id: String, name: String, args: &str, fallback_index: u64) -
     let id = if id.is_empty() { format!("call_{fallback_index}") } else { id };
     sqwrt_llm::StreamEvent::ToolUse { id, name, input }
 }
+
+/// A response that streams `body` as server-sent events, from a one-shot
+/// local server, for the parsers' tests.
+#[cfg(test)]
+pub(crate) async fn sse(body: &str) -> reqwest::Response {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let reply = format!("HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\n\r\n{body}", body.len());
+    tokio::spawn(async move {
+        let (mut sock, _) = listener.accept().await.unwrap();
+        let mut seen = Vec::new();
+        let mut buf = [0u8; 1024];
+        while !seen.windows(4).any(|w| w == b"\r\n\r\n") {
+            match sock.read(&mut buf).await {
+                Ok(0) | Err(_) => break,
+                Ok(n) => seen.extend_from_slice(&buf[..n]),
+            }
+        }
+        sock.write_all(reply.as_bytes()).await.unwrap();
+        sock.shutdown().await.ok();
+    });
+    reqwest::get(format!("http://{addr}/")).await.unwrap()
+}
+
+/// Every event a parsed stream yields, up to and including the first error.
+#[cfg(test)]
+pub(crate) async fn collect(
+    mut stream: futures::stream::BoxStream<'static, Result<sqwrt_llm::StreamEvent, sqwrt_llm::LlmError>>,
+) -> Vec<Result<sqwrt_llm::StreamEvent, String>> {
+    use futures::StreamExt;
+    let mut out = Vec::new();
+    while let Some(ev) = stream.next().await {
+        let failed = ev.is_err();
+        out.push(ev.map_err(|e| e.to_string()));
+        if failed {
+            break;
+        }
+    }
+    out
+}

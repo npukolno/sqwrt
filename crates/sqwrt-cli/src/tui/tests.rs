@@ -845,3 +845,43 @@ async fn the_status_line_names_the_plan_and_the_account_that_pays() {
     app.on_event(CoreEvent { session, kind: EventKind::AccountUsed { account: "spare@gmail.com".into() } });
     assert!(screen(&mut app).contains("free plan (spare@gmail.com)"));
 }
+
+#[tokio::test]
+async fn a_retry_drops_the_broken_text_and_tokens_add_up() {
+    use sqwrt_protocol::{Event as CoreEvent, EventKind, SessionId, Tokens};
+
+    let store = store(&[("or", &["default"], &["claude"])]);
+    let mut config = store.load_config().unwrap();
+    config.default_model = Some("or/claude".into());
+    store.save_config(&config).unwrap();
+    let mut app = app(store);
+    let main = app.session_id().unwrap();
+    let ev = |app: &mut App, session, kind| app.on_event(CoreEvent { session, kind });
+    let tokens = |input, output, cache_read| EventKind::Tokens { input, output, cache_read, cache_write: 0 };
+
+    typed(&mut app, "hi");
+    key(&mut app, KeyCode::Enter);
+    ev(&mut app, main, EventKind::TextDelta { text: "half an ans".into() });
+    screen(&mut app);
+    let retrying = |attempt| EventKind::Retrying { attempt, of: 3, reason: "transport error: cut".into() };
+    ev(&mut app, main, retrying(1));
+    ev(&mut app, main, retrying(2));
+    ev(&mut app, main, EventKind::TextDelta { text: "the answer".into() });
+    ev(&mut app, main, tokens(100, 10, 80));
+    let s = screen(&mut app);
+    println!("{s}");
+    assert!(!s.contains("half an ans") && s.contains("the answer"));
+    assert!(s.contains("connection dropped · retrying 1/3 · transport error: cut"));
+    assert!(s.contains("connection dropped · retrying 2/3"), "a notice is not a reply to drop");
+
+    // A subagent's responses count toward the session's; another session's do not.
+    let child = SessionId::new();
+    ev(&mut app, child, EventKind::SessionStarted { parent: Some(main), call_id: Some("t1".into()) });
+    ev(&mut app, child, tokens(50, 5, 0));
+    ev(&mut app, SessionId::new(), tokens(1000, 1000, 0));
+    assert_eq!(app.spent, Tokens { input: 150, output: 15, cache_read: 80, cache_write: 0 });
+
+    typed(&mut app, "/clear");
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(app.spent, Tokens::default());
+}

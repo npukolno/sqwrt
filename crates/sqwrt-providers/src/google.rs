@@ -630,6 +630,8 @@ pub(crate) fn body(req: &Request, project: &str) -> Value {
                     let content = if *is_error { format!("[error] {content}") } else { content.clone() };
                     parts.push(json!({ "functionResponse": { "name": name, "response": { "content": content } } }));
                 }
+                // Gemini's thinking travels as the call's signature instead.
+                ContentBlock::Reasoning(_) => {}
             }
         }
         if parts.is_empty() {
@@ -722,7 +724,8 @@ pub(crate) fn parse(resp: reqwest::Response) -> futures::stream::BoxStream<'stat
         let mut events = resp.bytes_stream().eventsource();
         let mut calls: Vec<(String, Value)> = Vec::new();
         let mut stop = StopReason::EndTurn;
-        let mut usage: Option<(u64, u64)> = None;
+        let mut usage: Option<sqwrt_llm::Tokens> = None;
+        let mut finished = false;
 
         while let Some(ev) = events.next().await {
             let ev = ev.map_err(|e| LlmError::Transport(e.to_string()))?;
@@ -749,20 +752,34 @@ pub(crate) fn parse(resp: reqwest::Response) -> futures::stream::BoxStream<'stat
                         calls.push((name, args));
                     }
                 }
+                if candidate["finishReason"].is_string() {
+                    finished = true;
+                }
                 match candidate["finishReason"].as_str() {
                     Some("MAX_TOKENS") => stop = StopReason::MaxTokens,
                     Some("STOP") | None => {}
                     Some(other) => stop = StopReason::Other(other.to_owned()),
                 }
             }
+            // The prompt count includes the cached part; thoughts are
+            // counted apart from the answer but paid as output.
             if let Some(u) = r.get("usageMetadata").filter(|u| u.is_object()) {
                 let n = |k: &str| u[k].as_u64().unwrap_or(0);
-                usage = Some((n("promptTokenCount"), n("candidatesTokenCount")));
+                usage = Some(sqwrt_llm::Tokens {
+                    input: n("promptTokenCount"),
+                    output: n("candidatesTokenCount") + n("thoughtsTokenCount"),
+                    cache_read: n("cachedContentTokenCount"),
+                    cache_write: 0,
+                });
             }
         }
+        // A connection cut mid-answer must not pass for a finished one.
+        if !finished {
+            Err::<(), _>(LlmError::Transport("the stream ended before the answer did".into()))?;
+        }
 
-        if let Some((input, output)) = usage {
-            yield StreamEvent::Usage { input, output };
+        if let Some(usage) = usage {
+            yield StreamEvent::Usage(usage);
         }
         let has_calls = !calls.is_empty();
         for (index, (name, args)) in calls.into_iter().enumerate() {
@@ -848,6 +865,7 @@ mod tests {
             tools: vec![ToolSpec { name: "bash".into(), description: "run".into(), input_schema: json!({ "type": "object" }) }],
             max_tokens: 100,
             effort: None,
+            cache_key: None,
         }
     }
 
@@ -918,5 +936,20 @@ mod tests {
     fn quota_errors_are_recognised() {
         assert!(explain(r#"{"error":{"code":429,"status":"RESOURCE_EXHAUSTED","message":"Quota exceeded"}}"#).is_some());
         assert_eq!(explain(r#"{"error":{"code":400,"status":"INVALID_ARGUMENT"}}"#), None);
+    }
+
+    #[tokio::test]
+    async fn usage_counts_cache_and_thoughts_and_a_cut_stream_is_an_error() {
+        let done = concat!(
+            "data: {\"response\":{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"hi\"}]},\"finishReason\":\"STOP\"}],",
+            "\"usageMetadata\":{\"promptTokenCount\":40,\"cachedContentTokenCount\":30,\"candidatesTokenCount\":2,\"thoughtsTokenCount\":5}}}\n\n",
+        );
+        let events = crate::collect(parse(crate::sse(done).await)).await;
+        assert_eq!(events[1], Ok(StreamEvent::Usage(sqwrt_llm::Tokens { input: 40, output: 7, cache_read: 30, cache_write: 0 })));
+        assert_eq!(events[2], Ok(StreamEvent::Done { stop: StopReason::EndTurn }));
+
+        let cut = "data: {\"response\":{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"hi\"}]}}]}}\n\n";
+        let events = crate::collect(parse(crate::sse(cut).await)).await;
+        assert!(matches!(events.last(), Some(Err(e)) if e.starts_with("transport error")), "{events:?}");
     }
 }

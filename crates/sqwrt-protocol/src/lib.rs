@@ -6,7 +6,7 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-pub use sqwrt_llm::Effort;
+pub use sqwrt_llm::{Effort, Tokens};
 use uuid::Uuid;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -145,6 +145,23 @@ pub enum EventKind {
     Usage {
         used: u64,
         window: u64,
+    },
+    /// Tokens one model response took, as the provider counted them; sent
+    /// once per response, summaries included, by the session that made it
+    /// (a subagent on its own id). `input` is the whole prompt, the cache
+    /// counts are parts of it.
+    Tokens {
+        input: u64,
+        output: u64,
+        cache_read: u64,
+        cache_write: u64,
+    },
+    /// The response broke off or the server failed; the same request goes
+    /// out again shortly. What it had streamed is discarded.
+    Retrying {
+        attempt: u32,
+        of: u32,
+        reason: String,
     },
     /// The conversation is being summarized to free context.
     Compacting,

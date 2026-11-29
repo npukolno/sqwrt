@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use futures::StreamExt;
 use futures::future::join_all;
-use sqwrt_llm::{ContentBlock, Effort, LlmError, Message, Provider, Request, Role, StopReason, StreamEvent};
+use sqwrt_llm::{ContentBlock, Effort, LlmError, Message, Provider, Request, Role, StopReason, StreamEvent, Tokens};
 use sqwrt_protocol::{ApprovalDecision, Event, EventKind, Mode, Op, SessionId};
 use sqwrt_tools::{Children, Risk, SessionLink, Tool, ToolContext, ToolOutput, ToolRegistry};
 use serde_json::Value;
@@ -66,6 +66,10 @@ pub struct Agent {
 
 /// Sent when the model answered with nothing at all.
 const EMPTY_NUDGE: &str = "Your last reply was empty. Carry on from where you were: answer, or call the next tool.";
+
+/// Seconds to wait before each new try of a response that broke off or
+/// that the server failed; one try per entry.
+const RETRY_DELAYS: [u64; 3] = [1, 2, 4];
 
 /// How many times Stop hooks may send the model back to work in one turn.
 const MAX_STOP_CONTINUES: usize = 8;
@@ -339,6 +343,23 @@ impl Session {
         self.emit(EventKind::Usage { used: self.context_used(), window: self.window() });
     }
 
+    /// Tell the client what a response cost.
+    fn spent(&self, t: Tokens) {
+        self.emit(EventKind::Tokens { input: t.input, output: t.output, cache_read: t.cache_read, cache_write: t.cache_write });
+    }
+
+    /// Wait out the pause before retry `attempt` (from 1), still taking ops.
+    async fn retry_pause(&mut self, attempt: usize, ops: &mut UnboundedReceiver<Op>) -> Result<(), TurnError> {
+        let pause = tokio::time::sleep(std::time::Duration::from_secs(RETRY_DELAYS[attempt - 1]));
+        tokio::pin!(pause);
+        loop {
+            tokio::select! {
+                _ = &mut pause => return Ok(()),
+                op = ops.recv() => self.midturn(op)?,
+            }
+        }
+    }
+
     /// Have the model summarize the conversation and replace the history
     /// with the summary.
     async fn compact(
@@ -367,6 +388,7 @@ impl Session {
             tools: Vec::new(),
             max_tokens: self.max_tokens(),
             effort: self.agent.effort,
+            cache_key: Some(self.id.to_string()),
         };
         let mut stream = self.agent.provider.stream(request);
         let mut summary = String::new();
@@ -375,6 +397,7 @@ impl Session {
                 ev = stream.next() => match ev {
                     None | Some(Ok(StreamEvent::Done { .. })) => break,
                     Some(Ok(StreamEvent::TextDelta(delta))) => summary.push_str(&delta),
+                    Some(Ok(StreamEvent::Usage(tokens))) => self.spent(tokens),
                     Some(Ok(_)) => {}
                     Some(Err(e)) => return Err(e.into()),
                 },
@@ -477,6 +500,8 @@ impl Session {
         let mut stop_continues = 0;
         // An empty reply gets one nudge before it counts as a failure.
         let mut nudged = false;
+        // Tries of the current request that broke off or failed on the server.
+        let mut failures = 0;
         loop {
             if self.context_used() as f64 > self.window() as f64 * compact::THRESHOLD && self.history.len() > 1 {
                 self.compact(None, true, ops).await?;
@@ -492,12 +517,15 @@ impl Session {
                 tools: self.agent.tools.specs(),
                 max_tokens: self.max_tokens(),
                 effort: self.agent.effort,
+                cache_key: Some(self.id.to_string()),
             };
             let mut stream = self.agent.provider.stream(request);
+            let mut reasoning = Vec::new();
             let mut text = String::new();
             let mut calls = Vec::new();
             let mut usage = None;
             let mut retry = false;
+            let mut failed = None;
             let mut stop = StopReason::EndTurn;
 
             loop {
@@ -515,10 +543,15 @@ impl Session {
                         Some(Ok(StreamEvent::ToolUse { id, name, input })) => {
                             calls.push(ToolCall { id, name, input });
                         }
-                        Some(Ok(StreamEvent::Usage { input, output })) => usage = Some(input + output),
+                        Some(Ok(StreamEvent::Reasoning(r))) => reasoning.push(ContentBlock::Reasoning(r)),
+                        Some(Ok(StreamEvent::Usage(tokens))) => usage = Some(tokens),
                         Some(Ok(StreamEvent::Account(account))) => self.account_used(account),
                         Some(Err(e)) if compact::is_overflow(&e) && !overflowed && text.is_empty() && calls.is_empty() && self.history.len() > 1 => {
                             (overflowed, retry) = (true, true);
+                            break;
+                        }
+                        Some(Err(e)) if retryable(&e) && failures < RETRY_DELAYS.len() => {
+                            failed = Some(e);
                             break;
                         }
                         Some(Err(e)) => return Err(e.into()),
@@ -538,13 +571,28 @@ impl Session {
                 }
             }
 
+            if let Some(tokens) = usage {
+                self.spent(tokens);
+            }
             if retry {
                 // The request did not fit: compact and send it again.
                 self.compact(None, true, ops).await?;
                 continue;
             }
+            if let Some(e) = failed {
+                // Send the same request again; what this try streamed is
+                // dropped, the client is told to drop it too.
+                failures += 1;
+                self.emit(EventKind::Retrying { attempt: failures as u32, of: RETRY_DELAYS.len() as u32, reason: e.to_string() });
+                self.retry_pause(failures, ops).await?;
+                continue;
+            }
+            failures = 0;
 
-            let mut content = Vec::new();
+            // Reasoning goes first, as the model produced it, so it can be
+            // sent back in place; it alone does not make a reply.
+            let silent = text.is_empty() && calls.is_empty();
+            let mut content = reasoning;
             if !text.is_empty() {
                 content.push(ContentBlock::Text { text });
             }
@@ -554,11 +602,10 @@ impl Session {
                 input: c.input.clone(),
             }));
             // APIs reject empty messages; a silent reply leaves no trace.
-            let silent = content.is_empty();
             if !silent {
                 self.push(Message { role: Role::Assistant, content });
             }
-            if let Some(tokens) = usage.filter(|t| *t > 0) {
+            if let Some(tokens) = usage.map(|t| t.input + t.output).filter(|t| *t > 0) {
                 self.usage = Some((tokens, self.history.len()));
             }
             self.report_usage();
@@ -859,6 +906,22 @@ impl Session {
             is_error,
         });
         tool_result(call_id, output, is_error)
+    }
+}
+
+/// Whether a failed response is worth sending again as it was: the
+/// connection broke, or the server failed or was too busy.
+fn retryable(e: &LlmError) -> bool {
+    match e {
+        LlmError::Transport(_) => true,
+        LlmError::Api { status, body } => {
+            let body = body.to_lowercase();
+            *status >= 500
+                || ["overloaded", "rate limit", "rate_limit", "unavailable", "internal error", "internal_error", "internal server error"]
+                    .iter()
+                    .any(|p| body.contains(p))
+        }
+        LlmError::Decode(_) => false,
     }
 }
 

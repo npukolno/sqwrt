@@ -11,7 +11,7 @@ use ratatui::layout::{Position, Rect};
 use ratatui::text::Line;
 use serde_json::Value;
 use sqwrt_core::SessionHandle;
-use sqwrt_llm::{ContentBlock, Effort, Message, Role};
+use sqwrt_llm::{ContentBlock, Effort, Message, Role, Tokens};
 use sqwrt_mcp::{Mcp, Status};
 use sqwrt_protocol::{ApprovalDecision, Event, EventKind, Mode, Op, SessionId};
 use sqwrt_providers::{Discovered, ModelInfo, Store};
@@ -226,6 +226,9 @@ pub struct App {
     children: std::collections::HashMap<SessionId, String>,
     /// Context use of the last response: tokens used, window.
     pub context: Option<(u64, u64)>,
+    /// Tokens the session and its subagents have taken since it started,
+    /// summaries included; `/clear` and `/resume` start it over.
+    pub spent: Tokens,
     /// Clickable areas of the last frame, topmost last.
     pub hits: Vec<(Rect, Hit)>,
     /// Where the open popup was drawn.
@@ -298,6 +301,7 @@ impl App {
             pending_click: None,
             copied: None,
             context: None,
+            spent: Tokens::default(),
             children: Default::default(),
             sign_in: None,
         };
@@ -548,6 +552,9 @@ impl App {
                 self.notice(format!("{event} hook: {text}"), if is_error { Level::Error } else { Level::Info })
             }
             EventKind::Error { message } => self.notice(message, Level::Error),
+            EventKind::Tokens { input, output, cache_read, cache_write } => {
+                self.spent += Tokens { input, output, cache_read, cache_write }
+            }
             _ => {}
         }
     }
@@ -576,6 +583,7 @@ impl App {
         self.session = None; // dropping the handle ends the old session
         self.entries.truncate(1);
         self.context = None;
+        self.spent = Tokens::default();
         self.cache.clear();
         self.turns_pending = 0;
         self.turn_started = None;
@@ -657,6 +665,18 @@ impl App {
                 self.refresh_plan();
             }
             EventKind::Usage { used, window } => self.context = Some((used, window)),
+            EventKind::Tokens { input, output, cache_read, cache_write } => {
+                self.spent += Tokens { input, output, cache_read, cache_write }
+            }
+            EventKind::Retrying { attempt, of, reason } => {
+                // The broken try's text is not in the history; take it off
+                // the screen too. Anything after it is not that try's.
+                if matches!(self.entries.last(), Some(Entry { kind: EntryKind::Assistant(_), .. })) {
+                    self.entries.pop();
+                    self.cache.truncate(self.entries.len());
+                }
+                self.notice(format!("connection dropped · retrying {attempt}/{of} · {reason}"), Level::Info);
+            }
             EventKind::Compacting => self.push(EntryKind::Tool {
                 call_id: "compact".into(),
                 tool: "compacting context".into(),
@@ -1644,6 +1664,7 @@ impl App {
         self.session = Some(agent.resume(self.events_tx.clone(), id, history.clone()));
         self.entries.truncate(1);
         self.context = None;
+        self.spent = Tokens::default();
         self.cache.clear();
         self.turns_pending = 0;
         self.turn_started = None;
@@ -2308,6 +2329,8 @@ fn replay(history: &[Message]) -> Vec<EntryKind> {
                     open: false,
                     owner: None,
                 }),
+                // Kept for the model, not shown.
+                (_, ContentBlock::Reasoning(_)) => {}
                 (_, ContentBlock::ToolResult { tool_use_id, content, is_error }) => {
                     let card = out.iter_mut().rev().find_map(|e| match e {
                         EntryKind::Tool { call_id, state, output, .. } if call_id == tool_use_id => Some((state, output)),

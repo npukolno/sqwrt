@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 
 use futures::StreamExt;
 use serde_json::{Value, json};
-use sqwrt_llm::{Message, Provider, Request, StopReason, StreamEvent};
+use sqwrt_llm::{Message, Provider, Request, StopReason, StreamEvent, Tokens};
 use sqwrt_providers::google::{self, GoogleToken};
 use sqwrt_providers::{Credentials, Pool, Protocol, ProviderConfig, Secret, Store, Strategy};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -169,6 +169,7 @@ fn request() -> Request {
         tools: vec![],
         max_tokens: 100,
         effort: None,
+        cache_key: None,
     }
 }
 
@@ -189,7 +190,7 @@ async fn google_accounts_renew_find_a_project_and_rotate_past_a_quota() {
         [
             StreamEvent::Account("me".into()),
             StreamEvent::TextDelta("on it".into()),
-            StreamEvent::Usage { input: 12, output: 3 },
+            StreamEvent::Usage(Tokens { input: 12, output: 3, ..Default::default() }),
             StreamEvent::ToolUse { id: "call_0".into(), name: "bash".into(), input: json!({ "command": "ls" }) },
             StreamEvent::Done { stop: StopReason::ToolUse },
         ]

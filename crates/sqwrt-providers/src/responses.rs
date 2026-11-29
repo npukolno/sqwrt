@@ -4,6 +4,9 @@
 //! A ChatGPT plan only accepts a subset: `store: false`, the system prompt as
 //! `instructions`, no `max_output_tokens`, and function tools grouped in a
 //! namespace. `plan` builds that shape.
+//!
+//! Nothing is stored server-side, so reasoning comes back encrypted and is
+//! sent back as input items, the way the Codex CLI does.
 
 use std::collections::BTreeMap;
 
@@ -12,7 +15,7 @@ use eventsource_stream::Eventsource;
 use futures::StreamExt;
 use futures::stream::BoxStream;
 use serde_json::{Value, json};
-use sqwrt_llm::{ContentBlock, LlmError, Request, Role, StopReason, StreamEvent};
+use sqwrt_llm::{ContentBlock, LlmError, Reasoning, ReasoningFormat, Request, Role, StopReason, StreamEvent, Tokens};
 
 use crate::finish_tool_call;
 
@@ -56,12 +59,28 @@ pub(crate) fn body(req: &Request, plan: bool) -> Value {
                     let output = if *is_error { format!("[error] {content}") } else { content.clone() };
                     input.push(json!({ "type": "function_call_output", "call_id": tool_use_id, "output": output }));
                 }
+                // Without its encrypted content a reasoning item can only be
+                // looked up by id, and nothing is stored to look it up in.
+                ContentBlock::Reasoning(r) if r.replays_as(ReasoningFormat::Responses, &req.model) && r.data.is_some() => {
+                    flush(&mut text, &mut input);
+                    input.push(reasoning_item(r));
+                }
+                ContentBlock::Reasoning(_) => {}
             }
         }
         flush(&mut text, &mut input);
     }
 
-    let mut body = json!({ "model": req.model, "input": input, "stream": true, "store": false });
+    let mut body = json!({
+        "model": req.model,
+        "input": input,
+        "stream": true,
+        "store": false,
+        "include": ["reasoning.encrypted_content"],
+    });
+    if let Some(key) = &req.cache_key {
+        body["prompt_cache_key"] = key.as_str().into();
+    }
     if let Some(system) = &req.system {
         body["instructions"] = system.clone().into();
     }
@@ -86,6 +105,33 @@ pub(crate) fn body(req: &Request, plan: bool) -> Value {
     body
 }
 
+/// A reasoning item as Codex sends it back: id, summary and encrypted content.
+fn reasoning_item(r: &Reasoning) -> Value {
+    let summary: Vec<Value> = if r.text.is_empty() {
+        Vec::new()
+    } else {
+        vec![json!({ "type": "summary_text", "text": r.text })]
+    };
+    let mut item = json!({ "type": "reasoning", "summary": summary, "encrypted_content": r.data });
+    if let Some(id) = &r.id {
+        item["id"] = id.as_str().into();
+    }
+    item
+}
+
+/// A finished `reasoning` output item; its summaries joined as the text.
+fn reasoning_from(item: &Value, model: &str) -> Reasoning {
+    let summary: Vec<&str> = item["summary"].as_array().into_iter().flatten().filter_map(|s| s["text"].as_str()).collect();
+    Reasoning {
+        format: ReasoningFormat::Responses,
+        model: model.to_owned(),
+        text: summary.join("\n\n"),
+        data: item["encrypted_content"].as_str().map(str::to_owned),
+        id: item["id"].as_str().map(str::to_owned),
+        issuer: None,
+    }
+}
+
 #[derive(Default)]
 struct PartialCall {
     call_id: String,
@@ -104,7 +150,8 @@ fn failure(v: &Value) -> LlmError {
     LlmError::Api { status: 200, body: json!({ "error": { "code": code, "message": message } }).to_string() }
 }
 
-pub(crate) fn parse(resp: reqwest::Response) -> BoxStream<'static, Result<StreamEvent, LlmError>> {
+/// `model` is the one asked, recorded on the reasoning it returns.
+pub(crate) fn parse(resp: reqwest::Response, model: String) -> BoxStream<'static, Result<StreamEvent, LlmError>> {
     Box::pin(try_stream! {
         let mut events = resp.bytes_stream().eventsource();
         // Function calls by output item id, in the order they appeared.
@@ -124,6 +171,9 @@ pub(crate) fn parse(resp: reqwest::Response) -> BoxStream<'static, Result<Stream
                     if let Some(t) = v["delta"].as_str().filter(|t| !t.is_empty()) {
                         yield StreamEvent::TextDelta(t.to_owned());
                     }
+                }
+                "response.output_item.done" if v["item"]["type"] == "reasoning" => {
+                    yield StreamEvent::Reasoning(reasoning_from(&v["item"], &model));
                 }
                 "response.output_item.added" | "response.output_item.done" => {
                     let item = &v["item"];
@@ -156,8 +206,13 @@ pub(crate) fn parse(resp: reqwest::Response) -> BoxStream<'static, Result<Stream
                     let r = &v["response"];
                     let u = &r["usage"];
                     if u.is_object() {
-                        let n = |k: &str| u[k].as_u64().unwrap_or(0);
-                        yield StreamEvent::Usage { input: n("input_tokens"), output: n("output_tokens") };
+                        let n = |v: &Value| v.as_u64().unwrap_or(0);
+                        yield StreamEvent::Usage(Tokens {
+                            input: n(&u["input_tokens"]),
+                            output: n(&u["output_tokens"]),
+                            cache_read: n(&u["input_tokens_details"]["cached_tokens"]),
+                            cache_write: 0,
+                        });
                     }
                     if r["incomplete_details"]["reason"] == "max_output_tokens" {
                         stop = StopReason::MaxTokens;
@@ -211,6 +266,7 @@ mod tests {
             tools: vec![ToolSpec { name: "bash".into(), description: "run".into(), input_schema: json!({ "type": "object" }) }],
             max_tokens: 100,
             effort: None,
+            cache_key: Some("session-1".into()),
         }
     }
 
@@ -241,5 +297,65 @@ mod tests {
         let v = json!({ "type": "response.failed", "response": { "error": { "code": "subscription_sharing_usage_limit_exceeded", "message": "limit" } } });
         let LlmError::Api { body, .. } = failure(&v) else { panic!() };
         assert!(body.contains("subscription_sharing_usage_limit_exceeded"));
+    }
+
+    #[test]
+    fn reasoning_items_go_back_before_the_calls_with_include() {
+        let thought = |model: &str, data: Option<&str>| {
+            ContentBlock::Reasoning(Reasoning {
+                format: ReasoningFormat::Responses,
+                model: model.into(),
+                text: "**Looking**".into(),
+                data: data.map(str::to_owned),
+                id: Some("rs_1".into()),
+                issuer: None,
+            })
+        };
+        let mut req = request();
+        req.messages[1].content.insert(0, thought("gpt", Some("enc")));
+        for plan in [false, true] {
+            let b = body(&req, plan);
+            assert_eq!(b["include"], json!(["reasoning.encrypted_content"]));
+            assert_eq!(b["prompt_cache_key"], "session-1");
+            let kinds: Vec<_> = b["input"].as_array().unwrap().iter().map(|i| i["type"].as_str().unwrap()).collect();
+            assert_eq!(kinds, ["message", "reasoning", "message", "function_call", "function_call_output"]);
+            assert_eq!(
+                b["input"][1],
+                json!({ "type": "reasoning", "id": "rs_1", "summary": [{ "type": "summary_text", "text": "**Looking**" }], "encrypted_content": "enc" })
+            );
+        }
+
+        // Another model's reasoning, or one with nothing to decrypt, stays out.
+        req.messages[1].content[0] = thought("other", Some("enc"));
+        req.messages[1].content.insert(0, thought("gpt", None));
+        let b = body(&req, false);
+        assert!(b["input"].as_array().unwrap().iter().all(|i| i["type"] != "reasoning"));
+    }
+
+    #[tokio::test]
+    async fn parses_reasoning_items_and_cached_usage() {
+        let sse = concat!(
+            "data: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"reasoning\",\"id\":\"rs_1\",\"summary\":[]}}\n\n",
+            "data: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"reasoning\",\"id\":\"rs_1\",\"summary\":[{\"type\":\"summary_text\",\"text\":\"a\"},{\"type\":\"summary_text\",\"text\":\"b\"}],\"encrypted_content\":\"enc\"}}\n\n",
+            "data: {\"type\":\"response.output_text.delta\",\"delta\":\"hi\"}\n\n",
+            "data: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":30,\"input_tokens_details\":{\"cached_tokens\":20},\"output_tokens\":4}}}\n\n",
+        );
+        let events = crate::collect(parse(crate::sse(sse).await, "gpt".into())).await;
+        assert_eq!(
+            events,
+            vec![
+                Ok(StreamEvent::Reasoning(Reasoning {
+                    format: ReasoningFormat::Responses,
+                    model: "gpt".into(),
+                    text: "a\n\nb".into(),
+                    data: Some("enc".into()),
+                    id: Some("rs_1".into()),
+                    issuer: None,
+                })),
+                Ok(StreamEvent::TextDelta("hi".into())),
+                Ok(StreamEvent::Usage(Tokens { input: 30, output: 4, cache_read: 20, cache_write: 0 })),
+                Ok(StreamEvent::Done { stop: StopReason::EndTurn }),
+            ]
+        );
     }
 }

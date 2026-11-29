@@ -174,6 +174,8 @@ impl Tool for TaskTool {
                         report.clear();
                     }
                     EventKind::ApprovalRequest { .. } => report.clear(),
+                    // The broken response's text is thrown away; so is ours.
+                    EventKind::Retrying { .. } => report.clear(),
                     EventKind::TurnComplete => break Ok(()),
                     EventKind::TurnAborted { reason } => break Err(reason),
                     _ => {}

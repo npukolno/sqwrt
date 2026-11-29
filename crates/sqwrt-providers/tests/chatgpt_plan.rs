@@ -6,13 +6,16 @@ use std::sync::{Arc, Mutex};
 
 use futures::StreamExt;
 use serde_json::{Value, json};
-use sqwrt_llm::{Message, Provider, Request, StopReason, StreamEvent, ToolSpec};
+use sqwrt_llm::{
+    ContentBlock, Message, Provider, Reasoning, ReasoningFormat, Request, Role, StopReason, StreamEvent, Tokens, ToolSpec,
+};
 use sqwrt_providers::chatgpt::{self, PlanToken};
 use sqwrt_providers::{Credentials, Pool, Protocol, ProviderConfig, Secret, Store, Strategy};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
 const SSE: &str = concat!(
+    "data: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"reasoning\",\"id\":\"rs_1\",\"summary\":[],\"encrypted_content\":\"enc\"}}\n\n",
     "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"on it\"}\n\n",
     "data: {\"type\":\"response.output_item.added\",\"output_index\":1,\"item\":{\"type\":\"function_call\",\"id\":\"fc_1\",\"call_id\":\"call_1\",\"name\":\"bash\",\"namespace\":\"sqwrt\",\"arguments\":\"\"}}\n\n",
     "data: {\"type\":\"response.function_call_arguments.delta\",\"item_id\":\"fc_1\",\"delta\":\"{\\\"command\\\":\"}\n\n",
@@ -117,6 +120,18 @@ fn setup(base: &str, accounts: &[(&str, PlanToken)]) -> (Pool, Store) {
     (Pool::new(reqwest::Client::new(), &config, &creds).unwrap().saving_to(store.clone()), store)
 }
 
+/// The reasoning the fake server returns, as issued to `issuer`.
+fn thought(issuer: &str) -> Reasoning {
+    Reasoning {
+        format: ReasoningFormat::Responses,
+        model: "gpt".into(),
+        text: String::new(),
+        data: Some("enc".into()),
+        id: Some("rs_1".into()),
+        issuer: Some(issuer.into()),
+    }
+}
+
 fn request() -> Request {
     Request {
         model: "gpt".into(),
@@ -125,6 +140,7 @@ fn request() -> Request {
         tools: vec![ToolSpec { name: "bash".into(), description: "run".into(), input_schema: json!({ "type": "object" }) }],
         max_tokens: 100,
         effort: None,
+        cache_key: None,
     }
 }
 
@@ -141,8 +157,9 @@ async fn plan_accounts_renew_save_and_stop_at_the_limit() {
         events,
         [
             StreamEvent::Account("me".into()),
+            StreamEvent::Reasoning(thought("chatgpt/me")),
             StreamEvent::TextDelta("on it".into()),
-            StreamEvent::Usage { input: 12, output: 3 },
+            StreamEvent::Usage(Tokens { input: 12, output: 3, ..Default::default() }),
             StreamEvent::ToolUse { id: "call_1".into(), name: "bash".into(), input: json!({ "command": "ls" }) },
             StreamEvent::Done { stop: StopReason::ToolUse },
         ]
@@ -162,8 +179,21 @@ async fn plan_accounts_renew_save_and_stop_at_the_limit() {
     // accounts are for.
     let far = u64::MAX / 2;
     let (pool, _) = setup(&base, &[("limited", token("a@x", "limited", "r1", far)), ("spare", token("b@x", "fresh", "r2", far))]);
-    let first = pool.stream(request()).next().await.unwrap();
+    // The spare account is not sent what the limited one issued.
+    let mut req = request();
+    req.messages.push(Message {
+        role: Role::Assistant,
+        content: vec![
+            ContentBlock::Reasoning(Reasoning { data: Some("from-limited".into()), ..thought("chatgpt/limited") }),
+            ContentBlock::Reasoning(Reasoning { data: Some("from-spare".into()), ..thought("chatgpt/spare") }),
+            ContentBlock::Text { text: "done".into() },
+        ],
+    });
+    req.messages.push(Message::user_text("again"));
+    let first = pool.stream(req).next().await.unwrap();
     assert!(first.is_ok(), "the spare account answers: {first:?}");
+    let sent = seen.lock().unwrap().requests.last().unwrap().2.clone();
+    assert!(sent.contains("from-spare") && !sent.contains("from-limited"), "{sent}");
 
     // With one account there is nowhere to rotate to, so the limit comes back
     // with its explanation and where to manage it.
