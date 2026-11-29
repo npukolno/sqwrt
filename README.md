@@ -61,8 +61,11 @@ The model reads with `read_file`, `glob` and `grep`, changes files with
   `kill_shell` stops it and everything it started. Up to 30 kB of unread
   output is kept, the latest. Background commands go through the same
   sandbox and approval as any other and are killed when the session ends.
+- `todo_write` keeps the model's task list for multi-step work. Each call
+  sends the whole list, and its card shows as a checklist: ☐ pending,
+  ▸ in progress, ☑ done.
 
-`bash_output` and `kill_shell` never ask.
+`bash_output`, `kill_shell` and `todo_write` never ask.
 
 ### Context
 
@@ -318,7 +321,7 @@ to the same bus as their parent.
 - [ ] wire protocol: Gemini
 - [x] `/providers` dialog inside the TUI (add, keys, strategy, refresh, remove)
 - [x] built-in tools: `edit` (str_replace), `write_file`, `grep`, `glob`
-- [x] built-in tools: background `bash`
+- [x] built-in tools: `todo_write`, background `bash`
 - [x] TUI (ratatui): streaming, tool cards, approvals, model picker
 - [x] session persistence (JSONL per launch dir), `/resume`
 - [x] context compaction (auto at 80 %, `/compact`, retry on overflow)

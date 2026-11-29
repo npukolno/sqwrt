@@ -18,6 +18,7 @@ use super::mascot::{self, Mood, SPINNER};
 use super::theme::{self, *};
 use super::{markdown, popup, wrap::wrap};
 use crate::run::brief;
+use sqwrt_tools::builtin::{TodoStatus, todos};
 
 /// Lines of a failed tool's output shown without expanding.
 const ERROR_PREVIEW_LINES: usize = 3;
@@ -251,6 +252,19 @@ fn entry_lines(kind: &EntryKind, app: &App, width: usize) -> Vec<Line<'static>> 
             // Esc stops the turn, and with it whatever is running.
             if *state == ToolState::Running {
                 header.push(Span::styled("  (esc to cancel)", theme::fg(MUTED)));
+            }
+            // A task list draws as a checklist instead of its JSON and the tool's reply.
+            if let Some(todos) = (tool == "todo_write" && !failed).then(|| todos(input)).flatten() {
+                add(Line::from(header), 7);
+                for t in todos {
+                    let (mark, style) = match t.status {
+                        TodoStatus::Pending => ("☐", theme::fg(TEXT)),
+                        TodoStatus::InProgress => ("▸", theme::bold(ACCENT)),
+                        TodoStatus::Completed => ("☑", theme::fg(MUTED)),
+                    };
+                    add(Line::from(vec![Span::styled(format!("     {mark} "), style), Span::styled(t.content, style)]), 7);
+                }
+                return out;
             }
             let line_count = output.lines().count();
             let uses = app.subagent_calls(call_id);

@@ -17,6 +17,8 @@ use sqwrt_protocol::{ApprovalDecision, Event, EventKind, Mode, Op, SessionId};
 use sqwrt_providers::{Discovered, ModelInfo, Store};
 use tokio::sync::mpsc::UnboundedSender;
 
+pub use sqwrt_tools::builtin::TodoStatus;
+
 use super::dialog::{self, EffortPicker, Picker, Providers, Risk, Row, SessionPicker, SignIn, View};
 use super::input::Input;
 use super::mascot::{Clock, Mood, POKE_TICKS};
@@ -463,6 +465,25 @@ impl App {
                 _ => None,
             })
             .unwrap_or((true, false))
+    }
+
+    /// The main session's task list, as its latest `todo_write` set it; for
+    /// a panel that keeps it in view.
+    #[allow(dead_code, reason = "for the side panel, which is not drawn yet")]
+    pub fn todos(&self) -> Vec<(String, TodoStatus)> {
+        self.entries
+            .iter()
+            .rev()
+            .find_map(|e| match &e.kind {
+                EntryKind::Tool { tool, input, owner: None, state, .. }
+                    if tool == "todo_write" && *state != (ToolState::Done { ok: false }) =>
+                {
+                    sqwrt_tools::builtin::todos(input)
+                }
+                _ => None,
+            })
+            .map(|list| list.into_iter().map(|t| (t.content, t.status)).collect())
+            .unwrap_or_default()
     }
 
     /// How many calls the subagent of `task` has made.

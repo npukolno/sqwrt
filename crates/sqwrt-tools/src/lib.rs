@@ -133,6 +133,7 @@ impl ToolRegistry {
         reg.register(Arc::new(builtin::Bash));
         reg.register(Arc::new(builtin::BashOutput));
         reg.register(Arc::new(builtin::KillShell));
+        reg.register(Arc::new(builtin::TodoWrite));
         reg
     }
 

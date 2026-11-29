@@ -152,6 +152,11 @@ pub(crate) fn brief(input: &serde_json::Value) -> String {
     if let Some(d) = field("description").filter(|_| input.get("prompt").is_some()) {
         return field("subagent_type").map_or(d.to_owned(), |t| format!("{t} · {d}"));
     }
+    // A task list: `2/5 done`; the TUI draws the list itself.
+    if let Some(todos) = sqwrt_tools::builtin::todos(input) {
+        let done = todos.iter().filter(|t| t.status == sqwrt_tools::builtin::TodoStatus::Completed).count();
+        return format!("{done}/{} done", todos.len());
+    }
     let s = match (field("command"), field("pattern"), field("path")) {
         // Like a shell's trailing `&`.
         (Some(c), ..) if input.get("background").and_then(|b| b.as_bool()) == Some(true) => format!("{c} &"),
