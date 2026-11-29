@@ -1,7 +1,8 @@
 //! Inline layout: transcript, an optional panel that drops in above the
 //! prompt (approval, commands, help), the prompt box, and one status line.
-//! Dialogs are centered popups on top (see `popup`). Every clickable spot is
-//! recorded in `app.hits` for the mouse.
+//! Wide terminals get the side panel (see `side`) right of all but the
+//! status line. Dialogs are centered popups on top (see `popup`). Every
+//! clickable spot is recorded in `app.hits` for the mouse.
 
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Margin, Rect};
@@ -16,7 +17,7 @@ use sqwrt_protocol::Mode;
 use super::app::{APPROVAL_CHOICES, App, Cached, EntryKind, Hit, Level, ToolState};
 use super::mascot::{self, Mood, SPINNER};
 use super::theme::{self, *};
-use super::{markdown, popup, wrap::wrap};
+use super::{markdown, popup, side, wrap::wrap};
 use crate::run::brief;
 
 /// Lines of a failed tool's output shown without expanding.
@@ -32,29 +33,45 @@ enum Panel<'a> {
 }
 
 pub fn draw(f: &mut Frame, app: &mut App) {
+    app.width = f.area().width;
     let area = f.area().inner(Margin { horizontal: 1, vertical: 0 });
+    let [main, status] = Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).areas(area);
+    // The side panel stands beside the transcript and the prompt; the
+    // status line keeps the full width.
+    let (column, side_area) = if side::shown(app.side, app.width) {
+        let [column, _, side] =
+            Layout::horizontal([Constraint::Min(1), Constraint::Length(1), Constraint::Length(side::WIDTH)]).areas(main);
+        (column, Some(side))
+    } else {
+        (main, None)
+    };
     // Inside the prompt box: border, a space, `› `, text.
-    let text_width = area.width.saturating_sub(6) as usize;
+    let text_width = column.width.saturating_sub(6) as usize;
     let input_rows = app.input.layout(text_width).0.len().clamp(1, 8) as u16;
-    let panel_height = panel(app).map_or(0, |p| panel_height(&p, area.width));
+    let panel_height = panel(app).map_or(0, |p| panel_height(&p, column.width));
 
-    let [transcript, panel_area, input, status] = Layout::vertical([
+    let [transcript, panel_area, input] = Layout::vertical([
         Constraint::Min(1),
         Constraint::Length(panel_height),
         Constraint::Length(input_rows + 2),
-        Constraint::Length(1),
     ])
-    .areas(area);
+    .areas(column);
 
     let mut hits = Hits::new();
-    draw_transcript(f, app, transcript, &mut hits);
+    let header_seen = draw_transcript(f, app, transcript, &mut hits);
+    // Once the header is out of view Sqwrtik shows in the side panel, or
+    // small in the status line without one.
+    if let Some(area) = side_area {
+        side::draw(f, app, area, !header_seen, &mut hits);
+    }
+    let tiny = side_area.is_none() && !header_seen;
     let panel = panel(app);
     if let Some(p) = &panel {
         draw_panel(f, p, panel_area, &mut hits);
     }
     let input_has_cursor = app.overlay.is_none() && !matches!(panel, Some(Panel::Approval { .. }));
     draw_input(f, app, input, input_has_cursor);
-    draw_status(f, app, status, &mut hits);
+    draw_status(f, app, status, tiny, &mut hits);
     let popup = popup::draw(f, app, f.area(), &mut hits);
     app.hits = hits;
     app.popup = popup;
@@ -74,7 +91,8 @@ fn panel(app: &App) -> Option<Panel<'_>> {
 
 // ── transcript ──────────────────────────────────────────────────────────
 
-fn draw_transcript(f: &mut Frame, app: &mut App, area: Rect, hits: &mut Hits) {
+/// Draws the transcript; true when Sqwrtik in the header is in view.
+fn draw_transcript(f: &mut Frame, app: &mut App, area: Rect, hits: &mut Hits) -> bool {
     let width = area.width as usize;
     let height = area.height as usize;
 
@@ -125,6 +143,9 @@ fn draw_transcript(f: &mut Frame, app: &mut App, area: Rect, hits: &mut Hits) {
             _ => {}
         }
     }
+    let header_seen = visible.iter().any(|(i, j, _)| {
+        matches!(app.entries.get(*i).map(|e| &e.kind), Some(EntryKind::Welcome)) && (1..=3).contains(j)
+    });
     let lines: Vec<Line> = visible.into_iter().map(|(_, _, l)| l.clone()).collect();
     let rows = lines.iter().map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect()).collect();
     f.render_widget(Paragraph::new(lines), area);
@@ -148,6 +169,7 @@ fn draw_transcript(f: &mut Frame, app: &mut App, area: Rect, hits: &mut Hits) {
         let r = Rect { x: area.right().saturating_sub(w), y: area.bottom().saturating_sub(1), width: w, height: 1 };
         f.render_widget(Paragraph::new(Span::styled(label, theme::fg(MUTED).add_modifier(Modifier::REVERSED))), r);
     }
+    header_seen
 }
 
 fn entry_lines(kind: &EntryKind, app: &App, width: usize) -> Vec<Line<'static>> {
@@ -165,7 +187,8 @@ fn entry_lines(kind: &EntryKind, app: &App, width: usize) -> Vec<Line<'static>> 
             let show_mark = width >= mark_width;
             let show_version = width >= mark_width + 2 + version.len();
             let marks = mascot::wordmark(app.tick);
-            let rows = mascot::header(app.mood(), app.mascot_clock());
+            let look = app.look();
+            let rows = mascot::header(app.mood(), app.mascot_clock(), look);
             let last = rows.len() - 1;
             for (i, row) in rows.into_iter().enumerate() {
                 let mut spans = vec![Span::raw(" ")];
@@ -179,7 +202,15 @@ fn entry_lines(kind: &EntryKind, app: &App, width: usize) -> Vec<Line<'static>> 
                 }
                 add(Line::from(spans), 0);
             }
-            add(Line::default(), 0);
+            // Running subagents drip at his feet.
+            if look.drops > 0 {
+                let pad = 1 + mascot::WIDTH.saturating_sub(mascot::droplets_width(look.drops)) / 2;
+                let mut spans = vec![Span::raw(" ".repeat(pad))];
+                spans.extend(mascot::droplets(look.drops, app.tick).spans);
+                add(Line::from(spans), 0);
+            } else {
+                add(Line::default(), 0);
+            }
             let model = if app.has_providers { model.to_owned() } else { "no provider yet — /providers".to_owned() };
             let sandbox = match &app.sandbox {
                 Ok(_) => " · sandboxed",
@@ -332,7 +363,7 @@ fn draw_input(f: &mut Frame, app: &App, area: Rect, show_cursor: bool) {
     }
 }
 
-fn draw_status(f: &mut Frame, app: &App, area: Rect, hits: &mut Hits) {
+fn draw_status(f: &mut Frame, app: &App, area: Rect, tiny: bool, hits: &mut Hits) {
     let area = area.inner(Margin { horizontal: 1, vertical: 0 });
     let elapsed = app.turn_started.map(|t| t.elapsed().as_secs()).unwrap_or(0);
     let spin = Span::styled(format!("{} ", SPINNER[app.tick % SPINNER.len()]), theme::fg(ACCENT));
@@ -358,16 +389,27 @@ fn draw_status(f: &mut Frame, app: &App, area: Rect, hits: &mut Hits) {
             None => vec![dim("shift+tab to cycle".into())],
         },
     };
-    // The mode's badge leads the line and is clickable.
+    // Small Sqwrtik, then the mode's badge, lead the line; both are clickable.
+    let mut lead: Vec<Span> = Vec::new();
+    if tiny {
+        let him = mascot::tiny(app.mood(), app.mascot_clock(), app.look());
+        let w = him.width() as u16;
+        hits.push((Rect { x: area.x, y: area.y, width: w.min(area.width), height: 1 }, Hit::Mascot));
+        lead.extend(him.spans);
+        lead.push(Span::raw("  "));
+    }
     let (badge, color) = mode_style(app.mode);
-    let left = if badge.is_empty() {
+    if !badge.is_empty() {
+        let x = area.x + Line::from(lead.clone()).width() as u16;
+        let w = badge.width() as u16;
+        hits.push((Rect { x, y: area.y, width: w.min(area.right().saturating_sub(x)), height: 1 }, Hit::Mode));
+        lead.extend([Span::styled(badge, theme::bold(color)), Span::raw("  ")]);
+    }
+    let left = if lead.is_empty() {
         left
     } else {
-        let w = badge.width() as u16;
-        hits.push((Rect { x: area.x, y: area.y, width: w.min(area.width), height: 1 }, Hit::Mode));
-        let mut with = vec![Span::styled(badge, theme::bold(color)), Span::raw("  ")];
-        with.extend(left);
-        with
+        lead.extend(left);
+        lead
     };
     let model = app.model.as_deref().unwrap_or("no model").to_owned();
     let w = (model.width() as u16).min(area.width);

@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use crossterm::event::{
     Event as TermEvent, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
@@ -19,7 +19,7 @@ use tokio::sync::mpsc::UnboundedSender;
 
 use super::dialog::{self, EffortPicker, Picker, Providers, Risk, Row, SessionPicker, SignIn, View};
 use super::input::Input;
-use super::mascot::{Clock, Mood, POKE_TICKS};
+use super::mascot::{Clock, Fullness, Look, Mood, POKE_TICKS, Pace};
 use crate::agent::{self, StoreResolver};
 use crate::context::{Context, Scope};
 use crate::hooks::HookRunner;
@@ -91,6 +91,43 @@ pub enum Hit {
     Mascot,
     /// The permission mode in the status line.
     Mode,
+    /// A server's row in the side panel, by index in `Mcp::servers()`.
+    McpServer(usize),
+    /// A side panel section's header, which folds it.
+    Fold(Section),
+}
+
+/// Side panel sections that fold.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Section {
+    Mcp,
+    Todo,
+}
+
+/// Where a todo item stands, as the side panel shows it. The same three
+/// states as the todo tool's list.
+// Only `Completed` is built until `App::todos` reads the todo tool's list.
+#[allow(dead_code)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum TodoStatus {
+    Pending,
+    InProgress,
+    Completed,
+}
+
+/// Tokens the session has spent so far, for the side panel.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct Spent {
+    pub input: u64,
+    pub output: u64,
+    /// The part of `input` read from the provider's prompt cache.
+    pub cache_read: u64,
+}
+
+impl Spent {
+    pub fn is_zero(&self) -> bool {
+        self.input == 0 && self.output == 0 && self.cache_read == 0
+    }
 }
 
 pub struct Entry {
@@ -238,6 +275,15 @@ pub struct App {
     pending_click: Option<Hit>,
     /// What the last selection copied.
     pub copied: Option<String>,
+    /// The side panel as ctrl+b last set it for this run; None follows the
+    /// terminal's width.
+    pub side: Option<bool>,
+    /// Side panel sections folded by a click on their header.
+    pub folded: Vec<Section>,
+    /// The terminal's width at the last frame.
+    pub width: u16,
+    /// When the current session began, for its title until the first prompt.
+    pub started: SystemTime,
 }
 
 impl App {
@@ -300,6 +346,10 @@ impl App {
             context: None,
             children: Default::default(),
             sign_in: None,
+            side: None,
+            folded: Vec::new(),
+            width: 0,
+            started: SystemTime::now(),
         };
 
         app.skills = crate::skills::discover(app.store.dir(), &app.cwd);
@@ -364,6 +414,59 @@ impl App {
                 Some((mood, at)) if at.elapsed() < MOOD_TTL => mood,
                 _ => Mood::Idle,
             }
+        }
+    }
+
+    /// What Sqwrtik shows besides his mood.
+    pub fn look(&self) -> Look {
+        let pace = match self.effort {
+            Some(Effort::Low) => Pace::Relaxed,
+            Some(Effort::XHigh | Effort::Max) => Pace::Hard,
+            _ => Pace::Normal,
+        };
+        Look { fullness: Fullness::of(self.context), pace, drops: self.subagents_running() }
+    }
+
+    /// Subagents whose task has not finished yet.
+    pub fn subagents_running(&self) -> usize {
+        self.children.values().filter(|task| !self.task_card(task).0).count()
+    }
+
+    /// The session's title: its first prompt, once there is one.
+    pub fn title(&self) -> Option<&str> {
+        self.entries.iter().find_map(|e| match &e.kind {
+            EntryKind::User(text) => text.lines().find(|l| !l.trim().is_empty()).map(str::trim),
+            _ => None,
+        })
+    }
+
+    /// The session's todo list, for the side panel. Empty until the todo
+    /// tool fills it.
+    pub fn todos(&self) -> Vec<(String, TodoStatus)> {
+        Vec::new()
+    }
+
+    /// Tokens spent this session, for the side panel. Zero until token
+    /// accounting fills it.
+    pub fn spent(&self) -> Spent {
+        Spent::default()
+    }
+
+    /// Show or hide the side panel for the rest of the run.
+    fn toggle_side(&mut self) {
+        let show = !super::side::shown(self.side, self.width);
+        self.side = Some(show);
+        if show && !super::side::shown(self.side, self.width) {
+            self.toast("too narrow for the side panel", Level::Info);
+        }
+    }
+
+    fn fold(&mut self, section: Section) {
+        match self.folded.iter().position(|s| *s == section) {
+            Some(i) => {
+                self.folded.remove(i);
+            }
+            None => self.folded.push(section),
         }
     }
 
@@ -574,6 +677,7 @@ impl App {
 
     fn new_session(&mut self) {
         self.session = None; // dropping the handle ends the old session
+        self.started = SystemTime::now();
         self.entries.truncate(1);
         self.context = None;
         self.cache.clear();
@@ -1051,6 +1155,10 @@ impl App {
             || (key.code == KeyCode::Tab && key.modifiers.contains(KeyModifiers::SHIFT));
         if shift_tab && self.overlay.is_none() {
             return self.cycle_mode();
+        }
+        // So does ctrl+b for the side panel.
+        if ctrl && key.code == KeyCode::Char('b') && self.overlay.is_none() {
+            return self.toggle_side();
         }
 
         if ctrl && key.code == KeyCode::Char('c') {
@@ -2218,6 +2326,8 @@ impl App {
             }
             Hit::Mascot => self.poked_at = Some(self.tick),
             Hit::Mode => self.cycle_mode(),
+            Hit::McpServer(i) => self.overlay = Some(Overlay::Mcp(i)),
+            Hit::Fold(section) => self.fold(section),
             Hit::Effort => self.open_effort(),
             Hit::Model => {
                 if self.has_providers {

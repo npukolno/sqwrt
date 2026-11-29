@@ -6,6 +6,7 @@ mod input;
 mod markdown;
 mod mascot;
 mod popup;
+mod side;
 mod theme;
 mod view;
 mod wrap;

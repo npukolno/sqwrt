@@ -311,7 +311,7 @@ fn sessions(p: &SessionPicker, width: usize) -> Body {
 }
 
 /// Cut `s` to `width` cells, with an ellipsis when it did not fit.
-fn cut(s: &str, width: usize) -> String {
+pub(super) fn cut(s: &str, width: usize) -> String {
     if s.width() <= width {
         return s.to_owned();
     }
@@ -550,7 +550,7 @@ fn mcp(app: &App, selected: usize, width: usize) -> Body {
 
 // ── help ────────────────────────────────────────────────────────────────
 
-const KEYS: [(&str, &str); 12] = [
+const KEYS: [(&str, &str); 13] = [
     ("enter", "send"),
     ("shift+enter", "newline"),
     ("esc", "stop the agent"),
@@ -559,6 +559,7 @@ const KEYS: [(&str, &str); 12] = [
     ("ctrl+p", "switch model"),
     ("ctrl+t", "effort"),
     ("ctrl+o", "all tool output"),
+    ("ctrl+b", "side panel"),
     ("↑ ↓", "history"),
     ("pgup pgdn", "scroll"),
     ("click", "open one tool"),
