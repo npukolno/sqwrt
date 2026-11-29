@@ -39,6 +39,7 @@ pub fn draw(f: &mut Frame, app: &App, area: Rect, hits: &mut Hits) -> Option<Rec
         Overlay::Skills(sel) => (plain("skills"), skills(app, *sel, inner_w)),
         Overlay::Mcp(sel) => (plain("mcp"), mcp(app, *sel, inner_w)),
         Overlay::Hooks(sel) => (plain("hooks"), hooks(app, *sel, inner_w)),
+        Overlay::Rewind(sel) => (plain("rewind"), rewind(app, *sel, inner_w)),
         Overlay::Agents(defs, sel) => (plain("agents"), agents(defs, *sel, inner_w)),
     };
 
@@ -477,6 +478,31 @@ fn skills(app: &App, selected: usize, width: usize) -> Body {
     }
     b.blank();
     b.line(Line::from(dim("enter puts /name in the prompt · the agent also loads them by itself")));
+    b
+}
+
+// ── rewind ──────────────────────────────────────────────────────────────
+
+fn rewind(app: &App, selected: usize, width: usize) -> Body {
+    let mut b = Body::default();
+    let first = selected.saturating_sub(SKILL_ROWS - 1);
+    for (i, m) in app.marks.iter().rev().enumerate().skip(first).take(SKILL_ROWS) {
+        let sel = i == selected;
+        let what = match m.entry {
+            Some(_) => m.text.lines().next().unwrap_or_default().trim().to_owned(),
+            None => "the files as the last rewind found them".to_owned(),
+        };
+        let tag = if m.files { "  files" } else { "" };
+        let room = width.saturating_sub(2 + tag.width());
+        b.row(Line::from(vec![marker(sel), item(format!("{:<room$}", cut(&what, room)), sel), dim(tag)]), Hit::Row(i));
+    }
+    b.blank();
+    let hint = match app.marks.iter().rev().nth(selected) {
+        Some(m) if m.entry.is_none() => "enter puts the files back as they were before the rewind",
+        Some(m) if m.files => "enter goes back to before it · c the conversation only · f the files only",
+        _ => "enter forgets the conversation from it on · files are saved inside a git repository only",
+    };
+    b.line(Line::from(dim(hint)));
     b
 }
 

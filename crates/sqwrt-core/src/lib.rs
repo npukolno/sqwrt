@@ -13,5 +13,5 @@ mod subagent;
 
 pub use hooks::{HookEvent, HookOutcome, Hooks, Permission};
 pub use policy::{Decision, Policy, Verdict};
-pub use session::{Agent, Journal, ModelResolver, SessionHandle};
+pub use session::{Agent, Checkpoints, Journal, ModelResolver, Restored, SessionHandle};
 pub use subagent::{AgentDef, AgentFactory, TaskTool};

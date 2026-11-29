@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 use futures::StreamExt;
-use futures::future::join_all;
+use futures::future::{BoxFuture, join_all};
 use sqwrt_llm::{ContentBlock, Effort, LlmError, Message, Provider, Request, Role, StopReason, StreamEvent, Tokens};
 use sqwrt_protocol::{ApprovalDecision, Event, EventKind, Mode, Op, SessionId};
 use sqwrt_tools::{Children, Risk, SessionLink, Tool, ToolContext, ToolOutput, ToolRegistry};
@@ -41,6 +41,28 @@ pub trait Journal: Send + Sync {
     /// model stopping, a hook halting it), not an interrupt or a provider
     /// error. Nothing joins the history for it, so this is the only trace.
     fn aborted(&self, _session: SessionId, _reason: &str) {}
+
+    /// The conversation went back: only its first `len` messages remain.
+    fn rewound(&self, _session: SessionId, _len: usize) {}
+}
+
+/// Keeps the project's files as they were at each prompt, so that
+/// [`Op::Rewind`] can put them back.
+pub trait Checkpoints: Send + Sync {
+    /// Save the files as they are now and name what was saved. Ok(None)
+    /// when files are not saved here; an error is told to the user.
+    fn save(&self) -> BoxFuture<'_, Result<Option<String>, String>>;
+
+    /// Put the files back as `saved` has them.
+    fn restore<'a>(&'a self, saved: &'a str) -> BoxFuture<'a, Result<Restored, String>>;
+}
+
+/// What [`Checkpoints::restore`] did.
+pub struct Restored {
+    /// The files as they were just before, saved so this can be undone.
+    pub before: String,
+    /// The paths that changed.
+    pub changed: Vec<String>,
 }
 
 /// Everything needed to start a session.
@@ -67,7 +89,15 @@ pub struct Agent {
     /// Tools already allowed for the whole session (a subagent inherits
     /// its parent's).
     pub approved: HashSet<String>,
+    /// Saves the project's files at each prompt; without it only the
+    /// conversation can be rewound.
+    pub checkpoints: Option<Arc<dyn Checkpoints>>,
 }
+
+/// Told to the model with its next prompt when the files went back but
+/// the conversation did not.
+const FILES_REWOUND: &str = "The user put the project's files back to how they were at an earlier point of this \
+conversation. What you read or wrote since then may no longer be there: read files again before relying on them.";
 
 /// Sent when the model answered with nothing at all.
 const EMPTY_NUDGE: &str = "Your last reply was empty. Carry on from where you were: answer, or call the next tool.";
@@ -132,6 +162,8 @@ impl Agent {
             pending_context: Vec::new(),
             halted: None,
             account: None,
+            checkpoints: Vec::new(),
+            next_checkpoint: 0,
         };
         let task = tokio::spawn(session.run(ops_rx));
         SessionHandle { id, ops: ops_tx, task }
@@ -188,6 +220,19 @@ struct Session {
     halted: Option<String>,
     /// The pool account that answered last, to tell the client when it changes.
     account: Option<String>,
+    /// The prompts of this session that can be gone back to, oldest first.
+    checkpoints: Vec<Checkpoint>,
+    next_checkpoint: u32,
+}
+
+/// How things stood before a prompt.
+#[derive(Clone)]
+struct Checkpoint {
+    id: u32,
+    /// The length of the history then; None once a compaction rewrote it.
+    len: Option<usize>,
+    /// What [`Checkpoints::save`] named the files as.
+    files: Option<String>,
 }
 
 impl Session {
@@ -243,6 +288,10 @@ impl Session {
                     }
                     continue;
                 }
+                Op::Rewind { checkpoint, conversation, files } => {
+                    self.rewind(checkpoint, conversation, files).await;
+                    continue;
+                }
                 // Approvals and interrupts outside a turn are stale.
                 Op::Approval { .. } | Op::Interrupt => continue,
             };
@@ -255,12 +304,76 @@ impl Session {
                     continue;
                 }
             };
+            // A subagent's task is part of its parent's turn, not a point to go back to.
+            if self.parent.is_none() {
+                self.checkpoint().await;
+            }
             self.push(Message::user(text, images));
             match self.turn(&mut ops).await {
                 Ok(()) => self.emit(EventKind::TurnComplete),
                 Err(e) => self.abort(e),
             }
         }
+    }
+
+    /// Mark the point before a prompt, saving the project's files with it.
+    async fn checkpoint(&mut self) {
+        let (files, note) = match &self.agent.checkpoints {
+            Some(saver) => match saver.save().await {
+                Ok(saved) => (saved, None),
+                Err(why) => (None, Some(why)),
+            },
+            None => (None, None),
+        };
+        let id = self.next_checkpoint;
+        self.next_checkpoint += 1;
+        self.emit(EventKind::Checkpoint { id, files: files.is_some(), note });
+        self.checkpoints.push(Checkpoint { id, len: Some(self.history.len()), files });
+    }
+
+    /// Go back to how things stood before a prompt.
+    async fn rewind(&mut self, id: u32, conversation: bool, files: bool) {
+        let fail = |message: &str| EventKind::Error { message: message.to_owned() };
+        let Some(at) = self.checkpoints.iter().position(|c| c.id == id) else {
+            return self.emit(fail("that point of the conversation can no longer be gone back to"));
+        };
+        let point = self.checkpoints[at].clone();
+        if conversation && point.len.is_none() {
+            return self.emit(fail("the conversation was compacted since then; only the files can be put back"));
+        }
+        let mut restored = None;
+        if files {
+            let (Some(saver), Some(saved)) = (&self.agent.checkpoints, &point.files) else {
+                return self.emit(fail("the files were not saved at that point"));
+            };
+            match saver.restore(saved).await {
+                Ok(done) => restored = Some(done),
+                // The conversation stays too: half a rewind would mislead.
+                Err(why) => return self.emit(fail(&format!("could not put the files back: {why}"))),
+            }
+        }
+        if let (true, Some(len)) = (conversation, point.len) {
+            self.history.truncate(len);
+            if let Some(j) = &self.agent.journal {
+                j.rewound(self.id, len);
+            }
+            self.usage = None;
+            self.checkpoints.truncate(at);
+        } else if restored.as_ref().is_some_and(|r| !r.changed.is_empty()) {
+            // The model still remembers the files as they were a moment ago.
+            self.pending_context.push(FILES_REWOUND.into());
+        }
+        // What the files were until now is a point to go back to as well.
+        let mut undo = None;
+        if let Some(Restored { before, changed }) = &restored
+            && !changed.is_empty()
+        {
+            undo = Some(self.next_checkpoint);
+            self.checkpoints.push(Checkpoint { id: self.next_checkpoint, len: None, files: Some(before.clone()) });
+            self.next_checkpoint += 1;
+        }
+        self.emit(EventKind::Rewound { id, conversation, files: restored.map(|r| r.changed), undo });
+        self.report_usage();
     }
 
     fn abort(&self, e: TurnError) {
@@ -417,6 +530,8 @@ impl Session {
             return Err(TurnError::Llm(LlmError::Decode("the model returned an empty summary".into())));
         }
         self.history = compact::replacement(&summary, &self.history, mid_turn);
+        // The messages the checkpoints counted are gone; their files are not.
+        self.checkpoints.iter_mut().for_each(|c| c.len = None);
         if let Some(j) = &self.agent.journal {
             j.compacted(self.id, &self.history);
         }
@@ -938,7 +1053,14 @@ fn retryable(e: &LlmError) -> bool {
 fn on_midturn(op: Option<Op>, queued: &mut VecDeque<Op>) -> Result<(), TurnError> {
     match op {
         None | Some(Op::Interrupt) => Err(TurnError::Interrupted),
-        Some(op @ (Op::UserInput { .. } | Op::SetModel { .. } | Op::SetMode { .. } | Op::SetEffort { .. } | Op::Compact { .. })) => {
+        Some(
+            op @ (Op::UserInput { .. }
+            | Op::SetModel { .. }
+            | Op::SetMode { .. }
+            | Op::SetEffort { .. }
+            | Op::Compact { .. }
+            | Op::Rewind { .. }),
+        ) => {
             queued.push_back(op);
             Ok(())
         }

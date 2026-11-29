@@ -146,6 +146,8 @@ async fn drive(
             | EventKind::EffortChanged { .. }
             | EventKind::AccountUsed { .. }
             | EventKind::Usage { .. }
+            | EventKind::Checkpoint { .. }
+            | EventKind::Rewound { .. }
             | EventKind::Tokens { .. } => {}
         }
     }

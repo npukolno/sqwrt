@@ -534,6 +534,50 @@ async fn mcp_popup_holds_a_projects_servers_until_trusted() {
 }
 
 #[tokio::test]
+async fn rewind_goes_back_to_before_a_prompt_and_can_be_undone() {
+    use sqwrt_protocol::{Event as CoreEvent, EventKind};
+
+    let store = store(&[("or", &["default"], &["claude"])]);
+    let mut config = store.load_config().unwrap();
+    config.default_model = Some("or/claude".into());
+    store.save_config(&config).unwrap();
+    let mut app = app(store);
+    let session = app.session_id().unwrap();
+    let ev = |app: &mut App, kind| app.on_event(CoreEvent { session, kind });
+    for (id, (asked, answered)) in [("first thing", "answer one"), ("second thing", "answer two")].into_iter().enumerate() {
+        typed(&mut app, asked);
+        key(&mut app, KeyCode::Enter);
+        typed(&mut app, "/rewind");
+        key(&mut app, KeyCode::Enter);
+        assert!(app.overlay.is_none(), "not while a turn runs");
+        ev(&mut app, EventKind::Checkpoint { id: id as u32, files: true, note: None });
+        ev(&mut app, EventKind::TextDelta { text: answered.into() });
+        ev(&mut app, EventKind::TurnComplete);
+    }
+
+    typed(&mut app, "/rewind");
+    key(&mut app, KeyCode::Enter);
+    let s = screen(&mut app);
+    println!("{s}");
+    let rows: Vec<&str> = s.lines().filter(|l| l.contains("files")).collect();
+    assert!(s.contains(" rewind ") && rows[0].contains("second thing") && rows[1].contains("first thing"), "newest first");
+    key(&mut app, KeyCode::Enter);
+    assert!(app.overlay.is_none());
+    ev(&mut app, EventKind::Rewound { id: 1, conversation: true, files: Some(vec!["src/a.rs".into()]), undo: Some(2) });
+    let s = screen(&mut app);
+    assert!(s.contains("answer one") && !s.contains("answer two"), "the second exchange is gone:\n{s}");
+    assert_eq!(app.input.text(), "second thing", "ready to be asked differently");
+    assert!(app.toast.as_ref().is_some_and(|t| t.text.contains("1 file put back")));
+
+    app.input.clear();
+    typed(&mut app, "/rewind");
+    key(&mut app, KeyCode::Enter);
+    let s = screen(&mut app);
+    assert!(s.contains("the files as the last rewind found them") && s.contains("first thing") && !s.contains("second thing"), "{s}");
+    assert_eq!(app.marks.iter().map(|m| m.id).collect::<Vec<_>>(), [0, 2]);
+}
+
+#[tokio::test]
 async fn compaction_shows_as_a_card_and_context_fills_the_status() {
     use sqwrt_protocol::{Event, EventKind};
 

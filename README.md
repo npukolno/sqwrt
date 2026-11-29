@@ -61,6 +61,7 @@ follow the mouse and the wheel scrolls.
 | `/providers`         | add providers, manage keys, strategy, models |
 | `/resume`            | pick up a past session from this folder |
 | `/compact [focus]`   | summarize the conversation to free context |
+| `/rewind`            | go back to before a prompt: conversation, files or both |
 | `/memory` · `# fact` | instructions and remembered facts |
 | `/trail`             | files the agent worked with, what failed |
 | `/skills` · `/name`  | list skills, run one             |
@@ -120,6 +121,26 @@ need be; a prompt the API rejects as too long is compacted and retried once.
 `/compact` does it on demand, `/compact keep the API notes` says what to
 keep. The summary shows as a card you can open. Windows come from the
 providers' model lists; 128k is assumed when they do not say.
+
+### Rewind
+
+`/rewind` lists this session's prompts, newest first. Enter goes back to
+before the selected one: the conversation from it on is forgotten, the
+project's files return to how they were then, and the prompt is back in the
+input to be asked differently. `c` takes back the conversation only, `f`
+the files only; the model is then told that the files changed under it.
+
+Files are saved at every prompt, whatever changes them afterwards: the
+file tools, a shell command, a subagent or you. So a rewind also undoes
+your own edits made since; what the files were just before it stays in the
+list, and going back to that undoes the rewind. The snapshots live in a
+git repository of sqwrt's own under `$SQWRT_HOME/projects`, with your
+project as its work tree: your repository, its index and its history are
+not touched, and a commit the agent made stays in your history. Ignored
+files (build output) are neither saved nor restored, and outside a git
+repository only the conversation can be rewound. A compaction keeps the
+files of earlier prompts but not their conversation, and a resumed session
+can go back only to prompts typed since the resume.
 
 ### Images
 
@@ -402,6 +423,7 @@ to the same bus as their parent.
 - [x] TUI (ratatui): streaming, tool cards, approvals, model picker
 - [x] session persistence (JSONL per launch dir), `/resume`
 - [x] context compaction (auto at 80 %, `/compact`, retry on overflow)
+- [x] checkpoints: `/rewind` to before a prompt, conversation and files
 - [x] substrate: Landlock sandbox for `bash` (writes, optional TCP block)
 - [x] roots: MCP client (stdio, streamable HTTP, `.mcp.json`)
 - [x] hyphae: subagents (`task`, parallel, `.sqwrt/agents`, Claude-compatible)

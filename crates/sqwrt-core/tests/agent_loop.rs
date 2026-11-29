@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use futures::future::BoxFuture;
 use futures::stream::{self, BoxStream, StreamExt};
 use sqwrt_core::{Agent, Journal, Policy, SessionHandle};
 use sqwrt_llm::{
@@ -96,6 +97,7 @@ fn agent(
         context_window: None,
         hooks: None,
         approved: Default::default(),
+        checkpoints: None,
     };
     (agent, requests)
 }
@@ -132,7 +134,7 @@ async fn journal_records_the_conversation_and_resume_continues_it() {
 async fn next(rx: &mut UnboundedReceiver<Event>) -> EventKind {
     loop {
         match next_any(rx).await {
-            EventKind::Usage { .. } | EventKind::Tokens { .. } => continue,
+            EventKind::Usage { .. } | EventKind::Tokens { .. } | EventKind::Checkpoint { .. } => continue,
             ev => return ev,
         }
     }
@@ -149,7 +151,7 @@ async fn next_any(rx: &mut UnboundedReceiver<Event>) -> EventKind {
 /// Collect events until the turn ends, without usage reports.
 async fn until_turn_end(rx: &mut UnboundedReceiver<Event>) -> Vec<EventKind> {
     let mut all = until_turn_end_all(rx).await;
-    all.retain(|e| !matches!(e, EventKind::Usage { .. }));
+    all.retain(|e| !matches!(e, EventKind::Usage { .. } | EventKind::Checkpoint { .. }));
     all
 }
 
@@ -879,4 +881,114 @@ async fn pictures_go_with_the_prompt_they_came_with() {
     until_turn_end(&mut rx).await;
     let sent = requests.lock().unwrap();
     assert_eq!(sent[0].messages[0], Message::user("what is this?", vec![png]));
+}
+
+/// Names each save by its number and remembers what it was asked to restore.
+#[derive(Default)]
+struct Saves {
+    saved: Mutex<u32>,
+    restored: Mutex<Vec<String>>,
+}
+
+impl sqwrt_core::Checkpoints for Saves {
+    fn save(&self) -> BoxFuture<'_, Result<Option<String>, String>> {
+        Box::pin(async {
+            let mut n = self.saved.lock().unwrap();
+            *n += 1;
+            Ok(Some(format!("files-{n}")))
+        })
+    }
+
+    fn restore<'a>(&'a self, saved: &'a str) -> BoxFuture<'a, Result<sqwrt_core::Restored, String>> {
+        Box::pin(async move {
+            self.restored.lock().unwrap().push(saved.to_owned());
+            Ok(sqwrt_core::Restored { before: format!("before-{saved}"), changed: vec!["src/a.rs".into()] })
+        })
+    }
+}
+
+/// Keeps the lengths a session was rewound to.
+#[derive(Default)]
+struct Rewinds(Mutex<Vec<usize>>);
+
+impl Journal for Rewinds {
+    fn record(&self, _: SessionId, _: &Message) {}
+
+    fn rewound(&self, _: SessionId, len: usize) {
+        self.0.lock().unwrap().push(len);
+    }
+}
+
+/// The next event that is not a usage report.
+async fn after_usage(rx: &mut UnboundedReceiver<Event>) -> EventKind {
+    loop {
+        match next_any(rx).await {
+            EventKind::Usage { .. } | EventKind::Tokens { .. } => continue,
+            ev => return ev,
+        }
+    }
+}
+
+#[tokio::test]
+async fn rewind_forgets_the_conversation_and_puts_the_files_back() {
+    let journal = Arc::new(Rewinds::default());
+    let saves = Arc::new(Saves::default());
+    let reply = |t: &str| vec![text(t), done(StopReason::EndTurn)];
+    let (mut a, requests) = agent(vec![reply("one"), reply("two"), reply("three"), reply("four")], Some(journal.clone()));
+    a.checkpoints = Some(saves.clone());
+    let (tx, mut rx) = unbounded_channel();
+    let s = a.spawn(tx, None);
+    next(&mut rx).await;
+    let prompt = |t: &str| Op::UserInput { text: t.into(), images: vec![] };
+
+    s.ops.send(prompt("first")).unwrap();
+    assert!(until_turn_end_all(&mut rx).await.contains(&EventKind::Checkpoint { id: 0, files: true, note: None }));
+    s.ops.send(prompt("second")).unwrap();
+    assert!(until_turn_end_all(&mut rx).await.contains(&EventKind::Checkpoint { id: 1, files: true, note: None }));
+
+    // Back to before "second": its exchange is forgotten, the files of then return.
+    s.ops.send(Op::Rewind { checkpoint: 1, conversation: true, files: true }).unwrap();
+    let files = Some(vec!["src/a.rs".to_owned()]);
+    assert_eq!(after_usage(&mut rx).await, EventKind::Rewound { id: 1, conversation: true, files: files.clone(), undo: Some(2) });
+    assert_eq!(*saves.restored.lock().unwrap(), ["files-2"], "what was saved at the second prompt");
+    assert_eq!(*journal.0.lock().unwrap(), [2], "the first prompt and its answer remain");
+    s.ops.send(Op::Rewind { checkpoint: 1, conversation: true, files: false }).unwrap();
+    assert!(matches!(after_usage(&mut rx).await, EventKind::Error { .. }), "a point gone back past is gone");
+
+    s.ops.send(prompt("again")).unwrap();
+    until_turn_end(&mut rx).await;
+    let sent: Vec<String> = requests.lock().unwrap()[2].messages.iter().map(texts).collect();
+    assert_eq!(sent, ["first", "one", "again"]);
+
+    // Files alone: the conversation stays, and the model is told they changed under it.
+    s.ops.send(Op::Rewind { checkpoint: 0, conversation: false, files: true }).unwrap();
+    assert_eq!(after_usage(&mut rx).await, EventKind::Rewound { id: 0, conversation: false, files: files.clone(), undo: Some(4) });
+    // Undoing that: the files as they were just before it.
+    s.ops.send(Op::Rewind { checkpoint: 4, conversation: false, files: true }).unwrap();
+    assert_eq!(after_usage(&mut rx).await, EventKind::Rewound { id: 4, conversation: false, files, undo: Some(5) });
+    assert_eq!(saves.restored.lock().unwrap().last().unwrap(), "before-files-1");
+    s.ops.send(prompt("and now")).unwrap();
+    until_turn_end(&mut rx).await;
+    let reqs = requests.lock().unwrap();
+    assert_eq!(reqs[3].messages.len(), 5);
+    assert!(texts(reqs[3].messages.last().unwrap()).contains("put the project's files back"));
+}
+
+#[tokio::test]
+async fn a_compaction_leaves_only_the_files_to_go_back_to() {
+    let reply = |t: &str| vec![text(t), done(StopReason::EndTurn)];
+    let (mut a, _) = agent(vec![reply("one"), reply("SUMMARY")], None);
+    a.checkpoints = Some(Arc::new(Saves::default()));
+    let (tx, mut rx) = unbounded_channel();
+    let s = a.spawn(tx, None);
+    next(&mut rx).await;
+    s.ops.send(Op::UserInput { text: "first".into(), images: vec![] }).unwrap();
+    until_turn_end(&mut rx).await;
+    s.ops.send(Op::Compact { focus: None }).unwrap();
+    until_turn_end(&mut rx).await;
+
+    s.ops.send(Op::Rewind { checkpoint: 0, conversation: true, files: true }).unwrap();
+    assert!(matches!(after_usage(&mut rx).await, EventKind::Error { message } if message.contains("compacted")));
+    s.ops.send(Op::Rewind { checkpoint: 0, conversation: false, files: true }).unwrap();
+    assert!(matches!(after_usage(&mut rx).await, EventKind::Rewound { conversation: false, files: Some(_), .. }));
 }

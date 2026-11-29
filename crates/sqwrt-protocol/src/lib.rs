@@ -53,6 +53,10 @@ pub enum Op {
     /// Summarize the conversation now and continue from the summary;
     /// `focus` says what the summary should keep in particular.
     Compact { focus: Option<String> },
+    /// Go back to how things stood before the prompt of `checkpoint`:
+    /// forget the conversation from that prompt on, put the project's files
+    /// back as they were, or both.
+    Rewind { checkpoint: u32, conversation: bool, files: bool },
 }
 
 /// How tool calls get permission.
@@ -167,6 +171,29 @@ pub enum EventKind {
         attempt: u32,
         of: u32,
         reason: String,
+    },
+    /// A prompt is about to join the conversation; [`Op::Rewind`] can come
+    /// back to this point by `id`.
+    Checkpoint {
+        id: u32,
+        /// Whether the project's files were saved with it.
+        files: bool,
+        /// Why they were not, when saving them failed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        note: Option<String>,
+    },
+    /// The session went back to a checkpoint.
+    Rewound {
+        id: u32,
+        /// The conversation from that prompt on is gone.
+        conversation: bool,
+        /// The files that were put back; None when files were not asked for.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        files: Option<Vec<String>>,
+        /// A checkpoint of the files as they were just before, when any
+        /// changed: going back to it undoes this.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        undo: Option<u32>,
     },
     /// The conversation is being summarized to free context.
     Compacting,

@@ -12,6 +12,7 @@ use sqwrt_llm::{Message, Provider};
 use sqwrt_providers::{Pool, Store};
 use sqwrt_tools::{Sandbox, ToolContext, ToolRegistry};
 
+use crate::checkpoints::Shadow;
 use crate::context::{Context, Remember};
 use crate::hooks::HookRunner;
 use crate::sandbox::Off;
@@ -95,6 +96,10 @@ impl Journal for Journals {
     fn aborted(&self, session: SessionId, reason: &str) {
         self.0.iter().for_each(|j| j.aborted(session, reason));
     }
+
+    fn rewound(&self, session: SessionId, len: usize) {
+        self.0.iter().for_each(|j| j.rewound(session, len));
+    }
 }
 
 /// Connect to the MCP servers configured for `cwd`, in the background; to
@@ -138,6 +143,7 @@ pub fn build(resolver: Arc<StoreResolver>, shared: &Shared, model_ref: &str, cwd
         Arc::new(sessions(&resolver.store, &cwd)),
         Arc::new(trail(&resolver.store, &cwd)),
     ])));
+    agent.checkpoints = Shadow::for_dir(resolver.store.dir(), &cwd).map(|s| Arc::new(s) as Arc<dyn sqwrt_core::Checkpoints>);
     agent.resolver = Some(resolver.clone());
 
     let defs = crate::agents::discover(resolver.store.dir(), &cwd);
@@ -227,6 +233,7 @@ fn assemble(
         context_window: None,
         hooks: Some(shared.hooks.clone()),
         approved: Default::default(),
+        checkpoints: None,
     }
 }
 
@@ -286,6 +293,7 @@ mod tests {
         let system = agent.system.as_deref().unwrap();
         assert!(system.contains("# Trail") && system.contains("- src/agent.rs · edited 1×"), "{system}");
         assert!(agent.tools.get("mark_dead_end").is_some());
+        assert!(agent.checkpoints.is_some(), "in a repository the files are saved for /rewind");
 
         // One journal feeds both the transcript and the trail.
         let session = SessionId::new();

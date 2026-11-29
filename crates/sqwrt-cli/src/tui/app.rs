@@ -35,7 +35,7 @@ use crate::providers::{
 pub const APPROVAL_CHOICES: [ApprovalDecision; 3] =
     [ApprovalDecision::Approve, ApprovalDecision::ApproveForSession, ApprovalDecision::Deny];
 
-pub const COMMANDS: [(&str, &str); 15] = [
+pub const COMMANDS: [(&str, &str); 16] = [
     ("/model", "switch model"),
     ("/effort", "how hard the model thinks (ctrl+t)"),
     ("/providers", "add and manage providers"),
@@ -50,6 +50,7 @@ pub const COMMANDS: [(&str, &str); 15] = [
     ("/agents", "subagents the model can hand work to"),
     ("/mcp", "MCP servers and their tools"),
     ("/hooks", "commands run at points of the agent loop"),
+    ("/rewind", "go back to before a prompt: conversation, files or both"),
     ("/quit", "exit"),
 ];
 
@@ -114,6 +115,20 @@ pub struct Entry {
     pub rev: u64,
 }
 
+/// A point `/rewind` can go back to.
+#[derive(Clone)]
+pub struct Mark {
+    /// The core's name for it.
+    pub id: u32,
+    /// The prompt it stands before, as an index into the transcript; None
+    /// for the files as the last rewind found them.
+    pub entry: Option<usize>,
+    /// What was typed, to show and to put back in the prompt.
+    pub text: String,
+    /// The project's files were saved with it.
+    pub files: bool,
+}
+
 pub enum EntryKind {
     Welcome,
     User(String),
@@ -168,6 +183,8 @@ pub enum Overlay {
     Agents(Vec<sqwrt_core::AgentDef>, usize),
     /// Hooks; the selected row.
     Hooks(usize),
+    /// Points to go back to, newest first; the selected row.
+    Rewind(usize),
     /// Keys and commands; the selected command row.
     Help(usize),
 }
@@ -269,6 +286,11 @@ pub struct App {
     pub side: Option<bool>,
     /// Side panel sections folded by a click on their header.
     pub folded: Vec<Section>,
+    /// The session's points to go back to, oldest first.
+    pub marks: Vec<Mark>,
+    /// Where this session's own prompts begin in the transcript: past the
+    /// welcome, and past what a resume replayed.
+    marks_from: usize,
     /// The terminal's width at the last frame.
     pub width: u16,
     /// When the current session began, for its title until the first prompt.
@@ -340,6 +362,8 @@ impl App {
             sign_in: None,
             side: None,
             folded: Vec::new(),
+            marks: Vec::new(),
+            marks_from: 1,
             width: 0,
             started: SystemTime::now(),
         };
@@ -695,6 +719,8 @@ impl App {
         self.session = None; // dropping the handle ends the old session
         self.started = SystemTime::now();
         self.entries.truncate(1);
+        self.marks.clear();
+        self.marks_from = 1;
         self.context = None;
         self.spent = Tokens::default();
         self.cost = None;
@@ -821,6 +847,51 @@ impl App {
             EventKind::HookNote { event, text, is_error } => {
                 let level = if is_error { Level::Error } else { Level::Info };
                 self.notice(format!("{event} hook: {text}"), level);
+            }
+            EventKind::Checkpoint { id, files, note } => {
+                if let Some(why) = note {
+                    self.toast(format!("files not saved for /rewind: {why}"), Level::Error);
+                }
+                // It stands before the first prompt that has no mark yet.
+                let from = self.marks.iter().rev().find_map(|m| m.entry).map_or(self.marks_from, |e| e + 1);
+                let prompt = self.entries.iter().enumerate().skip(from).find_map(|(i, e)| match &e.kind {
+                    EntryKind::User(text) => Some((i, text.clone())),
+                    _ => None,
+                });
+                if let Some((entry, shown)) = prompt {
+                    // Without the lines that name its attachments.
+                    let text = shown.lines().filter(|l| !l.starts_with(IMAGE_MARK)).collect::<Vec<_>>().join("\n");
+                    self.marks.push(Mark { id, entry: Some(entry), text, files });
+                }
+            }
+            EventKind::Rewound { id, conversation, files, undo } => {
+                if conversation {
+                    if let Some(Mark { entry: Some(entry), text, .. }) = self.marks.iter().find(|m| m.id == id).cloned() {
+                        self.entries.truncate(entry);
+                        self.cache.truncate(entry);
+                        self.selection = None;
+                        self.scroll = 0;
+                        // What was asked there is ready to be asked differently.
+                        if self.input.is_empty() {
+                            self.input.set(text);
+                        }
+                    }
+                    self.marks.retain(|m| m.id < id);
+                }
+                // One way back from a rewind is enough.
+                self.marks.retain(|m| m.entry.is_some());
+                if let Some(id) = undo {
+                    self.marks.push(Mark { id, entry: None, text: String::new(), files: true });
+                }
+                self.toast(
+                    match files.map(|f| f.len()) {
+                        None => "went back · the files are as they were".to_owned(),
+                        Some(0) => "went back · no file had changed".to_owned(),
+                        Some(1) => "went back · 1 file put back · /rewind undoes it".to_owned(),
+                        Some(n) => format!("went back · {n} files put back · /rewind undoes it"),
+                    },
+                    Level::Info,
+                );
             }
             EventKind::Error { message } => {
                 self.flash(Mood::Sad);
@@ -1424,6 +1495,7 @@ impl App {
             "/clear" => self.new_session(),
             "/compact" => self.compact(arg),
             "/resume" => self.open_sessions(),
+            "/rewind" => self.open_rewind(),
             "/expand" => self.expand_tools = !self.expand_tools,
             "/help" => self.overlay = Some(Overlay::Help(0)),
             "/memory" => self.open_memory(),
@@ -1801,6 +1873,46 @@ impl App {
         }
     }
 
+    // ── rewind ──────────────────────────────────────────────────────────
+
+    fn open_rewind(&mut self) {
+        if self.busy() {
+            return self.toast("wait for the turn to end, or stop it with esc, then /rewind", Level::Info);
+        }
+        if self.marks.is_empty() {
+            return self.toast("nothing to go back to yet", Level::Info);
+        }
+        self.overlay = Some(Overlay::Rewind(0));
+    }
+
+    fn on_rewind_key(&mut self, key: KeyEvent) {
+        let n = self.marks.len();
+        let Some(Overlay::Rewind(sel)) = &mut self.overlay else { return };
+        match key.code {
+            KeyCode::Esc => self.overlay = None,
+            KeyCode::Up => *sel = sel.saturating_sub(1),
+            KeyCode::Down => *sel = (*sel + 1).min(n.saturating_sub(1)),
+            KeyCode::Enter => self.rewind(true, true),
+            KeyCode::Char('c') => self.rewind(true, false),
+            KeyCode::Char('f') => self.rewind(false, true),
+            _ => {}
+        }
+    }
+
+    /// Go back to the selected point, as far as it allows of what was asked.
+    fn rewind(&mut self, conversation: bool, files: bool) {
+        let Some(Overlay::Rewind(sel)) = self.overlay else { return };
+        let Some(mark) = self.marks.iter().rev().nth(sel) else { return };
+        let (conversation, files) = (conversation && mark.entry.is_some(), files && mark.files);
+        if !conversation && !files {
+            let missing = if mark.entry.is_some() { "the files were not saved at that point" } else { "that point holds files only" };
+            return self.toast(missing, Level::Info);
+        }
+        let checkpoint = mark.id;
+        self.overlay = None;
+        self.send(Op::Rewind { checkpoint, conversation, files });
+    }
+
     // ── mcp ─────────────────────────────────────────────────────────────
 
     fn open_mcp(&mut self) {
@@ -1922,6 +2034,8 @@ impl App {
         for kind in replay(&history) {
             self.push(kind);
         }
+        self.marks.clear();
+        self.marks_from = self.entries.len();
         let prompts = history.iter().filter_map(crate::sessions::prompt).count();
         let s = if prompts == 1 { "" } else { "s" };
         self.toast(format!("resumed · {prompts} prompt{s}"), Level::Info);
@@ -2259,6 +2373,7 @@ impl App {
             Some(Overlay::Mcp(_)) => self.on_mcp_key(key),
             Some(Overlay::Agents(..)) => self.on_agents_key(key),
             Some(Overlay::Hooks(_)) => self.on_hooks_key(key),
+            Some(Overlay::Rewind(_)) => self.on_rewind_key(key),
             None => {}
         }
     }
@@ -2316,6 +2431,9 @@ impl App {
                 Some(Overlay::Skills(sel)) => {
                     *sel = sel.saturating_add_signed(scroll).min(self.skills.len().saturating_sub(1));
                 }
+                Some(Overlay::Rewind(sel)) => {
+                    *sel = sel.saturating_add_signed(scroll).min(self.marks.len().saturating_sub(1));
+                }
                 Some(Overlay::Mcp(sel)) => {
                     *sel = sel.saturating_add_signed(scroll).min(self.mcp.servers().len().saturating_sub(1));
                 }
@@ -2366,6 +2484,7 @@ impl App {
                         | Some(Overlay::Skills(sel))
                         | Some(Overlay::Mcp(sel))
                         | Some(Overlay::Hooks(sel))
+                        | Some(Overlay::Rewind(sel))
                         | Some(Overlay::Agents(_, sel)) => *sel = i,
                         Some(Overlay::Sessions(p)) => p.selected = i,
                         Some(Overlay::Memory { selected, confirm }) if *selected != i => (*selected, *confirm) = (i, false),
