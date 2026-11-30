@@ -1,0 +1,40 @@
+                                                                                                           ╭──────────────────────────────╮
+      ▄██▄       ▄█▀▀▀▀ ▄█▀▀█▄ ██   ██ ██▀▀█▄ ▀▀██▀▀                                                       │ new session                  │
+    ▄██████▄      ▀▀▀█▄ ██  ██ ██ █ ██ ██▀██    ██                                                         │ started just now             │
+    ▀██████▀     ▄▄▄▄█▀ ▀█▄▀█▄ ▀██▀██▀ ██  ██   ██    vX.Y.Z                                               │                              │
+                                                                                                           │ Context                      │
+  or/claude · /tmp/sqwrt-snapshots/extensions/project                                                      │ nothing sent yet             │
+  2 MCP servers · 2 skills · 2 hooks                                                                       │                              │
+  /help for commands · ctrl+k goes╭ extensions ───────────────────────────────────────────────────── esc ╮ │ ▼ MCP                    1/2 │
+                                  │                                                                      │ │ ● fake             connected │
+                                  │  Servers 2   Skills 2   Agents 2   Hooks 2   Discover                │ │ ● gone                 error │
+                                  │  / files                                                             │ │                              │
+                                  │                                                                      │ │                              │
+                                  │  from /tmp/sqwrt-snapshots/discover/source                           │ │                              │
+                                  │                                                                      │ │                              │
+                                  │    review  2 files, 1 script                                         │ │                              │
+                                  │        Review the current diff                                       │ │                              │
+                                  │        → /tmp/sqwrt-snapshots/extensions/home/skills/review          │ │                              │
+                                  │                                                                      │ │                              │
+                                  │  A skill is instructions the model follows, and may bring scripts    │ │                              │
+                                  │  it runs.                                                            │ │                              │
+                                  │                                                                      │ │                              │
+                                  │                                                                      │ │                              │
+                                  │                                                                      │ │                              │
+                                  │                                                                      │ │                              │
+                                  │                                                                      │ │                              │
+                                  │                                                                      │ │                              │
+                                  │                                                                      │ │                              │
+                                  │                                                                      │ │                              │
+                                  │                                                                      │ │                              │
+                                  │                                                                      │ │                              │
+                                  │  enter install · esc back                                            │ │                              │
+                                  │                                                                      │ │                              │
+                                  ╰──────────────────────────────────────────────────────────────────────╯ │                              │
+                                                                                                           │                              │
+                                                                                                           │                              │
+                                                                                                           │                              │
+ ╭───────────────────────────────────────────────────────────────────────────────────────────────────────╮ │                              │
+ │ › ask anything  ·  / for commands                                                                     │ │                              │
+ ╰───────────────────────────────────────────────────────────────────────────────────────────────────────╯ ╰──────────────────────────────╯
+  /help · shift+tab mode                                                                                                         or/claude

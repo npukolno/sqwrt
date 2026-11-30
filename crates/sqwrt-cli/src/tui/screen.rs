@@ -1,0 +1,560 @@
+//! The one popup for everything that comes as a list: tabs across the top,
+//! a filter, rows in sections, and what is known about the selected row
+//! underneath. What the rows are is `tabs`' business and what their keys
+//! do is `app::screens`'; this is the frame they share, so every list
+//! moves, filters and scrolls the same way.
+
+use std::cell::Cell as Scroll;
+
+use ratatui::style::Style;
+use ratatui::text::{Line, Span};
+use sqwrt_protocol::SessionId;
+use unicode_width::UnicodeWidthStr;
+
+use super::app::Hit;
+use super::keymap::{self, Place};
+use super::popup::{Body, cut, dim, item, marker};
+use super::theme::{self, *};
+use crate::context::Scope;
+use crate::market;
+use crate::sessions::Summary;
+use crate::trail::Kind as Failure;
+
+/// A column other than the last is no wider than this.
+const COLUMN_MAX: usize = 24;
+/// Lines about the selected row under the list.
+pub const DETAIL_LINES: usize = 3;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Kind {
+    /// What the agent is extended with: `/mcp`, `/skills`, `/agents`, `/hooks`.
+    Extensions,
+    /// What was said and learned here: `/resume`, `/rewind`, `/memory`, `/trail`.
+    Past,
+    /// What runs beside the conversation: `/tasks`.
+    Tasks,
+    Help,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Tab {
+    Servers,
+    Skills,
+    Agents,
+    Hooks,
+    Discover,
+    History,
+    Memory,
+    Subagents,
+    Shells,
+    Commands,
+    Keys,
+}
+
+impl Kind {
+    pub fn title(self) -> &'static str {
+        match self {
+            Kind::Extensions => "extensions",
+            Kind::Past => "resume",
+            Kind::Tasks => "tasks",
+            Kind::Help => "help",
+        }
+    }
+
+    pub fn tabs(self) -> &'static [Tab] {
+        match self {
+            Kind::Extensions => &[Tab::Servers, Tab::Skills, Tab::Agents, Tab::Hooks, Tab::Discover],
+            Kind::Past => &[Tab::History, Tab::Memory],
+            Kind::Tasks => &[Tab::Subagents, Tab::Shells],
+            Kind::Help => &[Tab::Commands, Tab::Keys],
+        }
+    }
+}
+
+impl Tab {
+    pub fn name(self) -> &'static str {
+        match self {
+            Tab::Servers => "Servers",
+            Tab::Skills => "Skills",
+            Tab::Agents => "Agents",
+            Tab::Hooks => "Hooks",
+            Tab::Discover => "Discover",
+            Tab::History => "History",
+            Tab::Memory => "Memory",
+            Tab::Subagents => "Subagents",
+            Tab::Shells => "Shells",
+            Tab::Commands => "Commands",
+            Tab::Keys => "Keys",
+        }
+    }
+}
+
+/// What a row stands for, and so what its keys act on.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Target {
+    /// By index in `Mcp::servers()`.
+    Server(usize),
+    /// By index in `App::skills`.
+    Skill(usize),
+    /// By index in `App::agents`.
+    Agent(usize),
+    /// By index in `HookRunner::hooks()`.
+    Hook(usize),
+    /// A point to go back to, by the core's name for it.
+    Mark(u32),
+    Session(SessionId),
+    Instructions,
+    Fact(Scope, String),
+    File(String),
+    DeadEnd(Failure, String),
+    /// By index in `COMMANDS`.
+    Command(usize),
+    /// A key, told and nothing more.
+    Key,
+    /// By index in `Discover::found`.
+    Found(usize),
+    /// A subagent's task, by the index of its card among the entries.
+    Task(usize),
+    /// A background command, by its id.
+    Shell(String),
+}
+
+impl Target {
+    /// Where its own keys are looked up; None when it has none.
+    pub fn place(&self) -> Option<Place> {
+        Some(match self {
+            Target::Server(_) => Place::Server,
+            Target::Skill(_) => Place::Skill,
+            Target::Hook(_) => Place::Hook,
+            Target::Mark(_) => Place::Mark,
+            Target::Session(_) => Place::Session,
+            Target::Fact(..) => Place::Fact,
+            Target::File(_) | Target::DeadEnd(..) => Place::Trace,
+            Target::Command(_) => Place::Command,
+            Target::Found(_) => Place::Found,
+            Target::Task(_) => Place::Task,
+            Target::Shell(_) => Place::Shell,
+            Target::Agent(_) | Target::Instructions | Target::Key => return None,
+        })
+    }
+}
+
+pub enum Cell {
+    /// What the row is called: bold on the selected row.
+    Name(String),
+    Text(String, Style),
+}
+
+impl Cell {
+    pub fn dim(text: impl Into<String>) -> Self {
+        Cell::Text(text.into(), theme::fg(MUTED))
+    }
+
+    fn text(&self) -> &str {
+        match self {
+            Cell::Name(t) | Cell::Text(t, _) => t,
+        }
+    }
+
+    fn span(&self, text: String, selected: bool) -> Span<'static> {
+        match self {
+            Cell::Name(_) => item(text, selected),
+            Cell::Text(_, style) => Span::styled(text, *style),
+        }
+    }
+}
+
+pub struct Row {
+    pub target: Target,
+    /// Drawn as it is before the cells: a status glyph, a bar.
+    pub lead: Vec<Span<'static>>,
+    /// Columns, lined up within the section; the last takes the room left.
+    pub cells: Vec<Cell>,
+    /// Dim, at the right edge.
+    pub tag: String,
+}
+
+impl Row {
+    pub fn new(target: Target, cells: Vec<Cell>) -> Self {
+        Self { target, lead: Vec::new(), cells, tag: String::new() }
+    }
+
+    pub fn tag(mut self, tag: impl Into<String>) -> Self {
+        self.tag = tag.into();
+        self
+    }
+
+    pub fn lead(mut self, lead: Vec<Span<'static>>) -> Self {
+        self.lead = lead;
+        self
+    }
+
+    fn matches(&self, terms: &[String]) -> bool {
+        let hay = self.cells.iter().map(Cell::text).chain([self.tag.as_str()]).collect::<Vec<_>>().join(" ").to_lowercase();
+        terms.iter().all(|t| hay.contains(t.as_str()))
+    }
+}
+
+pub struct Section {
+    /// Empty for a list that needs no heading.
+    pub title: &'static str,
+    pub rows: Vec<Row>,
+    /// What to say when there is nothing in it.
+    pub empty: String,
+}
+
+impl Section {
+    pub fn new(title: &'static str, rows: Vec<Row>, empty: impl Into<String>) -> Self {
+        Self { title, rows, empty: empty.into() }
+    }
+}
+
+/// A tab's rows and everything drawn around them.
+#[derive(Default)]
+pub struct Page {
+    pub sections: Vec<Section>,
+    /// About the selected row; no more than [`DETAIL_LINES`] are shown.
+    pub detail: Vec<Line<'static>>,
+    /// What is wrong with the tab as a whole, like a file that did not parse.
+    pub errors: Vec<String>,
+    /// Why the project's part is held back, when it is: `t` lets it in.
+    pub held: Option<&'static str>,
+    /// Where the rows come from, in a line.
+    pub about: &'static str,
+    /// Shown in place of the list: something that waits for an answer,
+    /// with the place its keys are looked up in.
+    pub cover: Option<(Vec<Line<'static>>, Place)>,
+}
+
+impl Page {
+    /// Keep the rows that have every word of `query` in them.
+    pub fn filter(&mut self, query: &str) {
+        let terms: Vec<String> = query.to_lowercase().split_whitespace().map(str::to_owned).collect();
+        if terms.is_empty() {
+            return;
+        }
+        for s in &mut self.sections {
+            s.rows.retain(|r| r.matches(&terms));
+            // An empty section says why only when nothing was asked for.
+            s.empty.clear();
+        }
+        self.sections.retain(|s| !s.rows.is_empty());
+    }
+
+    pub fn rows(&self) -> impl Iterator<Item = &Row> {
+        self.sections.iter().flat_map(|s| &s.rows)
+    }
+
+    pub fn count(&self) -> usize {
+        self.rows().count()
+    }
+
+    pub fn target(&self, i: usize) -> Option<&Target> {
+        self.rows().nth(i).map(|r| &r.target)
+    }
+}
+
+/// Where one tab's list is.
+#[derive(Default)]
+pub struct List {
+    pub selected: usize,
+    pub query: String,
+    /// The filter is being typed into.
+    pub filtering: bool,
+    /// The selected row waits for a second `d` before it is forgotten.
+    pub confirm: bool,
+    /// The first line of the list in view, kept by the drawing.
+    top: Scroll<usize>,
+}
+
+impl List {
+    /// Move the selection by `by` rows within `count`.
+    pub fn step(&mut self, by: isize, count: usize) {
+        self.select(self.selected.saturating_add_signed(by), count);
+    }
+
+    pub fn select(&mut self, i: usize, count: usize) {
+        let i = i.min(count.saturating_sub(1));
+        self.confirm &= i == self.selected;
+        self.selected = i;
+    }
+
+    /// The query changed: what was selected may be gone.
+    pub fn refilter(&mut self) {
+        (self.selected, self.confirm) = (0, false);
+        self.top.set(0);
+    }
+}
+
+pub struct Screen {
+    pub kind: Kind,
+    pub tab: usize,
+    lists: Vec<List>,
+    /// This folder's saved sessions, as they were when the screen opened.
+    pub sessions: Vec<Summary>,
+    pub discover: Discover,
+}
+
+/// Something a catalog has.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Found {
+    Skill(market::skills::Listed),
+    Server(market::servers::Listed),
+}
+
+/// What installing one of them comes to.
+pub enum Offer {
+    Skills(market::skills::Offer),
+    Server(market::servers::Offer),
+}
+
+/// One found thing, looked at before it is installed.
+pub enum Looking {
+    /// Being fetched; what to say meanwhile.
+    Fetching(String),
+    At(Offer),
+    Failed(String),
+}
+
+/// The Discover tab: what the catalogs answered, and what is being looked at.
+#[derive(Default)]
+pub struct Discover {
+    pub found: Vec<Found>,
+    /// What the catalogs are being asked for right now.
+    pub asking: Option<String>,
+    /// What they were last asked for and answered.
+    pub asked: Option<String>,
+    /// What a catalog said instead of answering.
+    pub errors: Vec<String>,
+    pub looking: Option<Looking>,
+}
+
+impl Screen {
+    pub fn new(kind: Kind, tab: Tab) -> Self {
+        let tabs = kind.tabs();
+        Self {
+            kind,
+            tab: tabs.iter().position(|t| *t == tab).unwrap_or(0),
+            lists: tabs.iter().map(|_| List::default()).collect(),
+            sessions: Vec::new(),
+            discover: Discover::default(),
+        }
+        .arrived()
+    }
+
+    /// Discover with nothing found yet starts in its search box.
+    fn arrived(mut self) -> Self {
+        self.arrive();
+        self
+    }
+
+    fn arrive(&mut self) {
+        if self.current() == Tab::Discover && self.discover.found.is_empty() && self.discover.asking.is_none() {
+            self.list_mut().filtering = true;
+        }
+    }
+
+    pub fn current(&self) -> Tab {
+        self.kind.tabs()[self.tab]
+    }
+
+    pub fn list(&self) -> &List {
+        &self.lists[self.tab]
+    }
+
+    pub fn list_mut(&mut self) -> &mut List {
+        &mut self.lists[self.tab]
+    }
+
+    pub fn go(&mut self, tab: usize) {
+        if tab < self.lists.len() {
+            self.list_mut().confirm = false;
+            self.tab = tab;
+            self.arrive();
+        }
+    }
+
+    /// The next tab, or the one before, around the ends.
+    pub fn turn(&mut self, by: isize) {
+        let n = self.lists.len() as isize;
+        self.go((self.tab as isize + by).rem_euclid(n) as usize);
+    }
+
+    /// The places the next key is looked up in, the row's own first.
+    pub fn places(&self, target: Option<&Target>) -> Vec<Place> {
+        if self.current() == Tab::Discover && self.discover.looking.is_some() {
+            return vec![Place::Offer];
+        }
+        if self.list().filtering {
+            return if self.current() == Tab::Discover { vec![Place::Search, Place::Filter] } else { vec![Place::Filter] };
+        }
+        target.and_then(Target::place).into_iter().chain([Place::List]).collect()
+    }
+}
+
+/// The screen's lines, `height` of them whatever the tab holds, so the
+/// popup keeps its size from tab to tab.
+pub fn body(s: &Screen, page: &Page, counts: &[Option<usize>], width: usize, height: usize) -> Body {
+    let mut b = Body::default();
+    let list = s.list();
+
+    let tabs: Vec<(&str, String)> = s
+        .kind
+        .tabs()
+        .iter()
+        .enumerate()
+        .map(|(i, tab)| (tab.name(), counts.get(i).copied().flatten().map_or(String::new(), |n| format!(" {n}"))))
+        .collect();
+    // As far apart as the width lets them be.
+    let taken: usize = tabs.iter().map(|(name, count)| name.width() + count.width()).sum();
+    let gap = (1..=3).rev().find(|gap| taken + gap * (tabs.len() - 1) <= width).unwrap_or(1);
+    let mut bar = Vec::new();
+    let mut x = 0;
+    for (i, (name, count)) in tabs.into_iter().enumerate() {
+        let w = (name.width() + count.width()) as u16;
+        b.hits.push((0, x, w, Hit::Tab(i)));
+        let style = if i == s.tab { theme::bold(ACCENT) } else { theme::fg(TEXT) };
+        bar.extend([Span::styled(name, style), dim(count), Span::raw(" ".repeat(gap))]);
+        x += w + gap as u16;
+    }
+    b.line(Line::from(bar));
+
+    if list.filtering {
+        b.cursor = Some((2 + list.query.width() as u16, 1));
+        b.line(Line::from(vec![Span::styled("/ ", theme::fg(ACCENT)), Span::raw(list.query.clone())]));
+    } else if list.query.is_empty() {
+        b.blank();
+    } else {
+        b.line(Line::from(vec![dim("/ "), Span::raw(list.query.clone())]));
+    }
+    b.blank();
+
+    if let Some((lines, place)) = &page.cover {
+        let room = height.saturating_sub(b.lines.len() + 2);
+        for l in lines.iter().take(room) {
+            b.line(l.clone());
+        }
+        for _ in lines.len().min(room)..room {
+            b.blank();
+        }
+        b.blank();
+        b.line(Line::from(dim(keymap::hint(&[*place], width))));
+        return b;
+    }
+
+    // What goes under the list, so the list knows the room it has.
+    let mut foot: Vec<(Line<'static>, Option<Hit>)> = Vec::new();
+    for l in page.detail.iter().take(DETAIL_LINES) {
+        foot.push((l.clone(), None));
+    }
+    for e in &page.errors {
+        foot.push((Line::from(Span::styled(cut(e, width), theme::fg(ERR))), None));
+    }
+    if let Some(why) = page.held {
+        let offer = Line::from(vec![dim(format!("{why} · ")), Span::styled("t", theme::bold(ACCENT)), dim(" trust")]);
+        foot.push((offer, Some(Hit::Submit)));
+    }
+    if !foot.is_empty() {
+        foot.push((Line::default(), None));
+    }
+    let selected = page.target(list.selected);
+    let hint = if list.confirm {
+        Span::styled("press d again to forget it", theme::fg(ERR))
+    } else {
+        dim(keymap::hint(&s.places(selected), width))
+    };
+    if !page.about.is_empty() && !list.confirm {
+        foot.push((Line::from(dim(cut(page.about, width))), None));
+    }
+    foot.push((Line::from(hint), None));
+
+    let room = height.saturating_sub(b.lines.len() + foot.len() + 1).max(1);
+    let lines = list_lines(page, list.selected, width);
+    // Scroll no further than keeps the selected row, and the heading of a
+    // section's first row, in view.
+    let at = lines.iter().position(|(_, row)| *row == Some(list.selected)).unwrap_or(0);
+    let from = if at > 0 && lines[at - 1].1.is_none() { at - 1 } else { at };
+    let mut top = list.top.get().min(from).min(lines.len().saturating_sub(room));
+    if at >= top + room {
+        top = at + 1 - room;
+    }
+    list.top.set(top);
+    let shown = lines.len().min(top + room) - top;
+    // Rows out of view are counted on the blank lines around the list.
+    let hidden = |part: &[(Line<'static>, Option<usize>)]| part.iter().filter(|(_, row)| row.is_some()).count();
+    let (above, below) = (hidden(&lines[..top]), hidden(&lines[top + shown..]));
+    if above > 0 {
+        *b.lines.last_mut().expect("the blank line") = Line::from(dim(format!("  ↑ {above} more")));
+    }
+    for (line, row) in lines.into_iter().skip(top).take(room) {
+        match row {
+            Some(i) => b.row(line, Hit::Row(i)),
+            None => b.line(line),
+        }
+    }
+    for _ in shown..room {
+        b.blank();
+    }
+    b.line(Line::from(dim(if below > 0 { format!("  ↓ {below} more") } else { String::new() })));
+    for (line, hit) in foot {
+        match hit {
+            Some(hit) => b.row(line, hit),
+            None => b.line(line),
+        }
+    }
+    b
+}
+
+/// The list in full: headings, rows with their index, blanks between
+/// sections.
+fn list_lines(page: &Page, selected: usize, width: usize) -> Vec<(Line<'static>, Option<usize>)> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    if page.sections.is_empty() {
+        out.push((Line::from(dim("nothing matches")), None));
+    }
+    for (n, s) in page.sections.iter().enumerate() {
+        if n > 0 {
+            out.push((Line::default(), None));
+        }
+        if !s.title.is_empty() {
+            let count = if s.rows.is_empty() { String::new() } else { format!(" · {}", s.rows.len()) };
+            out.push((Line::from(dim(format!("{}{count}", s.title))), None));
+        }
+        if s.rows.is_empty() && !s.empty.is_empty() {
+            let indent = if s.title.is_empty() { 0 } else { 2 };
+            for l in super::wrap::wrap(Line::from(dim(s.empty.clone())), width.saturating_sub(indent), 0) {
+                let mut spans = vec![Span::raw(" ".repeat(indent))];
+                spans.extend(l.spans);
+                out.push((Line::from(spans), None));
+            }
+        }
+        // Columns before the last are as wide as their widest cell.
+        let columns = s.rows.iter().map(|r| r.cells.len().saturating_sub(1)).max().unwrap_or(0);
+        let widths: Vec<usize> = (0..columns)
+            .map(|c| s.rows.iter().filter_map(|r| r.cells.get(c).filter(|_| c + 1 < r.cells.len())).map(|c| c.text().width()).max().unwrap_or(0).min(COLUMN_MAX))
+            .collect();
+        for r in &s.rows {
+            let sel = i == selected;
+            let mut spans = vec![marker(sel)];
+            spans.extend(r.lead.iter().cloned());
+            let last = r.cells.len().saturating_sub(1);
+            for (c, cell) in r.cells.iter().enumerate().take(last) {
+                let w = widths[c];
+                spans.push(cell.span(format!("{:<w$}  ", cut(cell.text(), w)), sel));
+            }
+            let used: usize = spans.iter().map(|s| s.content.width()).sum();
+            let tag = if r.tag.is_empty() { 0 } else { r.tag.width() + 2 };
+            let room = width.saturating_sub(used + tag);
+            if let Some(cell) = r.cells.get(last) {
+                spans.push(cell.span(format!("{:<room$}", cut(cell.text(), room)), sel));
+            }
+            if tag > 0 {
+                spans.push(dim(format!("  {}", r.tag)));
+            }
+            out.push((Line::from(spans), Some(i)));
+            i += 1;
+        }
+    }
+    out
+}

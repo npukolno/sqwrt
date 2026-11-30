@@ -1,0 +1,24 @@
+
+  ╭ extensions ───────────────────────────────────── esc ╮
+  │                                                      │
+  │  Servers 2  Skills 2  Agents 2  Hooks 2  Discover    │
+  │                                                      │
+  │                                                      │
+  │  › Stop        *     notify-send done          user  │
+  │    PreToolUse  Bash  ./scripts/guar…  project · off  │
+  │                                                      │
+  │                                                      │
+  │                                                      │
+  │                                                      │
+  │                                                      │
+  │                                                      │
+  │                                                      │
+  │  notify-send done                                    │
+  │  timeout 60s                                         │
+  │  project hooks run repo code, so they are off · t t  │
+  │                                                      │
+  │  from .sqwrt/settings.json and ~/.config/sqwrt/set…  │
+ ╭│  f filter · ← → tabs · esc close                     │╮
+ ││                                                      ││
+ ╰╰──────────────────────────────────────────────────────╯╯
+  /help · shift+tab mode                         or/claude

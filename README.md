@@ -58,25 +58,50 @@ the new window is compacted first.
 model, and you are in. Dialogs are popups; everything can be clicked, rows
 follow the mouse and the wheel scrolls.
 
+Things that come as lists share three screens with tabs: **extensions**
+(servers, skills, subagents, hooks, and Discover to find and install more),
+**resume** (History: this session's prompts to go back to and the folder's
+other sessions; Memory: instructions, remembered facts and the trail) and
+**tasks** (subagents at work, commands in the background). Every list works
+the same: ↑↓, pgup/pgdn and home/end move, ← → (or a digit) change the tab,
+`f` filters, enter does what the row is for, esc takes back one step at a
+time. The line under a list tells the keys of the selected row; all of them
+are in `/help`, written from the table the keys are looked up in.
+
+Keys are bound by where they are on the keyboard, so they work with the
+Russian layout on: ctrl+л is ctrl+k, `а` in a list is `f`, `н` answers yes.
+
 | key                  | does                         |
 |----------------------|------------------------------|
 | enter                | send                         |
 | ↑ · ↓                | past prompts and commands, from every session |
 | shift+enter · ctrl+j | newline                      |
 | esc · ctrl+c         | interrupt the agent          |
+| ctrl+k               | find anything by a few letters: a command, a skill, a model, a session |
+| `@`                  | name a file of the folder, found by its letters |
+| `!command`           | run a command yourself; the model reads its output with your next prompt |
+| ctrl+g               | write the prompt in `$VISUAL` or `$EDITOR` |
 | ctrl+p · `/model`    | pick model (keeps history)   |
 | ctrl+t · `/effort`   | how hard the model thinks, kept per model |
 | `/providers`         | add providers, manage keys, strategy, models |
-| `/resume`            | pick up a past session from this folder |
+| `/new`               | start a fresh session        |
+| `/resume`            | pick up a past session from this folder; → for memory |
 | `/compact [focus]`   | summarize the conversation to free context |
 | `/rewind`            | go back to before a prompt: conversation, files or both |
+| `/diff`              | what changed in the files since the session began (`d` in `/rewind`: since that prompt) |
 | `/memory` · `# fact` | instructions and remembered facts |
 | `/trail`             | files the agent worked with, what failed |
 | `/skills` · `/name`  | list skills, run one             |
 | `/agents`            | subagents the model can start |
 | `/mcp`               | MCP servers, their tools, reconnect |
 | `/hooks`             | hooks and whether they are on |
-| ctrl+o · click       | expand tool output           |
+| `/discover`          | search skills.sh and the MCP registry, look at a find, install it |
+| `/tasks`             | subagents at work and background commands; `k` kills one |
+| `/copy` · `/export [file]` | the last reply to the clipboard · the conversation to a Markdown file |
+| alt+↑ · alt+↓        | from prompt to prompt in the transcript |
+| ctrl+f               | search the transcript        |
+| pgup · pgdn          | scroll; the prompt being answered stays pinned to the top |
+| ctrl+o · click       | expand tool output, what the model thought, and errors that came as a page of JSON |
 | ctrl+b               | side panel                   |
 | drag                 | select transcript text and copy it |
 | ctrl+v · drop a file | attach a screenshot or image  |
@@ -84,6 +109,12 @@ follow the mouse and the wheel scrolls.
 | shift+tab            | cycle the permission mode    |
 
 `sqwrt "prompt"` runs once with plain output, for scripts and pipes.
+
+A new session starts by saying where things stand: the branch, what is
+connected, and the last sessions of the folder, each a click away. The
+terminal's title tells whether sqwrt is at work or waits for you, and when
+the terminal is out of focus a notice goes to the desktop (OSC 9 and the
+bell) once it needs an answer or is done.
 
 ### Tools
 
@@ -144,7 +175,7 @@ providers' model lists; 128k is assumed when they do not say.
 `/rewind` lists this session's prompts, newest first. Enter goes back to
 before the selected one: the conversation from it on is forgotten, the
 project's files return to how they were then, and the prompt is back in the
-input to be asked differently. `c` takes back the conversation only, `f`
+input to be asked differently. `c` takes back the conversation only, `r`
 the files only; the model is then told that the files changed under it.
 
 Files are saved at every prompt, whatever changes them afterwards: the
@@ -164,8 +195,15 @@ can go back only to prompts typed since the resume.
 Paste a screenshot with ctrl+v (sqwrt reads the clipboard through
 `wl-paste` or `xclip`), or drop image files on the terminal: their paths
 arrive as a paste and are attached instead of typed. Attached pictures show
-above the prompt and go with it; backspace on an empty prompt takes the last
-one off. PNG, JPEG, GIF and WebP up to 5 MB, sent inline in every protocol.
+above the prompt as thumbnails, named `[Image #1]`, `[Image #2]` and so
+on, and go with it; backspace on an empty prompt
+takes the last one off. PNG, JPEG, GIF and WebP up to 5 MB, sent inline in
+every protocol.
+
+Pictures are drawn with the terminal's own graphics where it has them
+(kitty, sixel, iTerm2) and with half blocks elsewhere. What a tool handed
+over, a screenshot or an image it read, shows in its card, so you see what
+the agent sees; a click on any picture shows it as big as fits.
 
 Tools hand pictures over too: `read_file` on an image file shows it to the
 model, and so does an MCP tool that answers with one. A model whose list
@@ -197,6 +235,15 @@ session, with whatever is open in it. The pointer and the focus are the
 ones you use, so keep your hands off the mouse and keyboard while it
 acts: move the mouse and its click lands elsewhere, change the focus and
 what it types goes to the window you chose.
+
+### Thinking
+
+What a model shows of its thinking is in the conversation where it
+happened: `Thinking` with the seconds while it goes on, `Thought · 3.3s`
+once the answer or a tool call follows. A click opens it, ctrl+o opens all
+of them. Anthropic's thinking, `reasoning_content` of OpenAI-compatible
+servers and the summaries of the ChatGPT plan are shown; a model that keeps
+its reasoning to itself shows nothing.
 
 ### Effort
 
@@ -296,6 +343,19 @@ Servers come from the project's `.mcp.json` (at the repository root) and
 replaces a user one of the same name. `${VAR}` and `${VAR:-default}` expand
 from the environment.
 
+Servers you gave your other tools work here too: sqwrt reads the lists of
+Claude Code (`~/.claude.json`, with what it keeps for this project alone),
+Claude Desktop, Codex (`~/.codex/config.toml`), Cursor, opencode, Gemini
+CLI, Antigravity, Kiro, Windsurf, VS Code and Zed from your home folder.
+They are yours, so they start at once like sqwrt's own, and `/mcp` says
+which tool each is from. A server of sqwrt's own keeps its name over
+another tool's. Space on a server in `/mcp` turns it off, or on again,
+whichever list it is from: sqwrt writes that down in its own `mcp.json`
+(`"disabled": true` under the server's name), so it stays off the next
+time. `"others": false` beside `mcpServers` turns all of the other tools'
+off. What a repository brings for those tools
+(`.cursor/mcp.json` and the like) is not read.
+
 ```json
 { "mcpServers": {
     "files": { "command": "npx", "args": ["-y", "@modelcontextprotocol/server-filesystem", "."] },
@@ -337,6 +397,11 @@ asks. Secrets a remote server needs are written as `${VAR}`, to be read
 from the environment. `--project` writes the project's `.mcp.json`, `--as`
 picks the name. The registry lists what anyone publishes; it is not a
 review. `SQWRT_MCP_REGISTRY` points at another registry with the same API.
+
+The same from inside: `/discover` asks skills.sh and the registry for what
+you type, enter on a find shows what `add` would show, and enter there
+installs it for you (not for the project). A skill can be used at once; a
+server starts with the next sqwrt.
 
 ### Hooks
 

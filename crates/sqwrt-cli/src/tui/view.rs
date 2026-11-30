@@ -14,10 +14,11 @@ use unicode_width::UnicodeWidthStr;
 
 use sqwrt_protocol::Mode;
 
-use super::app::{APPROVAL_CHOICES, App, Cached, EntryKind, Hit, Level, ToolState};
+use super::app::{APPROVAL_CHOICES, App, Cached, EntryKind, Hit, Level, Outline, Placed, ToolState};
+use super::keymap::{self, Place};
 use super::mascot::{self, Mood, SPINNER};
 use super::theme::{self, *};
-use super::{markdown, popup, side, wrap::wrap};
+use super::{errors, markdown, pictures, popup, side, wrap::wrap};
 use crate::run::brief;
 use sqwrt_tools::builtin::{TodoStatus, todos};
 
@@ -29,6 +30,7 @@ const COMMAND_ROWS: usize = 8;
 type Hits = Vec<(Rect, Hit)>;
 
 enum Panel<'a> {
+    Find { query: &'a str, at: usize, count: usize },
     Approval { tool: &'a str, input: &'a Value, choice: usize, reason: Option<&'a str> },
     Commands { cmds: Vec<(String, String)>, choice: usize },
 }
@@ -48,8 +50,8 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     };
     // Inside the prompt box: border, a space, `› `, text.
     let text_width = column.width.saturating_sub(6) as usize;
-    // Attached pictures take a row of their own above the text.
-    let attach_row = u16::from(!app.attachments.is_empty());
+    // Attached pictures show above the text, with their names under them.
+    let attach_row = if app.attachments.is_empty() { 0 } else { pictures::ATTACHED.height + 2 };
     let input_rows = app.input.layout(text_width).0.len().clamp(1, 8) as u16 + attach_row;
     let panel_height = panel(app).map_or(0, |p| panel_height(&p, column.width));
 
@@ -72,8 +74,8 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     if let Some(p) = &panel {
         draw_panel(f, p, panel_area, &mut hits);
     }
-    let input_has_cursor = app.overlay.is_none() && !matches!(panel, Some(Panel::Approval { .. }));
-    draw_input(f, app, input, input_has_cursor);
+    let input_has_cursor = app.overlay.is_none() && !matches!(panel, Some(Panel::Approval { .. } | Panel::Find { .. }));
+    draw_input(f, app, input, input_has_cursor, &mut hits);
     draw_status(f, app, status, tiny, &mut hits);
     let popup = popup::draw(f, app, f.area(), &mut hits);
     app.hits = hits;
@@ -86,6 +88,9 @@ fn panel(app: &App) -> Option<Panel<'_>> {
     }
     if let Some((tool, input)) = app.approval() {
         return Some(Panel::Approval { tool, input, choice: app.approval_choice, reason: app.approval_reason.as_deref() });
+    }
+    if let Some(find) = &app.find {
+        return Some(Panel::Find { query: &find.query, at: find.at, count: find.count });
     }
     let cmds = app.suggestions();
     let choice = app.command_choice.min(cmds.len().saturating_sub(1));
@@ -102,10 +107,15 @@ fn draw_transcript(f: &mut Frame, app: &mut App, area: Rect, hits: &mut Hits) ->
     let mut cache = std::mem::take(&mut app.cache);
     cache.resize_with(app.entries.len(), Cached::default);
     for (i, entry) in app.entries.iter().enumerate() {
-        let animated = matches!(entry.kind, EntryKind::Welcome | EntryKind::Tool { state: ToolState::Running, .. });
+        let animated = matches!(
+            entry.kind,
+            EntryKind::Welcome | EntryKind::Tool { state: ToolState::Running, .. } | EntryKind::Thought { since: Some(_), .. }
+        );
         let c = &mut cache[i];
         if animated || c.rev != entry.rev || c.width != width || c.expand != app.expand_tools || c.lines.is_empty() {
-            *c = Cached { rev: entry.rev, width, expand: app.expand_tools, lines: entry_lines(&entry.kind, app, width) };
+            let (mut pictures, mut links) = (Vec::new(), Vec::new());
+            let lines = entry_lines(&entry.kind, app, width, &mut pictures, &mut links);
+            *c = Cached { rev: entry.rev, width, expand: app.expand_tools, lines, pictures, links };
         }
     }
     app.cache = cache;
@@ -120,6 +130,45 @@ fn draw_transcript(f: &mut Frame, app: &mut App, area: Rect, hits: &mut Hits) ->
         })
         .collect();
     let total: usize = app.cache.iter().zip(&gaps).map(|(c, g)| c.lines.len() + usize::from(*g)).sum();
+    // The line every entry begins at, and of those the user's prompts.
+    let starts: Vec<usize> = app
+        .cache
+        .iter()
+        .zip(&gaps)
+        .scan(0, |at, (c, gap)| {
+            let start = *at;
+            *at += c.lines.len() + usize::from(*gap);
+            Some(start)
+        })
+        .collect();
+    let prompts: Vec<(usize, usize)> =
+        app.entries.iter().enumerate().filter(|(_, e)| matches!(e.kind, EntryKind::User(_))).map(|(i, _)| (starts[i], i)).collect();
+    app.outline = Outline { total, height, prompts: prompts.iter().map(|(line, _)| *line).collect() };
+    // An entry asked for is brought to the top, under the line that the
+    // pinned prompt may take.
+    if let Some(line) = app.goto.take().and_then(|i| starts.get(i)) {
+        app.scroll = total.saturating_sub(height + line.saturating_sub(1));
+    }
+
+    // The lines that have what is searched for; the current one is
+    // brought to the middle when it was just moved to.
+    let query = app.find.as_ref().map(|f| f.query.to_lowercase()).filter(|q| !q.is_empty());
+    if let Some(find) = &mut app.find {
+        let found: Vec<usize> = match &query {
+            Some(q) => app
+                .cache
+                .iter()
+                .zip(&starts)
+                .flat_map(|(c, start)| c.lines.iter().enumerate().filter(|(_, l)| !finds(&text_of(l), q).is_empty()).map(move |(j, _)| start + j))
+                .collect(),
+            None => Vec::new(),
+        };
+        find.count = found.len();
+        find.at = find.at.min(found.len().saturating_sub(1));
+        if let Some(line) = found.get(find.at).filter(|_| std::mem::take(&mut find.jump)) {
+            app.scroll = total.saturating_sub(line + height.div_ceil(2));
+        }
+    }
     app.scroll = app.scroll.min(total.saturating_sub(height));
     let top = total.saturating_sub(height + app.scroll);
 
@@ -139,20 +188,64 @@ fn draw_transcript(f: &mut Frame, app: &mut App, area: Rect, hits: &mut Hits) ->
     for (y, (i, j, _)) in visible.iter().enumerate() {
         let row = |x: u16, width: u16| Rect { x: area.x + x, y: area.y + y as u16, width: width.min(area.width), height: 1 };
         match app.entries.get(*i).map(|e| &e.kind) {
-            // Tool cards open and close on click.
-            Some(EntryKind::Tool { .. }) => hits.push((row(0, area.width), Hit::Tool(*i))),
+            // Tool cards and thoughts open and close on click.
+            Some(EntryKind::Tool { .. } | EntryKind::Thought { .. }) => hits.push((row(0, area.width), Hit::Tool(*i))),
             // The mascot's rows: after the blank line, one cell in.
             Some(EntryKind::Welcome) if (1..=3).contains(j) => hits.push((row(1, mascot::WIDTH as u16), Hit::Mascot)),
             _ => {}
+        }
+        if let Some((_, hit)) = app.cache.get(*i).and_then(|c| c.links.iter().find(|(line, _)| line == j)) {
+            hits.push((row(0, area.width), *hit));
         }
     }
     let header_seen = visible.iter().any(|(i, j, _)| {
         matches!(app.entries.get(*i).map(|e| &e.kind), Some(EntryKind::Welcome)) && (1..=3).contains(j)
     });
+    // Pictures whose lines are all in view; one cut by an edge waits.
+    let shown: Vec<(Rect, usize, usize)> = visible
+        .iter()
+        .enumerate()
+        .filter_map(|(y, (i, j, _))| {
+            let p = app.cache.get(*i)?.pictures.iter().find(|p| p.line == *j)?;
+            let at = Rect { x: area.x + 7, y: area.y + y as u16, width: p.size.width, height: p.size.height };
+            (at.bottom() <= area.bottom() && at.right() <= area.right()).then_some((at, *i, p.image))
+        })
+        .collect();
     let lines: Vec<Line> = visible.into_iter().map(|(_, _, l)| l.clone()).collect();
     let rows = lines.iter().map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect()).collect();
     f.render_widget(Paragraph::new(lines), area);
+    for (at, entry, image) in shown {
+        if let Some(EntryKind::Tool { images, .. }) = app.entries.get(entry).map(|e| &e.kind)
+            && let Some(picture) = images.get(image)
+        {
+            app.pictures.draw(f, picture, at, false);
+            hits.push((at, Hit::Picture(entry, image)));
+        }
+    }
     app.transcript = (area, rows);
+    // What is searched for stands out wherever it is in view.
+    if let Some(q) = &query {
+        let buf = f.buffer_mut();
+        for (y, row) in app.transcript.1.iter().enumerate() {
+            for (x, w) in finds(row, q) {
+                for x in x..x + w {
+                    if let Some(cell) = buf.cell_mut((area.x + x, area.y + y as u16)).filter(|_| x < area.width) {
+                        cell.set_style(theme::fg(ratatui::style::Color::Black).bg(ACCENT));
+                    }
+                }
+            }
+        }
+    }
+    // The prompt the lines in view answer stays at the top once it has
+    // scrolled away, so it is plain what is being read.
+    if let Some((_, entry)) = prompts.iter().rev().find(|(line, _)| *line <= top).filter(|(line, _)| *line < top)
+        && let Some(EntryKind::User(text)) = app.entries.get(*entry).map(|e| &e.kind)
+        && height > 2
+    {
+        let first = text.lines().find(|l| !l.trim().is_empty()).unwrap_or_default().trim();
+        let pinned = format!(" › {:<w$}", popup::cut(first, width.saturating_sub(4)), w = width.saturating_sub(3));
+        f.render_widget(Paragraph::new(Span::styled(pinned, theme::button(false))), Rect { height: 1, ..area });
+    }
     // The selection is drawn reversed over whatever is there.
     if let Some(s) = app.selection.filter(|s| s.dragged) {
         let buf = f.buffer_mut();
@@ -175,9 +268,38 @@ fn draw_transcript(f: &mut Frame, app: &mut App, area: Rect, hits: &mut Hits) ->
     header_seen
 }
 
-fn entry_lines(kind: &EntryKind, app: &App, width: usize) -> Vec<Line<'static>> {
+fn text_of(line: &Line) -> String {
+    line.spans.iter().map(|s| s.content.as_ref()).collect()
+}
+
+/// Where `query`, in lower case, is in `row` whatever the case there: the
+/// column each find begins at and how many cells it takes.
+fn finds(row: &str, query: &str) -> Vec<(u16, u16)> {
+    use unicode_width::UnicodeWidthChar;
+    let mut found = Vec::new();
+    let mut col = 0;
+    for (i, c) in row.char_indices() {
+        let mut rest = row[i..].chars().flat_map(char::to_lowercase);
+        if query.chars().all(|q| rest.next() == Some(q)) {
+            let taken = row[i..].chars().take(query.chars().count()).map(|c| c.width().unwrap_or(0)).sum::<usize>();
+            found.push((col as u16, taken as u16));
+        }
+        col += c.width().unwrap_or(0);
+    }
+    found
+}
+
+/// The entry's lines; pictures it shows are put in `placed`, each over
+/// as many blank lines as it is tall, and lines that answer a click in
+/// `links`.
+fn entry_lines(kind: &EntryKind, app: &App, width: usize, placed: &mut Vec<Placed>, links: &mut Vec<(usize, Hit)>) -> Vec<Line<'static>> {
     let mut out = Vec::new();
-    let mut add = |line: Line<'static>, indent: usize| out.extend(wrap(line, width, indent));
+    let count_lines = std::cell::Cell::new(0);
+    let mut add = |line: Line<'static>, indent: usize| {
+        let before = out.len();
+        out.extend(wrap(line, width, indent));
+        count_lines.set(count_lines.get() + out.len() - before);
+    };
 
     match kind {
         EntryKind::Welcome => {
@@ -221,7 +343,40 @@ fn entry_lines(kind: &EntryKind, app: &App, width: usize) -> Vec<Line<'static>> 
                 Err(crate::sandbox::Off::Unsupported(_)) => " · no sandbox on this system",
             };
             add(Line::from(Span::styled(format!(" {model} · {}{sandbox}", home_relative(&app.cwd)), theme::fg(MUTED))), 1);
-            add(Line::from(Span::styled(" /help for commands", theme::fg(MUTED))), 1);
+            // Until something is asked: where the folder stands, what is
+            // connected, and what was last worked on here.
+            let fresh = app.title().is_none();
+            let count = |n: usize, one: &str, many: &str| (n > 0).then(|| format!("{n} {}", if n == 1 { one } else { many }));
+            let around: Vec<String> = [
+                app.branch.as_ref().map(|b| format!("on {b}")),
+                count(app.mcp.servers().len(), "MCP server", "MCP servers"),
+                count(app.skills.len(), "skill", "skills"),
+                count(app.hooks.hooks().len(), "hook", "hooks"),
+            ]
+            .into_iter()
+            .flatten()
+            .collect();
+            if fresh && !around.is_empty() {
+                add(Line::from(Span::styled(format!(" {}", around.join(" · ")), theme::fg(MUTED))), 1);
+            }
+            add(Line::from(Span::styled(" /help for commands · ctrl+k goes anywhere", theme::fg(MUTED))), 1);
+            if fresh && !app.recent.is_empty() {
+                add(Line::default(), 0);
+                add(Line::from(Span::styled(" last here", theme::fg(MUTED))), 1);
+                for (i, s) in app.recent.iter().enumerate() {
+                    let when = crate::sessions::ago(s.modified);
+                    let room = width.saturating_sub(3 + when.width() + 2);
+                    let title = popup::cut(&s.title, room);
+                    links.push((count_lines.get(), Hit::Recent(i)));
+                    add(
+                        Line::from(vec![
+                            Span::styled(format!("   {title:<room$}  "), theme::fg(TEXT)),
+                            Span::styled(when, theme::fg(MUTED)),
+                        ]),
+                        3,
+                    );
+                }
+            }
         }
         EntryKind::User(text) => {
             for (i, l) in text.lines().enumerate() {
@@ -234,6 +389,29 @@ fn entry_lines(kind: &EntryKind, app: &App, width: usize) -> Vec<Line<'static>> 
                 let mut spans = vec![Span::raw("   ")];
                 spans.extend(l.spans);
                 add(Line::from(spans), 3);
+            }
+        }
+        EntryKind::Thought { text, since, took, open } => {
+            // While it goes on: the spinner and the seconds. After: how
+            // long it took. What was thought shows when it is opened.
+            let head = match (since, took) {
+                (Some(at), _) => vec![
+                    Span::styled(format!("   {} ", SPINNER[app.tick % SPINNER.len()]), theme::fg(ACCENT)),
+                    Span::styled("Thinking", theme::bold(TEXT)),
+                    Span::styled(format!("  {}s", at.elapsed().as_secs()), theme::fg(MUTED)),
+                ],
+                (None, took) => vec![
+                    Span::styled("   ✻ ", theme::fg(MUTED)),
+                    Span::styled("Thought", theme::fg(MUTED)),
+                    Span::styled(took.map_or(String::new(), |t| format!(" · {}", lasted(t))), theme::fg(MUTED)),
+                ],
+            };
+            add(Line::from(head), 5);
+            if *open || app.expand_tools {
+                let style = theme::fg(MUTED).add_modifier(Modifier::ITALIC);
+                for l in text.trim().lines() {
+                    add(Line::from(vec![Span::styled("     │ ", theme::fg(MUTED)), Span::styled(l.to_owned(), style)]), 7);
+                }
             }
         }
         EntryKind::Tool { owner: Some(task), tool, input, state, output, open, .. } => {
@@ -253,7 +431,7 @@ fn entry_lines(kind: &EntryKind, app: &App, width: usize) -> Vec<Line<'static>> 
                     Span::styled("     ⎿ ", theme::fg(MUTED)),
                     Span::styled(format!("{icon} "), icon_style),
                     Span::styled(tool.clone(), theme::fg(MUTED)),
-                    Span::styled(format!("  {}", brief(input)), theme::fg(MUTED)),
+                    Span::styled(told(input), theme::fg(MUTED)),
                     Span::styled(if *state == ToolState::Running { "  (esc to cancel)" } else { "" }, theme::fg(MUTED)),
                 ]),
                 11,
@@ -267,7 +445,7 @@ fn entry_lines(kind: &EntryKind, app: &App, width: usize) -> Vec<Line<'static>> 
                 }
             }
         }
-        EntryKind::Tool { tool, input, state, output, open, call_id, .. } => {
+        EntryKind::Tool { tool, input, state, output, open, call_id, images, .. } => {
             let expanded = app.expand_tools || *open;
             let failed = matches!(state, ToolState::Done { ok: false });
             let done = matches!(state, ToolState::Done { .. });
@@ -280,7 +458,7 @@ fn entry_lines(kind: &EntryKind, app: &App, width: usize) -> Vec<Line<'static>> 
             let mut header = vec![
                 Span::styled(format!("   {icon} "), icon_style),
                 Span::styled(tool.clone(), if done { theme::fg(MUTED) } else { theme::bold(TEXT) }),
-                Span::styled(format!("  {}", brief(input)), theme::fg(MUTED)),
+                Span::styled(told(input), theme::fg(MUTED)),
             ];
             // Esc stops the turn, and with it whatever is running.
             if *state == ToolState::Running {
@@ -309,13 +487,26 @@ fn entry_lines(kind: &EntryKind, app: &App, width: usize) -> Vec<Line<'static>> 
                 header.push(Span::styled(format!("  {line_count} line{s}"), theme::fg(MUTED)));
             }
             add(Line::from(header), 7);
+            // What it saw: a screenshot, an image it read.
+            for (image, picture) in images.iter().enumerate() {
+                let size = app.pictures.size(picture, pictures::CARD, false);
+                if size.height > 0 && size.width as usize + 7 <= width {
+                    placed.push(Placed { line: count_lines.get(), image, size });
+                    (0..size.height).for_each(|_| add(Line::default(), 0));
+                }
+            }
 
+            let style = theme::fg(if failed { ERR } else { MUTED });
+            // A refusal that came as JSON is its one line.
+            if let Some(brief) = errors::of_json(output).filter(|_| failed && !expanded) {
+                add(Line::from(vec![Span::styled("     │ ", theme::fg(MUTED)), Span::styled(brief, style)]), 7);
+                return out;
+            }
             let shown = match (expanded, failed) {
                 (true, _) => line_count,
                 (false, true) => line_count.min(ERROR_PREVIEW_LINES),
                 (false, false) => 0,
             };
-            let style = theme::fg(if failed { ERR } else { MUTED });
             for l in output.lines().take(shown) {
                 add(Line::from(vec![Span::styled("     │ ", theme::fg(MUTED)), Span::styled(l.to_owned(), style)]), 7);
             }
@@ -323,12 +514,38 @@ fn entry_lines(kind: &EntryKind, app: &App, width: usize) -> Vec<Line<'static>> 
                 add(Line::from(Span::styled(format!("     │ … {} more", line_count - shown), theme::fg(MUTED))), 7);
             }
         }
-        EntryKind::Notice { text, level } => {
+        EntryKind::Notice { text, level, times } => {
             let style = theme::fg(if *level == Level::Error { ERR } else { MUTED });
-            add(Line::from(Span::styled(format!("   {text}"), style)), 3);
+            // A page of JSON reads as the line that matters in it until it
+            // is asked for in full.
+            let brief = errors::of_json(text).filter(|_| !app.expand_tools);
+            for (i, l) in brief.as_deref().unwrap_or(text).lines().enumerate() {
+                let mut spans = vec![Span::styled(format!("   {l}"), style)];
+                if i == 0 && *times > 1 {
+                    spans.push(Span::styled(format!("  ×{times}"), theme::bold(TEXT)));
+                }
+                if i == 0 && brief.is_some() {
+                    spans.push(Span::styled("  ctrl+o for all of it", theme::fg(MUTED)));
+                }
+                add(Line::from(spans), 3);
+            }
         }
     }
     out
+}
+
+/// What a call is about, set off from the tool's name; nothing for a
+/// call that takes no input.
+fn told(input: &Value) -> String {
+    Some(brief(input)).filter(|b| !b.is_empty()).map_or(String::new(), |b| format!("  {b}"))
+}
+
+/// `3.3s`, `1m 05s`.
+fn lasted(t: std::time::Duration) -> String {
+    match t.as_secs() {
+        0..60 => format!("{:.1}s", t.as_secs_f64()),
+        s => format!("{}m {:02}s", s / 60, s % 60),
+    }
 }
 
 fn home_relative(path: &std::path::Path) -> String {
@@ -353,7 +570,7 @@ pub fn mode_style(mode: Mode) -> (&'static str, ratatui::style::Color) {
     }
 }
 
-fn draw_input(f: &mut Frame, app: &App, area: Rect, show_cursor: bool) {
+fn draw_input(f: &mut Frame, app: &App, area: Rect, show_cursor: bool, hits: &mut Hits) {
     // The prompt's border wears the mode's colour.
     let block = Block::bordered().border_type(BorderType::Rounded).border_style(theme::fg(mode_style(app.mode).1));
     let inner = block.inner(area).inner(Margin { horizontal: 1, vertical: 0 });
@@ -363,13 +580,24 @@ fn draw_input(f: &mut Frame, app: &App, area: Rect, show_cursor: bool) {
     let inner = if app.attachments.is_empty() {
         inner
     } else {
-        let [chips, rest] = Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(inner);
+        // Each picture stands over its name, a line of air between them
+        // and two cells between neighbours; a click on either shows it big.
+        let [thumbs, _, names, rest] =
+            Layout::vertical([Constraint::Length(pictures::ATTACHED.height), Constraint::Length(1), Constraint::Length(1), Constraint::Min(1)])
+                .areas(inner);
         let mut spans = Vec::new();
-        for (name, _) in &app.attachments {
-            spans.push(Span::styled(format!(" {} {name} ", super::app::IMAGE_MARK), theme::button(false)));
-            spans.push(Span::raw(" "));
+        let mut x = names.x;
+        for (i, (name, image)) in app.attachments.iter().enumerate() {
+            let w = (name.width() as u16).max(pictures::ATTACHED.width).min(names.right().saturating_sub(x));
+            let column = Rect { x, y: thumbs.y, width: w, height: thumbs.height + 2 };
+            if w > 0 {
+                app.pictures.draw(f, image, Rect { height: thumbs.height, ..column }, false);
+                hits.push((column, Hit::Attachment(i)));
+            }
+            spans.push(Span::styled(format!("{name:<width$}  ", width = pictures::ATTACHED.width as usize), theme::fg(MUTED)));
+            x += w + 2;
         }
-        f.render_widget(Paragraph::new(Line::from(spans)), chips);
+        f.render_widget(Paragraph::new(Line::from(spans)), names);
         rest
     };
     let [gutter, text_area] = Layout::horizontal([Constraint::Length(2), Constraint::Min(1)]).areas(inner);
@@ -472,14 +700,18 @@ fn draw_status(f: &mut Frame, app: &App, area: Rect, tiny: bool, hits: &mut Hits
         right.push(dim(" · ".into()));
     }
     right.push(dim(model));
-    f.render_widget(Paragraph::new(Line::from(left)), area);
-    f.render_widget(Paragraph::new(Line::from(right).right_aligned()), area);
+    // The left gives way to the right: the model is always told.
+    let right = Line::from(right).right_aligned();
+    let room = area.width.saturating_sub(right.width() as u16 + 2);
+    f.render_widget(Paragraph::new(Line::from(left)), Rect { width: room, ..area });
+    f.render_widget(Paragraph::new(right), area);
 }
 
 // ── panels ──────────────────────────────────────────────────────────────
 
 fn panel_height(panel: &Panel, width: u16) -> u16 {
     let body = match panel {
+        Panel::Find { .. } => 1,
         Panel::Approval { input, reason, .. } => command_lines(input, width).len() + 2 + usize::from(reason.is_some()),
         Panel::Commands { cmds, .. } => cmds.len().min(COMMAND_ROWS),
     };
@@ -500,9 +732,24 @@ fn hint(text: &str) -> Line<'_> {
 
 fn draw_panel(f: &mut Frame, panel: &Panel, area: Rect, hits: &mut Hits) {
     match panel {
+        Panel::Find { query, at, count } => {
+            let keys = keymap::hint(&[Place::Find], area.width.saturating_sub(6) as usize);
+            let block = frame("search the transcript", false).title_bottom(hint(&keys));
+            let inner = block.inner(area).inner(Margin { horizontal: 1, vertical: 0 });
+            f.render_widget(block, area);
+            let tally = match (query.is_empty(), count) {
+                (true, _) => String::new(),
+                (false, 0) => "nothing".to_owned(),
+                (false, n) => format!("{}/{n}", at + 1),
+            };
+            f.render_widget(Paragraph::new(Line::from(vec![Span::styled("/ ", theme::fg(ACCENT)), Span::raw(query.to_string())])), inner);
+            f.render_widget(Paragraph::new(Line::from(Span::styled(tally, theme::fg(MUTED))).right_aligned()), inner);
+            f.set_cursor_position((inner.x + 2 + query.width() as u16, inner.y));
+        }
         Panel::Approval { tool, input, choice, reason } => {
             let title = format!("allow {tool}?");
-            let block = frame(&title, true).title_bottom(hint("← → choose · enter"));
+            let keys = keymap::hint(&[Place::Approval], area.width.saturating_sub(6) as usize);
+            let block = frame(&title, true).title_bottom(hint(&keys));
             let inner = block.inner(area).inner(Margin { horizontal: 1, vertical: 0 });
             f.render_widget(block, area);
             let mut lines: Vec<Line> = command_lines(input, area.width).into_iter().map(Line::raw).collect();
@@ -525,7 +772,9 @@ fn draw_panel(f: &mut Frame, panel: &Panel, area: Rect, hits: &mut Hits) {
             f.render_widget(Paragraph::new(lines), inner);
         }
         Panel::Commands { cmds, choice } => {
-            let block = frame("commands", false).title_bottom(hint("↑↓ choose · enter run · tab complete"));
+            let keys = keymap::hint(&[Place::Commands], area.width.saturating_sub(6) as usize);
+            let title = if cmds.iter().all(|(_, does)| does.is_empty()) { "files" } else { "commands" };
+            let block = frame(title, false).title_bottom(hint(&keys));
             let inner = block.inner(area).inner(Margin { horizontal: 1, vertical: 0 });
             f.render_widget(block, area);
             // A window of rows that keeps the choice in view.

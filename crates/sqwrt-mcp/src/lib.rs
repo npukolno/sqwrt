@@ -7,6 +7,7 @@ pub mod config;
 mod rpc;
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
@@ -35,6 +36,8 @@ pub enum Status {
     Connecting,
     Ready,
     Failed(String),
+    /// Turned off by the user: listed, not started.
+    Off,
 }
 
 /// How servers started as commands are confined: other people's code,
@@ -81,6 +84,8 @@ pub struct Mcp {
     /// The project's `.mcp.json` as it was read: its path and text.
     project: Option<(PathBuf, String)>,
     confine: Option<Confine>,
+    /// The user trusted the project's file, so its servers may start.
+    trusted: AtomicBool,
 }
 
 impl Mcp {
@@ -88,10 +93,18 @@ impl Mcp {
     /// user's own servers. A project's `.mcp.json` is code from the
     /// repository: its servers start only if `trusted` says yes to the
     /// file's text, and otherwise wait for [`Mcp::trust_project`]. Servers
-    /// that are commands run as `confine` says. Needs a tokio runtime.
-    pub fn start(home: &Path, cwd: &Path, confine: Option<Confine>, trusted: impl FnOnce(&str) -> bool) -> Arc<Self> {
-        let config::Loaded { servers, errors, project } = config::load(home, cwd);
-        let mcp = Self::build(servers, errors, project, cwd, confine);
+    /// that are commands run as `confine` says. With `user`, the user's home
+    /// folder, the servers other tools keep there are started as well.
+    /// Needs a tokio runtime.
+    pub fn start(
+        home: &Path,
+        cwd: &Path,
+        user: Option<&Path>,
+        confine: Option<Confine>,
+        trusted: impl FnOnce(&str) -> bool,
+    ) -> Arc<Self> {
+        let config::Loaded { servers, errors, project, off } = config::load(home, cwd, user);
+        let mcp = Self::build(servers, errors, project, off, cwd, confine);
         if mcp.project_file().is_some_and(trusted) {
             mcp.trust_project();
         }
@@ -99,18 +112,19 @@ impl Mcp {
     }
 
     pub fn with_servers(servers: Vec<ServerConfig>, errors: Vec<String>, cwd: &Path) -> Arc<Self> {
-        Self::build(servers, errors, None, cwd, None)
+        Self::build(servers, errors, None, Vec::new(), cwd, None)
     }
 
     /// [`Mcp::with_servers`], the commands among them confined.
     pub fn confined(servers: Vec<ServerConfig>, confine: Confine, cwd: &Path) -> Arc<Self> {
-        Self::build(servers, Vec::new(), None, cwd, Some(confine))
+        Self::build(servers, Vec::new(), None, Vec::new(), cwd, Some(confine))
     }
 
     fn build(
         servers: Vec<ServerConfig>,
         errors: Vec<String>,
         project: Option<(PathBuf, String)>,
+        off: Vec<String>,
         cwd: &Path,
         confine: Option<Confine>,
     ) -> Arc<Self> {
@@ -118,7 +132,11 @@ impl Mcp {
         let servers: Vec<Server> = servers
             .into_iter()
             .map(|config| Server {
-                status: if held(&config) { Status::Untrusted } else { Status::Connecting },
+                status: match () {
+                    () if off.contains(&config.name) => Status::Off,
+                    () if held(&config) => Status::Untrusted,
+                    () => Status::Connecting,
+                },
                 config,
                 conn: None,
                 tools: Vec::new(),
@@ -127,7 +145,7 @@ impl Mcp {
             })
             .collect();
         let start: Vec<usize> = (0..servers.len()).filter(|i| servers[*i].status == Status::Connecting).collect();
-        let mcp = Arc::new(Self { cwd: cwd.to_owned(), servers: Mutex::new(servers), errors, project, confine });
+        let mcp = Arc::new(Self { cwd: cwd.to_owned(), servers: Mutex::new(servers), errors, project, confine, trusted: AtomicBool::new(false) });
         for i in start {
             Self::connect(&mcp, i, 0);
         }
@@ -147,6 +165,7 @@ impl Mcp {
 
     /// Start the project's servers, as its `.mcp.json` was when it was read.
     pub fn trust_project(self: &Arc<Self>) {
+        self.trusted.store(true, Ordering::Relaxed);
         let mut servers = self.servers.lock().unwrap();
         let mut start = Vec::new();
         for (i, s) in servers.iter_mut().enumerate().filter(|(_, s)| s.status == Status::Untrusted) {
@@ -201,13 +220,45 @@ impl Mcp {
         let mut servers = self.servers.lock().unwrap();
         let Some(i) = servers.iter().position(|s| s.config.name == name) else { return };
         let s = &mut servers[i];
-        if s.status == Status::Untrusted {
+        if matches!(s.status, Status::Untrusted | Status::Off) {
             return;
         }
         s.generation += 1;
         s.status = Status::Connecting;
         s.conn = None;
         s.tools.clear();
+        let generation = s.generation;
+        drop(servers);
+        Self::connect(self, i, generation);
+    }
+
+    /// Turn a server off: its connection is dropped and its tools are gone.
+    /// Or on again: it connects, unless it is the project's and the project
+    /// is not trusted yet.
+    pub fn set_enabled(self: &Arc<Self>, name: &str, on: bool) {
+        let mut servers = self.servers.lock().unwrap();
+        let Some(i) = servers.iter().position(|s| s.config.name == name) else { return };
+        let theirs = self.project.as_ref().is_some_and(|(path, _)| *path == servers[i].config.origin);
+        let s = &mut servers[i];
+        if on != (s.status == Status::Off) {
+            return;
+        }
+        s.generation += 1;
+        s.conn = None;
+        s.tools.clear();
+        if !on {
+            s.status = Status::Off;
+            return;
+        }
+        if theirs && !self.trusted.load(Ordering::Relaxed) {
+            s.status = Status::Untrusted;
+            return;
+        }
+        if theirs {
+            // Only a trusted repository's file may read the environment.
+            s.config.transport = s.config.transport.expanded();
+        }
+        s.status = Status::Connecting;
         let generation = s.generation;
         drop(servers);
         Self::connect(self, i, generation);

@@ -147,6 +147,7 @@ pub(crate) fn parse(resp: reqwest::Response, model: String) -> BoxStream<'static
             let said = |k: &str| delta[k].as_str().filter(|t| !t.is_empty());
             if let Some(t) = said("reasoning_content").or_else(|| said("reasoning")) {
                 reasoning.push_str(t);
+                yield StreamEvent::ReasoningDelta(t.to_owned());
             }
             for tc in delta["tool_calls"].as_array().into_iter().flatten() {
                 let call = calls.entry(tc["index"].as_u64().unwrap_or(0)).or_default();
@@ -300,6 +301,9 @@ mod tests {
         assert_eq!(
             events,
             vec![
+                // As it comes for those who watch, and whole at the end to be kept.
+                Ok(StreamEvent::ReasoningDelta("let me ".into())),
+                Ok(StreamEvent::ReasoningDelta("see".into())),
                 Ok(StreamEvent::TextDelta("hi".into())),
                 Ok(StreamEvent::Usage(Tokens { input: 50, output: 5, cache_read: 40, cache_write: 0 })),
                 Ok(StreamEvent::Reasoning(Reasoning {

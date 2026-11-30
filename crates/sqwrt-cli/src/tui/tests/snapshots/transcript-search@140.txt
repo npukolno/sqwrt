@@ -1,0 +1,40 @@
+                                                                                                           ╭──────────────────────────────╮
+     ▄██▄        ▄█▀▀▀▀ ▄█▀▀█▄ ██   ██ ██▀▀█▄ ▀▀██▀▀                                                       │ why does the build fail?     │
+  ▄██▀██▀██▄      ▀▀▀█▄ ██  ██ ██ █ ██ ██▀██    ██                                                         │                              │
+  ▀████████▀     ▄▄▄▄█▀ ▀█▄▀█▄ ▀██▀██▀ ██  ██   ██    vX.Y.Z                                               │ Context                      │
+      ▄▄▄                                                                                                  │ 90k / 128k tokens        70% │
+  or/claude · /tmp/sqwrt-snapshots/transcript/project                                                      │ ━━━━━━━━━━━━━━━━━━━━──────── │
+  /help for commands · ctrl+k goes anywhere                                                                │                              │
+                                                                                                           │ ▼ Todo                   1/3 │
+  › why does the build fail?                                                                               │ ✓ read the code              │
+                                                                                                           │ ▸ write the fix              │
+    ✻ Thought · 3.3s                                                                                       │ ○ run the tests              │
+      │ The build fails somewhere.                                                                         │                              │
+      │ I should read the manifest first.                                                                  │ Spent                    91k │
+                                                                                                           │ 90k in · 1.2k out            │
+    Let me look.                                                                                           │ 40k from cache               │
+                                                                                                           │                              │
+    Plan                                                                                                   │                              │
+                                                                                                           │                              │
+    • read Cargo.toml                                                                                      │                              │
+    • run the tests                                                                                        │                              │
+                                                                                                           │                              │
+    rust                                                                                                   │                              │
+    │ fn main() {}                                                                                         │                              │
+                                                                                                           │                              │
+    ✓ todo_write  1/3 done                                                                                 │                              │
+      ☑ read the code                                                                                      │                              │
+      ▸ write the fix                                                                                      │                              │
+      ☐ run the tests                                                                                      │                              │
+                                                                                                           │                              │
+    ✓ bash  cargo build                                                                                    │                              │
+      │    Compiling sqwrt v0                                                                              │                              │
+      │     Finished dev                                                                                   │                              │
+                                                                                                     ↓ 43  │                              │
+ ╭ search the transcript ────────────────────────────────────────────────────────────────────────────────╮ │                              │
+ │ / cargo                                                                                           1/4 │ │                              │
+ ╰──────────────────────────────────────────────────────── enter next · shift+enter previous · esc close ╯ │                              │
+ ╭───────────────────────────────────────────────────────────────────────────────────────────────────────╮ │                              │
+ │ › queue a follow-up                                                                                   │ │                              │
+ ╰───────────────────────────────────────────────────────────────────────────────────────────────────────╯ ╰──────────────────────────────╯
+  ⣾ running read_file 0s · esc to stop                                                                             70% context · or/claude

@@ -1,0 +1,24 @@
+  › why does the build fail?
+      │ The build fails somewhere.
+      │ I should read the manifest first.
+
+    Let me look.
+
+    Plan
+
+    • read Cargo.toml
+    • run the tests
+
+    rust
+    │ fn main() {}
+
+    ✓ todo_write  1/3 done
+      ☑ read the code
+      ▸ write the fix                                 ↓ 53
+ ╭ search the transcript ─────────────────────────────────╮
+ │ / cargo                                            1/4 │
+ ╰───────── enter next · shift+enter previous · esc close ╯
+ ╭────────────────────────────────────────────────────────╮
+ │ › queue a follow-up                                    │
+ ╰────────────────────────────────────────────────────────╯
+  ▄██▀██▀██▄ ▄  ⣾ running read_fi  70% context · or/claude

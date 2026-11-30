@@ -1,0 +1,40 @@
+                                                                                                           ╭──────────────────────────────╮
+      ▄██▄       ▄█▀▀▀▀ ▄█▀▀█▄ ██   ██ ██▀▀█▄ ▀▀██▀▀                                                       │ new session                  │
+    ▄██████▄      ▀▀▀█▄ ██  ██ ██ █ ██ ██▀██    ██                                                         │ started just now             │
+    ▀██████▀     ▄▄▄▄█▀ ▀█▄▀█▄ ▀██▀██▀ ██  ██   ██    vX.Y.Z                                               │                              │
+                                                                                                           │ Context                      │
+  or/claude · /tmp/sqwrt-snapshots/memory/project                                                          │ nothing sent yet             │
+  /help for commands · ctrl+k goes anywhere                                                                │                              │
+                                  ╭ resume ───────────────────────────────────────────────────────── esc ╮ │                              │
+                                  │                                                                      │ │                              │
+                                  │  History   Memory                                                    │ │                              │
+                                  │                                                                      │ │                              │
+                                  │                                                                      │ │                              │
+                                  │  instructions                                                        │ │                              │
+                                  │    none — add AGENTS.md, SQWRT.md or CLAUDE.md to the project        │ │                              │
+                                  │                                                                      │ │                              │
+                                  │  remembered                                                          │ │                              │
+                                  │    nothing yet — the agent saves facts as it learns them             │ │                              │
+                                  │                                                                      │ │                              │
+                                  │  files                                                               │ │                              │
+                                  │    nothing yet — sqwrt lays the trail down as the agent reads,       │ │                              │
+                                  │    edits and fails here                                              │ │                              │
+                                  │                                                                      │ │                              │
+                                  │  dead ends                                                           │ │                              │
+                                  │                                                                      │ │                              │
+                                  │                                                                      │ │                              │
+                                  │                                                                      │ │                              │
+                                  │                                                                      │ │                              │
+                                  │                                                                      │ │                              │
+                                  │                                                                      │ │                              │
+                                  │  # fact remembers here · ## everywhere · the trail fades by itself   │ │                              │
+                                  │  f filter · ← → tabs · esc close                                     │ │                              │
+                                  │                                                                      │ │                              │
+                                  ╰──────────────────────────────────────────────────────────────────────╯ │                              │
+                                                                                                           │                              │
+                                                                                                           │                              │
+                                                                                                           │                              │
+ ╭───────────────────────────────────────────────────────────────────────────────────────────────────────╮ │                              │
+ │ › ask anything  ·  / for commands                                                                     │ │                              │
+ ╰───────────────────────────────────────────────────────────────────────────────────────────────────────╯ ╰──────────────────────────────╯
+  /help · shift+tab mode                                                                                                         or/claude

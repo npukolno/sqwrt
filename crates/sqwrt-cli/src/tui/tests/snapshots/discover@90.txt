@@ -1,0 +1,30 @@
+
+      ▄██▄       ▄█▀▀▀▀ ▄█▀▀█▄ ██   ██ ██▀▀█▄ ▀▀██▀▀
+    ▄████╭ extensions ───────────────────────────────────────────────────── esc ╮
+    ▀████│                                                                      │
+         │  Servers 2   Skills 2   Agents 2   Hooks 2   Discover                │
+  or/clau│  /                                                                   │
+  2 MCP s│                                                                      │
+  /help f│  type what you are after and press enter: skills.sh and the MCP      │
+         │  registry are asked                                                  │
+         │                                                                      │
+         │                                                                      │
+         │                                                                      │
+         │                                                                      │
+         │                                                                      │
+         │                                                                      │
+         │                                                                      │
+         │                                                                      │
+         │                                                                      │
+         │                                                                      │
+         │                                                                      │
+         │                                                                      │
+         │                                                                      │
+         │                                                                      │
+         │                                                                      │
+         │  nothing is installed before you have seen it                        │
+         │  enter search · esc clear                                            │
+ ╭───────│                                                                      │───────╮
+ │ › ask ╰──────────────────────────────────────────────────────────────────────╯       │
+ ╰──────────────────────────────────────────────────────────────────────────────────────╯
+  /help · shift+tab mode                                                       or/claude

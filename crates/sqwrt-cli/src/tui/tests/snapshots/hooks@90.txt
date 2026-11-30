@@ -1,0 +1,30 @@
+
+      ▄██▄       ▄█▀▀▀▀ ▄█▀▀█▄ ██   ██ ██▀▀█▄ ▀▀██▀▀
+    ▄████╭ extensions ───────────────────────────────────────────────────── esc ╮
+    ▀████│                                                                      │
+         │  Servers 2   Skills 2   Agents 2   Hooks 2   Discover                │
+  or/clau│                                                                      │
+  2 MCP s│                                                                      │
+  /help f│  › Stop        *     notify-send done                          user  │
+         │    PreToolUse  Bash  ./scripts/guard.sh               project · off  │
+         │                                                                      │
+         │                                                                      │
+         │                                                                      │
+         │                                                                      │
+         │                                                                      │
+         │                                                                      │
+         │                                                                      │
+         │                                                                      │
+         │                                                                      │
+         │                                                                      │
+         │                                                                      │
+         │  notify-send done                                                    │
+         │  timeout 60s                                                         │
+         │  project hooks run repo code, so they are off · t trust              │
+         │                                                                      │
+         │  from .sqwrt/settings.json and ~/.config/sqwrt/settings.json         │
+         │  f filter · ← → tabs · esc close                                     │
+ ╭───────│                                                                      │───────╮
+ │ › ask ╰──────────────────────────────────────────────────────────────────────╯       │
+ ╰──────────────────────────────────────────────────────────────────────────────────────╯
+  /help · shift+tab mode                                                       or/claude

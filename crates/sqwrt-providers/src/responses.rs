@@ -99,6 +99,11 @@ pub(crate) fn body(req: &Request, plan: bool) -> Value {
     if let Some(effort) = req.effort {
         body["reasoning"] = json!({ "effort": effort.name() });
     }
+    // As Codex asks its plan's endpoint: a summary of the thinking, to show.
+    // The API's own endpoint gives one to verified organizations only.
+    if plan {
+        body["reasoning"]["summary"] = "auto".into();
+    }
     if !req.tools.is_empty() {
         let functions: Vec<Value> = req
             .tools
@@ -180,6 +185,16 @@ pub(crate) fn parse(resp: reqwest::Response, model: String) -> BoxStream<'static
                     if let Some(t) = v["delta"].as_str().filter(|t| !t.is_empty()) {
                         yield StreamEvent::TextDelta(t.to_owned());
                     }
+                }
+                // The summary of the thinking as it is written; its parts
+                // are paragraphs.
+                "response.reasoning_summary_text.delta" | "response.reasoning_text.delta" => {
+                    if let Some(t) = v["delta"].as_str().filter(|t| !t.is_empty()) {
+                        yield StreamEvent::ReasoningDelta(t.to_owned());
+                    }
+                }
+                "response.reasoning_summary_part.added" if v["summary_index"].as_u64().is_some_and(|i| i > 0) => {
+                    yield StreamEvent::ReasoningDelta("\n\n".to_owned());
                 }
                 "response.output_item.done" if v["item"]["type"] == "reasoning" => {
                     yield StreamEvent::Reasoning(reasoning_from(&v["item"], &model));
@@ -293,7 +308,8 @@ mod tests {
         assert!(api.get("reasoning").is_none());
 
         let plan = body(&Request { effort: Some(sqwrt_llm::Effort::Max), ..request() }, true);
-        assert_eq!(plan["reasoning"], json!({ "effort": "max" }));
+        assert_eq!(plan["reasoning"], json!({ "effort": "max", "summary": "auto" }));
+        assert_eq!(body(&request(), true)["reasoning"], json!({ "summary": "auto" }), "asked for whatever the effort");
         assert!(plan.get("max_output_tokens").is_none());
         assert_eq!(plan["tools"][0]["type"], "namespace");
         assert_eq!(plan["tools"][0]["tools"][0]["name"], "bash");
@@ -345,6 +361,10 @@ mod tests {
     async fn parses_reasoning_items_and_cached_usage() {
         let sse = concat!(
             "data: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"reasoning\",\"id\":\"rs_1\",\"summary\":[]}}\n\n",
+            "data: {\"type\":\"response.reasoning_summary_part.added\",\"summary_index\":0}\n\n",
+            "data: {\"type\":\"response.reasoning_summary_text.delta\",\"summary_index\":0,\"delta\":\"a\"}\n\n",
+            "data: {\"type\":\"response.reasoning_summary_part.added\",\"summary_index\":1}\n\n",
+            "data: {\"type\":\"response.reasoning_summary_text.delta\",\"summary_index\":1,\"delta\":\"b\"}\n\n",
             "data: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"reasoning\",\"id\":\"rs_1\",\"summary\":[{\"type\":\"summary_text\",\"text\":\"a\"},{\"type\":\"summary_text\",\"text\":\"b\"}],\"encrypted_content\":\"enc\"}}\n\n",
             "data: {\"type\":\"response.output_text.delta\",\"delta\":\"hi\"}\n\n",
             "data: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":30,\"input_tokens_details\":{\"cached_tokens\":20},\"output_tokens\":4}}}\n\n",
@@ -353,6 +373,10 @@ mod tests {
         assert_eq!(
             events,
             vec![
+                // The summary as it is written, its parts as paragraphs.
+                Ok(StreamEvent::ReasoningDelta("a".into())),
+                Ok(StreamEvent::ReasoningDelta("\n\n".into())),
+                Ok(StreamEvent::ReasoningDelta("b".into())),
                 Ok(StreamEvent::Reasoning(Reasoning {
                     format: ReasoningFormat::Responses,
                     model: "gpt".into(),

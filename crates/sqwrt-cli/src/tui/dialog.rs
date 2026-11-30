@@ -6,10 +6,10 @@ use std::collections::BTreeMap;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use sqwrt_llm::Effort;
+use sqwrt_protocol::SessionId;
 use sqwrt_providers::{CATALOG, Preset, ProviderConfig, Secret, Store, Strategy};
 
 use crate::providers::mask_key;
-use crate::sessions::Summary;
 
 // ── forms ───────────────────────────────────────────────────────────────
 
@@ -363,20 +363,7 @@ impl EffortPicker {
     }
 }
 
-// ── sessions ────────────────────────────────────────────────────────────
-
-pub struct SessionPicker {
-    pub query: String,
-    pub items: Vec<Summary>,
-    pub selected: usize,
-}
-
-impl SessionPicker {
-    pub fn filtered(&self) -> Vec<&Summary> {
-        let q = self.query.to_lowercase();
-        self.items.iter().filter(|s| q.split_whitespace().all(|t| s.title.to_lowercase().contains(t))).collect()
-    }
-}
+// ── lists ───────────────────────────────────────────────────────────────
 
 /// Typing into a list's search box; true when the query changed.
 pub fn edit_query(query: &mut String, key: KeyEvent) -> bool {
@@ -414,6 +401,81 @@ impl Picker {
     }
 }
 
+// ── palette ─────────────────────────────────────────────────────────────
+
+/// What a row of the palette does when it is picked.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Pick {
+    Command(String),
+    Skill(String),
+    Model(String),
+    Session(SessionId),
+}
+
+pub struct PaletteItem {
+    /// What it is, in a word: `command`, `skill`, `model`, `session`.
+    pub kind: &'static str,
+    pub label: String,
+    pub note: String,
+    pub pick: Pick,
+}
+
+/// One box to find anything in: commands, skills, models, sessions.
+pub struct Palette {
+    pub query: String,
+    pub items: Vec<PaletteItem>,
+    pub selected: usize,
+}
+
+impl Palette {
+    /// The items the query finds, the closest first; all of them, in the
+    /// order they came, when nothing is typed.
+    pub fn matches(&self) -> Vec<&PaletteItem> {
+        if self.query.trim().is_empty() {
+            return self.items.iter().collect();
+        }
+        let words: Vec<String> = self.query.to_lowercase().split_whitespace().map(str::to_owned).collect();
+        let mut found: Vec<(i32, &PaletteItem)> = self
+            .items
+            .iter()
+            .filter_map(|item| {
+                // A name is found by its letters; what is said about it
+                // only by whole words of it, and counts for less.
+                let said = || {
+                    let note = item.note.to_lowercase();
+                    words.iter().all(|w| note.contains(w.as_str())).then_some(0)
+                };
+                Some((fuzzy(&self.query, &item.label).map(|s| s + 20).or_else(said)?, item))
+            })
+            .collect();
+        found.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
+        found.into_iter().map(|(_, item)| item).collect()
+    }
+}
+
+/// How well `query` is found in `text`: its letters in order, not
+/// necessarily next to each other. More when they are next to each other,
+/// start a word, or start the text; None when they are not all there.
+pub fn fuzzy(query: &str, text: &str) -> Option<i32> {
+    let text: Vec<char> = text.to_lowercase().chars().collect();
+    let mut score = 0;
+    let mut at = 0;
+    let mut last: Option<usize> = None;
+    for q in query.to_lowercase().chars().filter(|c| !c.is_whitespace()) {
+        let found = (at..text.len()).find(|i| text[*i] == q)?;
+        score += match last {
+            Some(l) if found == l + 1 => 8,
+            _ if found == 0 || !text[found - 1].is_alphanumeric() => 6,
+            _ => 1,
+        };
+        // Letters far apart are a weaker find.
+        score -= last.map_or(0, |l| (found - l - 1).min(4) as i32);
+        last = Some(found);
+        at = found + 1;
+    }
+    Some(score)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -437,6 +499,30 @@ mod tests {
             confirm: None,
             info: None,
         }
+    }
+
+    #[test]
+    fn the_palette_finds_letters_in_order_and_ranks_names_first() {
+        let item = |kind, label: &str, note: &str| PaletteItem { kind, label: label.into(), note: note.into(), pick: Pick::Command(label.into()) };
+        let mut p = Palette {
+            query: String::new(),
+            items: vec![
+                item("command", "/model", "switch model"),
+                item("command", "/memory", "instructions and remembered facts"),
+                item("command", "/compact", "summarize the conversation to free context"),
+                item("model", "or/claude", "Claude"),
+            ],
+            selected: 0,
+        };
+        let labels = |p: &Palette| p.matches().iter().map(|i| i.label.clone()).collect::<Vec<_>>();
+        assert_eq!(labels(&p).len(), 4, "everything, in order, while nothing is typed");
+        p.query = "mo".into();
+        assert_eq!(labels(&p), ["/model", "/memory"], "letters that touch come before ones that do not");
+        p.query = "cld".into();
+        assert_eq!(labels(&p), ["or/claude"], "letters need not touch");
+        p.query = "summ".into();
+        assert_eq!(labels(&p), ["/compact"], "what is said about it is searched too");
+        assert_eq!(fuzzy("xyz", "/model"), None);
     }
 
     #[test]

@@ -1,0 +1,30 @@
+
+     ▄██▄        ▄█▀▀▀▀ ▄█▀▀█▄ ██   ██ ██▀▀█▄ ▀▀██▀▀
+  ▄██▀██▀██▄      ▀▀▀█▄ ██  ██ ██ █ ██ ██▀██    ██
+  ▀████████▀     ▄▄▄▄█▀ ▀█▄▀█▄ ▀██▀██▀ ██  ██   ██    vX.Y.Z
+      ▄▄▄
+  or/claude · /tmp/sqwrt-snapshots/transcript/project
+  /help for commands · ctrl+k goes anywhere
+
+  › why does the build fail?
+
+    ✻ Thought · 3.3s
+      │ The build fails somewhere.
+      │ I should read the manifest first.
+
+    Let me look.
+
+    Plan
+
+    • read Cargo.toml
+    • run the tests
+
+    rust
+    │ fn main() {}                                                                  ↓ 53
+ ╭ search the transcript ───────────────────────────────────────────────────────────────╮
+ │ / cargo                                                                          1/4 │
+ ╰─────────────────────────────────────── enter next · shift+enter previous · esc close ╯
+ ╭──────────────────────────────────────────────────────────────────────────────────────╮
+ │ › queue a follow-up                                                                  │
+ ╰──────────────────────────────────────────────────────────────────────────────────────╯
+  ⣾ running read_file 0s · esc to stop                           70% context · or/claude

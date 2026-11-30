@@ -1,0 +1,200 @@
+//! Starting, switching and resuming sessions.
+
+use super::*;
+
+impl App {
+    pub(super) fn start_session(&mut self, model_ref: &str) -> bool {
+        match agent::build(self.resolver.clone(), &self.shared(), model_ref, self.cwd.clone()) {
+            Ok(mut agent) => {
+                agent.mode = self.mode;
+                self.effort = agent.effort;
+                self.shells = Some(agent.ctx.shells.clone());
+                self.session = Some(agent.spawn(self.events_tx.clone(), None));
+                self.model = Some(model_ref.to_owned());
+                self.account = None;
+                self.refresh_plan();
+                true
+            }
+            Err(e) => {
+                self.notice(format!("{e:#}"), Level::Error);
+                false
+            }
+        }
+    }
+
+    pub(super) fn new_session(&mut self) {
+        self.session = None; // dropping the handle ends the old session
+        self.started = SystemTime::now();
+        self.entries.truncate(1);
+        self.marks.clear();
+        self.marks_from = 1;
+        self.context = None;
+        self.spent = Tokens::default();
+        self.limits = None;
+        self.cost = None;
+        self.cache.clear();
+        self.turns_pending = 0;
+        self.turn_started = None;
+        self.scroll = 0;
+        self.asides.clear();
+        self.look_around();
+        if let Some(model) = self.model.clone() {
+            self.start_session(&model);
+        }
+    }
+
+    pub(super) fn send(&mut self, op: Op) {
+        if let Some(s) = &self.session {
+            let _ = s.ops.send(op);
+        }
+    }
+
+    /// Stop the turn that is running, as esc does.
+    pub fn interrupt(&mut self) {
+        if self.busy() {
+            self.send(Op::Interrupt);
+            self.toast("interrupted by `sqwrt stop`", Level::Info);
+        }
+    }
+
+    pub(super) fn select_model(&mut self, model_ref: String) {
+        if let Err(e) = self.save_default(&model_ref) {
+            self.toast(format!("could not save default model: {e:#}"), Level::Error);
+        }
+        if self.session.is_some() {
+            if let Some(note) = self.switch_note(&model_ref) {
+                self.notice(note, Level::Info);
+            }
+            self.send(Op::SetModel { model: model_ref });
+        } else if self.start_session(&model_ref) {
+            self.toast(format!("model → {model_ref}"), Level::Info);
+        }
+    }
+
+    /// What changing to `model_ref` in the middle of a conversation costs,
+    /// for the transcript; None when nothing was said yet or it is the
+    /// model already in use.
+    pub(super) fn switch_note(&self, model_ref: &str) -> Option<String> {
+        let (used, _) = self.context.filter(|(used, _)| *used > 0)?;
+        if self.model.as_deref() == Some(model_ref) {
+            return None;
+        }
+        let mut note = format!(
+            "switching to {model_ref}: it reads the conversation so far (~{} tokens) anew, at full price, since \
+             nothing of it is in its prompt cache, and the reasoning the earlier model kept is not passed on.",
+            super::super::side::tokens(used)
+        );
+        // The same limit the session compacts at, for a reply of the usual size.
+        let window = self.store.load_config().ok().and_then(|c| c.context_window(model_ref));
+        if window.is_some_and(|w| used > w / 5 * 4) {
+            note.push_str(" It is more than the new model's context holds, so it will be compacted first.");
+        }
+        Some(note)
+    }
+
+    pub(super) fn save_default(&self, model_ref: &str) -> anyhow::Result<()> {
+        let mut config = self.store.load_config()?;
+        config.default_model = Some(model_ref.to_owned());
+        self.store.save_config(&config)
+    }
+
+    /// Load a saved session, show it, and carry on talking in it.
+    pub(super) fn resume(&mut self, id: SessionId) {
+        let Some(model) = self.model.clone() else {
+            self.nudge("pick a model first — /model");
+            return self.open_models();
+        };
+        let history = match agent::sessions(&self.store, &self.cwd).load(id) {
+            Ok(h) => h,
+            Err(e) => return self.toast(format!("{e:#}"), Level::Error),
+        };
+        let mut agent = match agent::build(self.resolver.clone(), &self.shared(), &model, self.cwd.clone()) {
+            Ok(a) => a,
+            Err(e) => return self.toast(format!("{e:#}"), Level::Error),
+        };
+        agent.mode = self.mode;
+        self.effort = agent.effort;
+        self.shells = Some(agent.ctx.shells.clone());
+        self.session = Some(agent.resume(self.events_tx.clone(), id, history.clone()));
+        self.entries.truncate(1);
+        self.context = None;
+        self.spent = Tokens::default();
+        self.limits = None;
+        self.cost = None;
+        self.cache.clear();
+        self.turns_pending = 0;
+        self.turn_started = None;
+        self.scroll = 0;
+        for kind in replay(&history) {
+            self.push(kind);
+        }
+        self.marks.clear();
+        self.marks_from = self.entries.len();
+        let prompts = history.iter().filter_map(crate::sessions::prompt).count();
+        let s = if prompts == 1 { "" } else { "s" };
+        self.toast(format!("resumed · {prompts} prompt{s}"), Level::Info);
+    }
+}
+
+/// Transcript entries for a saved conversation: prompts, replies, and tool
+/// cards with their results.
+fn replay(history: &[Message]) -> Vec<EntryKind> {
+    let mut out: Vec<EntryKind> = Vec::new();
+    for m in history {
+        for block in &m.content {
+            match (m.role, block) {
+                (Role::User, ContentBlock::Text { text }) => out.push(EntryKind::User(text.clone())),
+                (Role::Assistant, ContentBlock::Text { text }) => out.push(EntryKind::Assistant(text.clone())),
+                (_, ContentBlock::ToolUse { id, name, input }) => out.push(EntryKind::Tool {
+                    call_id: id.clone(),
+                    tool: name.clone(),
+                    input: input.clone(),
+                    // Until its result shows up it never finished.
+                    state: ToolState::Done { ok: false },
+                    output: "interrupted".into(),
+                    open: false,
+                    images: Vec::new(),
+                    owner: None,
+                }),
+                // What it showed of its thinking; how long it took is not kept.
+                (_, ContentBlock::Reasoning(r)) if !r.text.trim().is_empty() => {
+                    out.push(EntryKind::Thought { text: r.text.clone(), since: None, took: None, open: false });
+                }
+                (_, ContentBlock::Reasoning(_)) => {}
+                // A picture a tool handed over shows in its card, not as one the user attached.
+                (_, ContentBlock::Image(image)) if m.content.iter().any(|b| matches!(b, ContentBlock::ToolResult { .. })) => {
+                    let result = m.content.iter().rev().find_map(|b| match b {
+                        ContentBlock::ToolResult { tool_use_id, .. } => Some(tool_use_id),
+                        _ => None,
+                    });
+                    let card = out.iter_mut().rev().find_map(|e| match e {
+                        EntryKind::Tool { call_id, images, .. } if Some(&*call_id) == result => Some(images),
+                        _ => None,
+                    });
+                    if let Some(images) = card {
+                        images.push(image.clone());
+                    }
+                }
+                (_, ContentBlock::Image(_)) => match out.last_mut() {
+                    // Numbered among the pictures of its prompt.
+                    Some(EntryKind::User(text)) => {
+                        let n = text.lines().filter(|l| l.starts_with(IMAGE_MARK)).count() + 1;
+                        text.push_str(&format!("\n{}", image_label(n)));
+                    }
+                    _ => out.push(EntryKind::User(image_label(1))),
+                },
+                (_, ContentBlock::ToolResult { tool_use_id, content, is_error }) => {
+                    let card = out.iter_mut().rev().find_map(|e| match e {
+                        EntryKind::Tool { call_id, state, output, .. } if call_id == tool_use_id => Some((state, output)),
+                        _ => None,
+                    });
+                    if let Some((state, output)) = card {
+                        *state = ToolState::Done { ok: !is_error };
+                        *output = content.clone();
+                    }
+                }
+            }
+        }
+    }
+    out
+}

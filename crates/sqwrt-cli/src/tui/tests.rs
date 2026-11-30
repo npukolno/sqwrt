@@ -7,11 +7,17 @@ use ratatui::backend::TestBackend;
 use sqwrt_providers::{Config, Credentials, ModelInfo, Protocol, ProviderConfig, Secret, Store, Strategy};
 use tokio::sync::mpsc::unbounded_channel;
 
-use super::app::{App, Entry, EntryKind, Hit, ToolState};
+use super::app::{App, Entry, EntryKind, Hit, Overlay, ToolState};
+use super::screen::{Kind, Screen, Tab};
 use super::view;
 
+mod snapshots;
+
 fn store(providers: &[(&str, &[&str], &[&str])]) -> Store {
-    let dir = std::env::temp_dir().join(format!("sqwrt-tui-test-{}-{}", std::process::id(), rand_suffix()));
+    store_at(std::env::temp_dir().join(format!("sqwrt-tui-test-{}-{}", std::process::id(), rand_suffix())), providers)
+}
+
+fn store_at(dir: std::path::PathBuf, providers: &[(&str, &[&str], &[&str])]) -> Store {
     let store = Store::at(dir);
     let mut creds = Credentials::default();
     let config = Config {
@@ -52,6 +58,8 @@ fn app(store: Store) -> App {
     let mut app = App::new(store, None, false, tx, bg).unwrap();
     // Keep tests independent of the skills and MCP servers on this machine.
     app.skills.clear();
+    app.agents.clear();
+    app.branch = None;
     app.mcp = sqwrt_mcp::Mcp::with_servers(vec![], vec![], &app.cwd);
     app.hooks = std::sync::Arc::new(crate::hooks::HookRunner::load(&app.store.dir().join("no-hooks"), &app.store.dir().join("no-project")));
     app
@@ -86,6 +94,14 @@ fn screen_sized(app: &mut App, width: u16, height: u16) -> String {
         .map(|y| (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect::<String>().trim_end().to_owned())
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+/// The open screen's tab and the row it is on.
+fn on_screen(app: &App) -> Option<(Tab, usize)> {
+    match &app.overlay {
+        Some(Overlay::Screen(s)) => Some((s.current(), s.list().selected)),
+        _ => None,
+    }
 }
 
 fn hit_spot(app: &App, want: Hit) -> (u16, u16) {
@@ -181,6 +197,7 @@ async fn approval_buttons_by_keys_and_mouse() {
             state: ToolState::AwaitingApproval,
             output: String::new(),
             open: false,
+            images: Vec::new(),
             owner: None,
         },
         rev: 0,
@@ -223,12 +240,16 @@ async fn command_suggestions_follow_arrows_and_mouse() {
     app.on_terminal(Event::Mouse(at(MouseEventKind::ScrollUp)));
     let (x, y) = hit_spot(&app, Hit::Command(7));
     click(&mut app, x, y);
-    assert!(matches!(app.overlay, Some(super::app::Overlay::Help(0))), "/help opened");
+    assert_eq!(on_screen(&app), Some((Tab::Commands, 0)), "/help opened");
     assert!(app.input.is_empty());
 
     let s = screen(&mut app);
     println!("{s}");
-    assert!(s.contains(" help ") && s.contains("› /model") && s.contains("shift+enter"));
+    assert!(s.contains(" help ") && s.contains("› /model") && s.contains("Keys"));
+    key(&mut app, KeyCode::Right);
+    let s = screen(&mut app);
+    assert!(s.contains("at the prompt") && s.contains("shift+enter  newline"), "the keys are the table's:\n{s}");
+    key(&mut app, KeyCode::Left);
     key(&mut app, KeyCode::Down);
     key(&mut app, KeyCode::Down);
     key(&mut app, KeyCode::Enter);
@@ -335,6 +356,7 @@ async fn shift_tab_cycles_permission_modes() {
             state: ToolState::AwaitingApproval,
             output: String::new(),
             open: false,
+            images: Vec::new(),
             owner: None,
         },
         rev: 0,
@@ -347,8 +369,6 @@ async fn shift_tab_cycles_permission_modes() {
 
 #[tokio::test]
 async fn hash_remembers_and_memory_popup_forgets() {
-    use super::app::Overlay;
-
     let mut app = app(store(&[]));
     typed(&mut app, "# run tests with DOCKER=1");
     key(&mut app, KeyCode::Enter);
@@ -361,20 +381,21 @@ async fn hash_remembers_and_memory_popup_forgets() {
     key(&mut app, KeyCode::Enter);
     let s = screen(&mut app);
     println!("{s}");
-    assert!(s.contains(" memory ") && s.contains("global   answer in Russian") && s.contains("project  run tests with DOCKER=1"));
+    assert!(s.contains(" resume ") && s.contains("global   answer in Russian") && s.contains("project  run tests with DOCKER=1"));
+    assert_eq!(on_screen(&app).map(|(tab, _)| tab), Some(Tab::Memory), "/memory opens the screen on its tab");
+    assert!(s.contains("› global   answer in Russian") && s.contains("d forget"), "at the first fact:\n{s}");
 
     // d asks once, then forgets the selected (global) fact.
     key(&mut app, KeyCode::Char('d'));
     assert!(screen(&mut app).contains("press d again"));
     key(&mut app, KeyCode::Char('d'));
-    assert!(matches!(app.overlay, Some(Overlay::Memory { .. })));
+    assert!(on_screen(&app).is_some(), "the screen stays open");
     let left: Vec<String> = app.memories().into_iter().map(|(_, m)| m).collect();
     assert_eq!(left, ["run tests with DOCKER=1"]);
 }
 
 #[tokio::test]
 async fn trail_popup_shows_the_trail_and_forgets() {
-    use super::app::Overlay;
     use crate::trail::{Kind, Use};
 
     let mut app = app(store(&[]));
@@ -392,9 +413,10 @@ async fn trail_popup_shows_the_trail_and_forgets() {
     key(&mut app, KeyCode::Enter);
     let s = screen(&mut app);
     println!("{s}");
-    assert!(s.contains(" trail ") && s.contains("files · 2") && s.contains("dead ends · 2"));
+    assert!(s.contains("Memory") && s.contains("files · 2") && s.contains("dead ends · 2"));
     assert!(s.contains("› ██████ src/main.rs") && s.contains("edited 1×"), "the strongest fills its bar");
-    assert!(s.contains("bash cargo test") && s.contains("note bump tokio"));
+    assert!(s.contains("bash  cargo test") && s.contains("note  bump tokio"));
+    assert!(screen_sized(&mut app, 90, 20).contains("↓ 3 more"), "rows that do not fit are counted");
 
     // The cause of the selected dead end shows under the list.
     key(&mut app, KeyCode::Down);
@@ -412,7 +434,8 @@ async fn trail_popup_shows_the_trail_and_forgets() {
     screen(&mut app);
     let (x, y) = hit_spot(&app, Hit::Row(0));
     click(&mut app, x, y);
-    assert!(matches!(app.overlay, Some(Overlay::Trail { selected: 0, confirm: false })));
+    assert_eq!(on_screen(&app), Some((Tab::Memory, 0)));
+    assert!(!screen(&mut app).contains("press d again"), "a click on another row only selects it");
 }
 
 #[tokio::test]
@@ -440,12 +463,95 @@ async fn skills_show_up_as_commands_and_run_with_their_instructions() {
     assert_eq!(app.turns_pending, 1, "sent to the model");
 
     // The popup lists them; picking one fills the prompt.
-    app.overlay = Some(super::app::Overlay::Skills(0));
+    app.overlay = Some(Overlay::Screen(Screen::new(Kind::Extensions, Tab::Skills)));
     let s = screen(&mut app);
     println!("{s}");
-    assert!(s.contains(" skills ") && s.contains("review") && s.contains("project"));
+    assert!(s.contains(" extensions ") && s.contains("Skills 1") && s.contains("review") && s.contains("project"));
     key(&mut app, KeyCode::Enter);
     assert_eq!(app.input.text(), "/review ");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// What the catalogs would answer for `query`.
+fn catalogs_answer(query: &str) -> super::app::Bg {
+    use crate::market::{servers, skills};
+    super::app::Bg::Found {
+        query: query.into(),
+        skills: Ok(vec![skills::Listed { source: "acme/skills".into(), name: "review".into(), installs: Some(1234) }]),
+        servers: Ok(vec![servers::Listed {
+            name: "io.github.acme/files".into(),
+            version: "1.2.0".into(),
+            description: "Read and write files under one folder.".into(),
+            how: Some("npx".into()),
+        }]),
+    }
+}
+
+#[tokio::test]
+async fn discover_asks_the_catalogs_and_installs_what_was_shown() {
+    use super::app::Bg;
+    use super::screen::Offer;
+
+    let dir = std::env::temp_dir().join(format!("sqwrt-tui-discover-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("review")).unwrap();
+    std::fs::write(dir.join("review/SKILL.md"), "---\nname: review\ndescription: Review the current diff\n---\nLook at it.\n").unwrap();
+
+    let mut app = app(store(&[]));
+    typed(&mut app, "/discover");
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(on_screen(&app), Some((Tab::Discover, 0)));
+    let s = screen(&mut app);
+    println!("{s}");
+    assert!(s.contains("type what you are after and press enter"));
+
+    // What is typed there is the question; an answer to another one is dropped.
+    typed(&mut app, "review");
+    key(&mut app, KeyCode::Enter);
+    assert!(screen(&mut app).contains("asking skills.sh and the MCP registry for `review`"));
+    app.on_bg(catalogs_answer("something else"));
+    assert!(screen(&mut app).contains("asking skills.sh"));
+    app.on_bg(catalogs_answer("review"));
+    let s = screen(&mut app);
+    println!("{s}");
+    assert!(s.contains("skills · skills.sh · 1") && s.contains("› review  acme/skills") && s.contains("1.2k installs"));
+    assert!(s.contains("MCP servers · the registry · 1") && s.contains("io.github.acme/files") && s.contains("npx · 1.2.0"));
+
+    // Enter fetches it and shows what it brings; nothing is installed yet.
+    key(&mut app, KeyCode::Enter);
+    assert!(screen(&mut app).contains("fetching acme/skills…"));
+    let offer = crate::market::skills::offer(&app.store, &dir.display().to_string(), &["review".into()], false, false, None).unwrap();
+    app.on_bg(Bg::Offered { result: Ok(Offer::Skills(offer)) });
+    let s = screen(&mut app);
+    println!("{s}");
+    assert!(s.contains("review  1 file") && s.contains("Review the current diff") && s.contains("may bring scripts"));
+    assert!(s.contains("enter install · esc back"));
+    let installed = app.store.dir().join("skills/review/SKILL.md");
+    assert!(!installed.exists());
+
+    // Esc goes back to the list, enter on the offer installs.
+    key(&mut app, KeyCode::Esc);
+    assert!(screen(&mut app).contains("skills · skills.sh · 1"));
+    key(&mut app, KeyCode::Enter);
+    let offer = crate::market::skills::offer(&app.store, &dir.display().to_string(), &["review".into()], false, false, None).unwrap();
+    app.on_bg(Bg::Offered { result: Ok(Offer::Skills(offer)) });
+    key(&mut app, KeyCode::Enter);
+    assert!(installed.exists());
+    assert!(app.toast.as_ref().is_some_and(|t| t.text == "installed review · /review runs it"));
+    assert!(screen(&mut app).contains("skills · skills.sh · 1"), "back at the list");
+
+    // A catalog that did not answer says so, and the other's answer shows.
+    // (The search is on the f key, here with the Russian layout on.)
+    key(&mut app, KeyCode::Char('а'));
+    key(&mut app, KeyCode::Enter);
+    let Bg::Found { query, servers, .. } = catalogs_answer("review") else { unreachable!() };
+    app.on_bg(Bg::Found { query, skills: Err("skills.sh answered 503".into()), servers });
+    let s = screen(&mut app);
+    assert!(s.contains("skills.sh answered 503") && s.contains("io.github.acme/files") && s.contains("nothing for `review`"), "{s}");
+    // What cannot be worked out is said in place of the offer.
+    key(&mut app, KeyCode::Enter);
+    app.on_bg(Bg::Offered { result: Err("sqwrt cannot run it: it comes as mcpb".into()) });
+    assert!(screen(&mut app).contains("sqwrt cannot run it: it comes as mcpb"));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -492,7 +598,7 @@ for line in sys.stdin:
     key(&mut app, KeyCode::Enter);
     let s = screen(&mut app);
     println!("{s}");
-    assert!(s.contains(" mcp ") && s.contains("fake") && s.contains("1 tool") && s.contains("project"));
+    assert!(s.contains("Servers 2") && s.contains("fake") && s.contains("1 tool") && s.contains("project"));
     assert!(s.contains("gone") && s.contains("failed"));
     assert!(s.contains("python3") && s.contains("echo"), "the selected server's command and tools");
 
@@ -502,6 +608,51 @@ for line in sys.stdin:
     key(&mut app, KeyCode::Enter);
     assert_eq!(app.mcp.servers()[1].status, sqwrt_mcp::Status::Connecting, "enter reconnects");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn space_turns_a_server_off_and_on_and_the_file_remembers() {
+    use sqwrt_mcp::{Mcp, ServerConfig, Status, Transport};
+
+    let dir = std::env::temp_dir();
+    let server = |name: &str, origin: &str| ServerConfig {
+        name: name.into(),
+        transport: Transport::Stdio { command: "sleep".into(), args: vec!["30".into()], env: Default::default() },
+        origin: dir.join(origin),
+    };
+    let mut app = app(store(&[]));
+    // One of sqwrt's own, and one another tool keeps.
+    let own = app.store.dir().join("mcp.json");
+    std::fs::write(&own, r#"{ "mcpServers": { "mine": { "command": "sleep", "args": ["30"] } } }"#).unwrap();
+    app.mcp = Mcp::with_servers(vec![server("mine", "mcp.json"), server("theirs", ".claude.json")], vec![], &dir);
+    let saved = |app: &App| serde_json::from_str::<serde_json::Value>(&std::fs::read_to_string(app.store.dir().join("mcp.json")).unwrap()).unwrap();
+
+    typed(&mut app, "/mcp");
+    key(&mut app, KeyCode::Enter);
+    let s = screen(&mut app);
+    assert!(s.contains("space off · on") && s.contains("claude"), "{s}");
+    key(&mut app, KeyCode::Char(' '));
+    assert_eq!(app.mcp.servers()[0].status, Status::Off);
+    let s = screen(&mut app);
+    println!("{s}");
+    assert!(s.lines().any(|l| l.contains("○ mine") && l.contains("turned off")) && s.contains("space turns it on again"));
+    assert_eq!(saved(&app)["mcpServers"]["mine"], serde_json::json!({ "command": "sleep", "args": ["30"], "disabled": true }), "its entry is kept, marked");
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(app.mcp.servers()[0].status, Status::Off, "enter does not start what was turned off");
+
+    // Another tool's server is turned off by a bare entry of its name.
+    key(&mut app, KeyCode::Down);
+    key(&mut app, KeyCode::Char(' '));
+    assert_eq!(app.mcp.servers()[1].status, Status::Off);
+    assert_eq!(saved(&app)["mcpServers"]["theirs"], serde_json::json!({ "disabled": true }));
+    assert!(app.toast.as_ref().is_some_and(|t| t.text.starts_with("theirs is off")));
+
+    // And on again: the mark and the bare entry go.
+    key(&mut app, KeyCode::Char(' '));
+    key(&mut app, KeyCode::Up);
+    key(&mut app, KeyCode::Char(' '));
+    assert!(app.mcp.servers().iter().all(|s| s.status == Status::Connecting));
+    assert_eq!(saved(&app)["mcpServers"], serde_json::json!({ "mine": { "command": "sleep", "args": ["30"] } }));
 }
 
 #[tokio::test]
@@ -568,10 +719,12 @@ async fn rewind_goes_back_to_before_a_prompt_and_can_be_undone() {
     for (id, (asked, answered)) in [("first thing", "answer one"), ("second thing", "answer two")].into_iter().enumerate() {
         typed(&mut app, asked);
         key(&mut app, KeyCode::Enter);
+        ev(&mut app, EventKind::Checkpoint { id: id as u32, files: true, saved: None, note: None });
         typed(&mut app, "/rewind");
         key(&mut app, KeyCode::Enter);
-        assert!(app.overlay.is_none(), "not while a turn runs");
-        ev(&mut app, EventKind::Checkpoint { id: id as u32, files: true, note: None });
+        key(&mut app, KeyCode::Enter);
+        assert!(app.toast.as_ref().is_some_and(|t| t.text.starts_with("wait for the turn to end")), "not while a turn runs");
+        key(&mut app, KeyCode::Esc);
         ev(&mut app, EventKind::TextDelta { text: answered.into() });
         ev(&mut app, EventKind::TurnComplete);
     }
@@ -580,8 +733,8 @@ async fn rewind_goes_back_to_before_a_prompt_and_can_be_undone() {
     key(&mut app, KeyCode::Enter);
     let s = screen(&mut app);
     println!("{s}");
-    let rows: Vec<&str> = s.lines().filter(|l| l.contains("files")).collect();
-    assert!(s.contains(" rewind ") && rows[0].contains("second thing") && rows[1].contains("first thing"), "newest first");
+    let rows: Vec<&str> = s.lines().filter(|l| l.contains("files  │")).collect();
+    assert!(s.contains("this session · 2") && rows[0].contains("second thing") && rows[1].contains("first thing"), "newest first");
     key(&mut app, KeyCode::Enter);
     assert!(app.overlay.is_none());
     ev(&mut app, EventKind::Rewound { id: 1, conversation: true, files: Some(vec!["src/a.rs".into()]), undo: Some(2) });
@@ -683,10 +836,10 @@ async fn hooks_popup_lists_hooks_and_trusts_the_project() {
 
     let mut app = app(store(&[]));
     app.hooks = std::sync::Arc::new(crate::hooks::HookRunner::load(&home, &repo));
-    app.overlay = Some(super::app::Overlay::Hooks(0));
+    app.overlay = Some(Overlay::Screen(Screen::new(Kind::Extensions, Tab::Hooks)));
     let s = screen(&mut app);
     println!("{s}");
-    assert!(s.contains(" hooks ") && s.contains("notify-send done") && s.contains("user"));
+    assert!(s.contains("Hooks 2") && s.contains("notify-send done") && s.contains("user"));
     assert!(s.contains("PreToolUse") && s.contains("Bash") && s.contains("project · off"));
     assert!(s.contains("they are off · t trust"));
 
@@ -1048,8 +1201,8 @@ async fn a_retry_drops_the_broken_text_and_tokens_add_up() {
     let s = screen(&mut app);
     println!("{s}");
     assert!(!s.contains("half an ans") && s.contains("the answer"));
-    assert!(s.contains("connection dropped · retrying 1/3 · transport error: cut"));
-    assert!(s.contains("connection dropped · retrying 2/3"), "a notice is not a reply to drop");
+    assert!(s.contains("connection dropped · retrying 2/3 · transport error: cut"), "a notice is not a reply to drop");
+    assert!(!s.contains("retrying 1/3"), "the tries of one request share a line");
 
     // A subagent's responses count toward the session's; another session's do not.
     let child = SessionId::new();
@@ -1061,6 +1214,48 @@ async fn a_retry_drops_the_broken_text_and_tokens_add_up() {
     typed(&mut app, "/clear");
     key(&mut app, KeyCode::Enter);
     assert_eq!(app.spent, Tokens::default());
+}
+
+#[tokio::test]
+async fn a_scripts_calls_fold_under_it_and_errors_take_one_line() {
+    use serde_json::json;
+    use sqwrt_protocol::{Event as CoreEvent, EventKind};
+
+    let (mut app, main) = app_with_model();
+    let ev = |app: &mut App, kind| app.on_event(CoreEvent { session: main, kind });
+    typed(&mut app, "count the todos");
+    key(&mut app, KeyCode::Enter);
+
+    let code = "local n = 0\nfor path in tools.glob{ pattern = '*.rs' }:gmatch('[^\\n]+') do n = n + 1 end\nreturn n";
+    ev(&mut app, EventKind::ToolCallBegin { call_id: "s1".into(), tool: "script".into(), input: json!({ "code": code }) });
+    for (i, path) in ["a.rs", "b.rs"].into_iter().enumerate() {
+        let call_id = format!("{}{}", sqwrt_core::NESTED, i + 1);
+        ev(&mut app, EventKind::ToolCallBegin { call_id: call_id.clone(), tool: "read_file".into(), input: json!({ "path": path }) });
+        ev(&mut app, EventKind::ToolCallEnd { call_id, output: "fn main() {}\n// a whole file".into(), is_error: false });
+    }
+    let s = screen(&mut app);
+    println!("{s}");
+    assert!(s.contains("script  local n = 0  (esc to cancel)  2 tool uses"), "a script is told by its first line");
+    assert!(s.contains("⎿ ✓ read_file  a.rs") && s.contains("⎿ ✓ read_file  b.rs"), "its calls show while it runs");
+    ev(&mut app, EventKind::ToolCallEnd { call_id: "s1".into(), output: "2".into(), is_error: false });
+    let s = screen(&mut app);
+    assert!(s.contains("✓ script  local n = 0  2 tool uses") && !s.contains("a.rs"), "and fold away when it is done:\n{s}");
+
+    // Five tries of a request that is refused with a page of JSON.
+    let refusal = "api error 403: {\n  \"error\": {\n    \"code\": 403,\n    \"message\": \"This account is not allowed.\",\n    \"status\": \"TOS_VIOLATION\"\n  }\n}";
+    for attempt in 1..=3 {
+        ev(&mut app, EventKind::Retrying { attempt, of: 5, reason: refusal.into() });
+    }
+    ev(&mut app, EventKind::Error { message: refusal.into() });
+    ev(&mut app, EventKind::Error { message: refusal.into() });
+    let s = screen(&mut app);
+    println!("{s}");
+    assert_eq!(s.matches("TOS_VIOLATION").count(), 2, "one line for the tries, one for the errors:\n{s}");
+    assert!(s.contains("retrying 3/5 · 403 TOS_VIOLATION: This account is not allowed."));
+    assert!(s.contains("403 TOS_VIOLATION: This account is not allowed.  ×2  ctrl+o for all of it"));
+    assert!(!s.contains("\"code\""));
+    app.on_terminal(Event::Key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL)));
+    assert!(screen(&mut app).contains("\"status\": \"TOS_VIOLATION\""), "ctrl+o shows all of it");
 }
 
 #[tokio::test]
@@ -1232,7 +1427,7 @@ for line in sys.stdin:
     // A click on a server opens /mcp on it.
     let (x, y) = hit_spot(&app, Hit::McpServer(2));
     click(&mut app, x, y);
-    assert!(matches!(app.overlay, Some(super::app::Overlay::Mcp(2))));
+    assert_eq!(on_screen(&app), Some((Tab::Servers, 2)));
     let s = screen_sized(&mut app, 140, 40);
     assert!(s.contains("sqwrt-no-such-server"), "the popup shows the failed one:\n{s}");
     // Under the popup the panel takes no clicks: this one only closes it.
@@ -1363,6 +1558,467 @@ async fn the_side_panel_keeps_the_todo_list_and_what_was_spent_in_view() {
 }
 
 #[tokio::test]
+async fn the_palette_goes_to_commands_models_and_sessions_by_a_few_letters() {
+    use sqwrt_core::Journal;
+
+    let store = store(&[("or", &["default"], &["claude", "gpt"])]);
+    let mut config = store.load_config().unwrap();
+    config.default_model = Some("or/claude".into());
+    store.save_config(&config).unwrap();
+    let cwd = std::env::current_dir().unwrap();
+    crate::agent::sessions(&store, &cwd).record(sqwrt_protocol::SessionId::new(), &sqwrt_llm::Message::user_text("why is the build red?"));
+    let mut app = app(store);
+    let ctrl = |app: &mut App, c| app.on_terminal(Event::Key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL)));
+
+    ctrl(&mut app, 'k');
+    let s = screen(&mut app);
+    println!("{s}");
+    assert!(s.contains(" go to ") && s.contains("› /model") && s.contains("command"), "everything is listed while nothing is typed");
+    typed(&mut app, "gpt");
+    let s = screen(&mut app);
+    assert!(s.contains("› or/gpt") && s.contains("model") && !s.contains("/effort"), "{s}");
+    key(&mut app, KeyCode::Enter);
+    assert!(app.overlay.is_none());
+    assert_eq!(app.model.as_deref(), Some("or/claude"), "the session is told to switch");
+    assert_eq!(app.store.load_config().unwrap().default_model.as_deref(), Some("or/gpt"));
+
+    // Letters in order are enough.
+    ctrl(&mut app, 'k');
+    typed(&mut app, "bldred");
+    let s = screen(&mut app);
+    assert!(s.contains("› why is the build red?") && s.contains("session"), "{s}");
+    key(&mut app, KeyCode::Enter);
+    assert!(screen(&mut app).contains("resumed · 1 prompt"));
+
+    ctrl(&mut app, 'k');
+    typed(&mut app, "hlp");
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(on_screen(&app), Some((Tab::Commands, 0)), "a command picked there runs");
+}
+
+#[tokio::test]
+async fn the_transcript_is_walked_by_prompts_and_searched() {
+    use sqwrt_protocol::{Event as CoreEvent, EventKind};
+
+    let (mut app, main) = app_with_model();
+    let ev = |app: &mut App, kind| app.on_event(CoreEvent { session: main, kind });
+    for (asked, answer) in [("first question", "alpha"), ("second question", "beta"), ("third question", "gamma")] {
+        typed(&mut app, asked);
+        key(&mut app, KeyCode::Enter);
+        let lines: String = (1..=20).map(|i| format!("{answer} line {i}\n\n")).collect();
+        ev(&mut app, EventKind::TextDelta { text: lines });
+        ev(&mut app, EventKind::TurnComplete);
+    }
+    let alt = |app: &mut App, code| app.on_terminal(Event::Key(KeyEvent::new(code, KeyModifiers::ALT)));
+    let first_row = |s: &str| s.lines().next().unwrap_or_default().to_owned();
+
+    // At the bottom the prompt being answered is pinned to the top row.
+    let s = screen(&mut app);
+    println!("{s}");
+    assert!(first_row(&s).contains("› third question") && s.contains("gamma line 20"));
+
+    // alt+up goes to the prompt above the view, and again to the one before.
+    alt(&mut app, KeyCode::Up);
+    let s = screen(&mut app);
+    assert!(first_row(&s).contains("› third question") && s.contains("gamma line 1") && !s.contains("gamma line 20"), "{s}");
+    alt(&mut app, KeyCode::Up);
+    let s = screen(&mut app);
+    assert!(first_row(&s).contains("› second question") && s.contains("beta line 1"), "{s}");
+    alt(&mut app, KeyCode::Down);
+    assert!(first_row(&screen(&mut app)).contains("› third question"));
+    alt(&mut app, KeyCode::Down);
+    assert_eq!(app.scroll, 0, "past the last prompt is the newest output");
+
+    // ctrl+f searches: what is typed is found whatever its case, counted,
+    // and scrolled to; enter goes on to the next, around the end.
+    app.on_terminal(Event::Key(KeyEvent::new(KeyCode::Char('f'), KeyModifiers::CONTROL)));
+    typed(&mut app, "ALPHA LINE 1");
+    let s = screen(&mut app);
+    println!("{s}");
+    assert!(s.contains("search the transcript") && s.contains("/ ALPHA LINE 1") && s.contains("1/11"), "line 1 and lines 10 to 19:\n{s}");
+    assert!(s.contains("› first question") && s.contains("alpha line 1"), "the first find is in view:\n{s}");
+    assert!(app.input.is_empty(), "what is typed goes to the search");
+    key(&mut app, KeyCode::Up);
+    assert!(screen(&mut app).contains("11/11"), "before the first is the last");
+    key(&mut app, KeyCode::Enter);
+    assert!(screen(&mut app).contains("1/11"));
+    typed(&mut app, "x");
+    assert!(screen(&mut app).contains("nothing"));
+    key(&mut app, KeyCode::Esc);
+    assert!(app.find.is_none() && !screen(&mut app).contains("search the transcript"));
+}
+
+#[tokio::test]
+async fn the_title_and_the_desktop_are_told_when_sqwrt_needs_the_user() {
+    use serde_json::json;
+    use sqwrt_protocol::{Event as CoreEvent, EventKind};
+
+    let (mut app, main) = app_with_model();
+    let ev = |app: &mut App, kind| app.on_event(CoreEvent { session: main, kind });
+    let folder = app.cwd.file_name().unwrap().to_string_lossy().into_owned();
+    assert_eq!(app.window_title(), format!("{folder} · sqwrt"));
+
+    typed(&mut app, "fix the build");
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(app.window_title(), "◌ fix the build · sqwrt");
+    ev(&mut app, EventKind::ApprovalRequest { call_id: "c1".into(), tool: "bash".into(), input: json!({ "command": "cargo build" }), reason: None });
+    assert_eq!(app.window_title(), "● allow bash? · sqwrt");
+    assert_eq!(app.notify, None, "nothing is sent to the desktop while the terminal may have the focus");
+
+    // Once the terminal says it lost the focus, the desktop is told.
+    key(&mut app, KeyCode::Char('y'));
+    app.on_terminal(Event::FocusLost);
+    ev(&mut app, EventKind::ApprovalRequest { call_id: "c2".into(), tool: "bash".into(), input: json!({ "command": "cargo test" }), reason: None });
+    assert_eq!(app.notify.take().as_deref(), Some("allow bash? cargo test"));
+    key(&mut app, KeyCode::Char('y'));
+    ev(&mut app, EventKind::TurnComplete);
+    assert_eq!(app.notify.take().as_deref(), Some("done: fix the build"));
+    assert_eq!(app.window_title(), "fix the build · sqwrt");
+    app.on_terminal(Event::FocusGained);
+    typed(&mut app, "and the tests");
+    key(&mut app, KeyCode::Enter);
+    ev(&mut app, EventKind::TurnComplete);
+    assert_eq!(app.notify, None);
+}
+
+#[tokio::test]
+async fn the_last_reply_is_copied_and_the_conversation_exported() {
+    use serde_json::json;
+    use sqwrt_protocol::{Event as CoreEvent, EventKind};
+
+    let (mut app, main) = app_with_model();
+    let dir = std::env::temp_dir().join(format!("sqwrt-tui-export-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    app.cwd = dir.clone();
+    let ev = |app: &mut App, kind| app.on_event(CoreEvent { session: main, kind });
+    typed(&mut app, "/copy");
+    key(&mut app, KeyCode::Enter);
+    assert!(app.toast.as_ref().is_some_and(|t| t.text == "nothing said yet to copy"));
+
+    typed(&mut app, "what is here?");
+    key(&mut app, KeyCode::Enter);
+    ev(&mut app, EventKind::ToolCallBegin { call_id: "c1".into(), tool: "bash".into(), input: json!({ "command": "ls" }) });
+    ev(&mut app, EventKind::ToolCallEnd { call_id: "c1".into(), output: "Cargo.toml\n```\nsrc".into(), is_error: false });
+    ev(&mut app, EventKind::TextDelta { text: "A **Rust** crate.\n".into() });
+    ev(&mut app, EventKind::TurnComplete);
+
+    typed(&mut app, "/copy");
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(app.copied.as_deref(), Some("A **Rust** crate."), "as it was written, not as it is drawn");
+
+    typed(&mut app, "/export talk.md");
+    key(&mut app, KeyCode::Enter);
+    let written = std::fs::read_to_string(dir.join("talk.md")).unwrap();
+    println!("{written}");
+    assert!(written.starts_with("# what is here?\n\n## You\n\nwhat is here?\n"));
+    assert!(written.contains("- ✓ **bash** `ls`") && written.contains("````\nCargo.toml\n```\nsrc\n````"), "a fence that holds the output's own");
+    assert!(written.trim_end().ends_with("A **Rust** crate."));
+
+    // ctrl+g leaves the prompt to the editor, which the event loop runs.
+    app.on_terminal(Event::Key(KeyEvent::new(KeyCode::Char('g'), KeyModifiers::CONTROL)));
+    assert!(app.wants_editor);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn a_new_session_starts_with_where_things_stand() {
+    use sqwrt_core::Journal;
+
+    let store = store(&[("or", &["default"], &["claude"])]);
+    let mut config = store.load_config().unwrap();
+    config.default_model = Some("or/claude".into());
+    store.save_config(&config).unwrap();
+    let cwd = std::env::current_dir().unwrap();
+    crate::agent::sessions(&store, &cwd).record(sqwrt_protocol::SessionId::new(), &sqwrt_llm::Message::user_text("why is the build red?"));
+    let mut app = app(store);
+    app.branch = Some("main".into());
+    app.skills = vec![crate::skills::Skill { name: "review".into(), description: "Review".into(), dir: "/nowhere".into(), source: "user" }];
+
+    let s = screen(&mut app);
+    println!("{s}");
+    assert!(s.contains("on main · 1 skill") && s.contains("last here") && s.contains("why is the build red?") && s.contains("just now"));
+    // A click on one of them picks it up.
+    let (x, y) = hit_spot(&app, Hit::Recent(0));
+    click(&mut app, x, y);
+    let s = screen(&mut app);
+    assert!(s.contains("› why is the build red?") && s.contains("resumed · 1 prompt"), "{s}");
+    assert!(!s.contains("last here") && !s.contains("on main"), "once something was asked the start is just the header");
+}
+
+#[tokio::test]
+async fn an_at_names_a_file_and_a_bang_runs_a_command() {
+    let dir = std::env::temp_dir().join(format!("sqwrt-tui-mention-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    std::fs::write(dir.join("src/main.rs"), "fn main() {}\n").unwrap();
+    std::fs::write(dir.join("src/market.rs"), "").unwrap();
+    std::fs::write(dir.join("README.md"), "").unwrap();
+
+    let store = store(&[("or", &["default"], &["claude"])]);
+    let mut config = store.load_config().unwrap();
+    config.default_model = Some("or/claude".into());
+    store.save_config(&config).unwrap();
+    let (tx, _rx) = unbounded_channel();
+    let (bg, mut done) = unbounded_channel();
+    std::mem::forget(_rx);
+    let mut app = App::new(store, None, false, tx, bg).unwrap();
+    app.cwd = dir.clone();
+
+    // What follows an @ is looked for among the folder's files, by its letters.
+    typed(&mut app, "what does @mnrs");
+    let s = screen(&mut app);
+    println!("{s}");
+    assert!(s.contains(" files ") && s.contains("› src/main.rs") && !s.contains("README.md"), "{s}");
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(app.input.text(), "what does @src/main.rs ", "enter names the file; the prompt is not sent yet");
+    typed(&mut app, "do?");
+    assert!(app.suggestions().is_empty());
+
+    // A line that begins with ! is the user's own command: it runs, its
+    // output shows, and the model reads it with the next prompt.
+    app.input.clear();
+    typed(&mut app, "!echo from the shell; ls src");
+    key(&mut app, KeyCode::Enter);
+    assert!(screen(&mut app).contains("!  echo from the shell; ls src"));
+    let ran = tokio::time::timeout(std::time::Duration::from_secs(20), done.recv()).await.unwrap().unwrap();
+    app.on_bg(ran);
+    let s = screen(&mut app);
+    println!("{s}");
+    assert!(s.contains("✓ !  echo from the shell; ls src") && s.contains("│ from the shell") && s.contains("│ main.rs"));
+    assert_eq!(app.asides().len(), 1);
+    assert!(app.asides()[0].starts_with("I ran `echo from the shell; ls src` myself; it printed:\n```\nfrom the shell\nmain.rs"));
+    assert_eq!(app.turns_pending, 0, "the model was not asked anything");
+    typed(&mut app, "which is the entry point?");
+    key(&mut app, KeyCode::Enter);
+    assert!(app.asides().is_empty() && app.turns_pending == 1, "it went with the prompt");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn diff_shows_what_changed_in_the_files_since_a_prompt() {
+    use sqwrt_protocol::{Event as CoreEvent, EventKind};
+
+    let dir = std::env::temp_dir().join(format!("sqwrt-tui-diff-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let repo = dir.join("repo");
+    std::fs::create_dir_all(repo.join("src")).unwrap();
+    assert!(std::process::Command::new("git").args(["init", "--quiet"]).arg(&repo).status().unwrap().success());
+    std::fs::write(repo.join("src/a.rs"), "one\n").unwrap();
+
+    let store = store(&[("or", &["default"], &["claude"])]);
+    let mut config = store.load_config().unwrap();
+    config.default_model = Some("or/claude".into());
+    store.save_config(&config).unwrap();
+    let (tx, _rx) = unbounded_channel();
+    let (bg, mut done) = unbounded_channel();
+    std::mem::forget(_rx);
+    let mut app = App::new(store, None, false, tx, bg).unwrap();
+    app.cwd = repo.clone();
+    let main = app.session_id().unwrap();
+    let ev = |app: &mut App, kind| app.on_event(CoreEvent { session: main, kind });
+
+    // The files as the prompt found them, saved as the session saves them.
+    use sqwrt_core::Checkpoints;
+    let shadow = crate::checkpoints::Shadow::for_dir(app.store.dir(), &repo).unwrap();
+    let saved = shadow.save().await.unwrap();
+    typed(&mut app, "rename one to two");
+    key(&mut app, KeyCode::Enter);
+    ev(&mut app, EventKind::Checkpoint { id: 0, files: true, saved, note: None });
+    typed(&mut app, "/diff");
+    key(&mut app, KeyCode::Enter);
+    assert!(app.toast.as_ref().is_some_and(|t| t.text.starts_with("wait for the turn to end")), "not while the files change");
+    std::fs::write(repo.join("src/a.rs"), "two\n").unwrap();
+    std::fs::write(repo.join("src/b.rs"), "new\n").unwrap();
+    ev(&mut app, EventKind::TurnComplete);
+
+    typed(&mut app, "/diff");
+    key(&mut app, KeyCode::Enter);
+    let changed = tokio::time::timeout(std::time::Duration::from_secs(30), done.recv()).await.unwrap().unwrap();
+    app.on_bg(changed);
+    let s = screen(&mut app);
+    println!("{s}");
+    assert!(s.contains("changed since: rename one to two") && s.contains("+++ b/src/a.rs") && s.contains("-one") && s.contains("+two"));
+    assert!(s.contains("+++ b/src/b.rs") && s.contains("1–") && s.contains("esc close"));
+    key(&mut app, KeyCode::Char('q'));
+    assert!(app.overlay.is_none());
+
+    // The same from the list of points to go back to; nothing to show is said so.
+    std::fs::write(repo.join("src/a.rs"), "one\n").unwrap();
+    std::fs::remove_file(repo.join("src/b.rs")).unwrap();
+    typed(&mut app, "/rewind");
+    key(&mut app, KeyCode::Enter);
+    assert!(screen(&mut app).contains("d diff"));
+    key(&mut app, KeyCode::Char('d'));
+    let changed = tokio::time::timeout(std::time::Duration::from_secs(30), done.recv()).await.unwrap().unwrap();
+    app.on_bg(changed);
+    assert!(app.toast.as_ref().is_some_and(|t| t.text == "no file has changed since"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn tasks_lists_subagents_and_background_commands() {
+    use serde_json::json;
+    use sqwrt_protocol::{Event as CoreEvent, EventKind, SessionId};
+
+    let (mut app, main) = app_with_model();
+    let child = SessionId::new();
+    let ev = |app: &mut App, session, kind| app.on_event(CoreEvent { session, kind });
+    typed(&mut app, "/tasks");
+    key(&mut app, KeyCode::Enter);
+    let s = screen(&mut app);
+    assert!(s.contains(" tasks ") && s.contains("Subagents 0") && s.contains("no subagents yet"), "{s}");
+    key(&mut app, KeyCode::Esc);
+
+    typed(&mut app, "where is auth?");
+    key(&mut app, KeyCode::Enter);
+    // Enough said before it that the task's card is off the screen later.
+    ev(&mut app, main, EventKind::TextDelta { text: (1..=40).map(|i| format!("line {i}\n\n")).collect() });
+    let task = json!({ "description": "find auth", "prompt": "where is auth?", "subagent_type": "explore" });
+    ev(&mut app, main, EventKind::ToolCallBegin { call_id: "t1".into(), tool: "task".into(), input: task });
+    ev(&mut app, child, EventKind::SessionStarted { parent: Some(main), call_id: Some("t1".into()) });
+    ev(&mut app, child, EventKind::ToolCallBegin { call_id: "c1".into(), tool: "grep".into(), input: json!({ "pattern": "login" }) });
+    typed(&mut app, "/tasks");
+    key(&mut app, KeyCode::Enter);
+    let s = screen(&mut app);
+    println!("{s}");
+    assert!(s.contains("Subagents 1") && s.contains("explore · find auth") && s.contains("at work · 1 tool use"));
+    assert!(s.contains("grep  login"), "what it is doing now shows under the list:\n{s}");
+
+    ev(&mut app, child, EventKind::ToolCallEnd { call_id: "c1".into(), output: "src/auth.rs:3".into(), is_error: false });
+    ev(&mut app, main, EventKind::ToolCallEnd { call_id: "t1".into(), output: "auth lives in src/auth.rs".into(), is_error: false });
+    ev(&mut app, main, EventKind::TextDelta { text: (1..=40).map(|i| format!("after {i}\n\n")).collect() });
+    let s = screen(&mut app);
+    assert!(s.contains("done · 1 tool use") && s.contains("auth lives in src/auth.rs"), "and what it reported once it is done:\n{s}");
+
+    // Enter goes to its card in the conversation, opened.
+    key(&mut app, KeyCode::Enter);
+    let s = screen(&mut app);
+    println!("{s}");
+    assert!(app.overlay.is_none() && s.contains("✓ task  explore · find auth") && s.contains("⎿ ✓ grep  login"), "{s}");
+
+    // The other tab: commands the model left running. None here.
+    typed(&mut app, "/tasks");
+    key(&mut app, KeyCode::Enter);
+    key(&mut app, KeyCode::Tab);
+    assert_eq!(on_screen(&app), Some((Tab::Shells, 0)));
+    assert!(screen(&mut app).contains("no commands in the background"));
+}
+
+#[tokio::test]
+async fn thinking_shows_in_the_feed_and_opens_to_what_was_thought() {
+    use sqwrt_protocol::{Event as CoreEvent, EventKind};
+
+    let (mut app, main) = app_with_model();
+    let ev = |app: &mut App, kind| app.on_event(CoreEvent { session: main, kind });
+    typed(&mut app, "why is the sky blue?");
+    key(&mut app, KeyCode::Enter);
+    ev(&mut app, EventKind::Thinking { text: "The user asks about ".into() });
+    ev(&mut app, EventKind::Thinking { text: "Rayleigh scattering.\nShort waves scatter more.".into() });
+
+    // While it thinks: a line in the feed, closed, that a click opens.
+    let s = screen(&mut app);
+    println!("{s}");
+    assert!(s.contains("Thinking  0s") && !s.contains("Rayleigh"), "{s}");
+    let (x, y) = hit_spot(&app, Hit::Tool(2));
+    click(&mut app, x, y);
+    let s = screen(&mut app);
+    assert!(s.contains("│ The user asks about Rayleigh scattering.") && s.contains("│ Short waves scatter more."), "{s}");
+    click(&mut app, x, y);
+
+    // The answer ends it: how long it took stays, and it still opens.
+    ev(&mut app, EventKind::TextDelta { text: "Because of scattering.".into() });
+    ev(&mut app, EventKind::Thinking { text: "ignored? no: a new thought".into() });
+    ev(&mut app, EventKind::TurnComplete);
+    let s = screen(&mut app);
+    println!("{s}");
+    assert!(s.contains("✻ Thought · 0.0s") && !s.contains("Thinking") && !s.contains("Rayleigh"), "{s}");
+    assert_eq!(s.matches("✻ Thought").count(), 2, "thinking after the answer began is a thought of its own");
+    let lines: Vec<&str> = s.lines().collect();
+    let at = |needle: &str| lines.iter().position(|l| l.contains(needle)).unwrap();
+    assert!(at("✻ Thought") < at("Because of scattering."), "in the order it happened");
+    click(&mut app, x, y);
+    assert!(screen(&mut app).contains("│ Short waves scatter more."));
+    // ctrl+o opens every one of them, as it does the tools.
+    click(&mut app, x, y);
+    app.on_terminal(Event::Key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL)));
+    let s = screen(&mut app);
+    assert!(s.contains("│ Short waves scatter more.") && s.contains("│ ignored? no: a new thought"));
+
+    // A try that broke takes its thinking with it.
+    app.on_terminal(Event::Key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL)));
+    typed(&mut app, "and red at dusk?");
+    key(&mut app, KeyCode::Enter);
+    ev(&mut app, EventKind::Thinking { text: "half a thought".into() });
+    ev(&mut app, EventKind::Retrying { attempt: 1, of: 3, reason: "transport error: cut".into() });
+    assert_eq!(screen(&mut app).matches("Thought").count(), 2);
+    assert!(app.markdown().contains("<details><summary>thought</summary>\n\nThe user asks about Rayleigh scattering."));
+}
+
+/// A picture `w` by `h` pixels in red and blue stripes, each half a cell
+/// tall, so that every cell of it draws as a half block.
+fn picture(w: u32, h: u32) -> sqwrt_llm::Image {
+    let pixels = image::RgbImage::from_fn(w, h, |_, y| image::Rgb(if (y / 10) % 2 == 0 { [220, 40, 40] } else { [40, 40, 220] }));
+    let mut png = std::io::Cursor::new(Vec::new());
+    pixels.write_to(&mut png, image::ImageFormat::Png).unwrap();
+    sqwrt_llm::Image::from_bytes(png.get_ref()).unwrap()
+}
+
+#[tokio::test]
+async fn pictures_show_in_tool_cards_over_the_prompt_and_big_on_a_click() {
+    use serde_json::json;
+    use sqwrt_protocol::{Event as CoreEvent, EventKind};
+
+    let (mut app, main) = app_with_model();
+    let ev = |app: &mut App, kind| app.on_event(CoreEvent { session: main, kind });
+    typed(&mut app, "what is on the screen?");
+    key(&mut app, KeyCode::Enter);
+    ev(&mut app, EventKind::ToolCallBegin { call_id: "c1".into(), tool: "screenshot".into(), input: json!({}) });
+    ev(&mut app, EventKind::ToolImages { call_id: "c1".into(), images: vec![picture(320, 160)] });
+    ev(&mut app, EventKind::ToolCallEnd { call_id: "c1".into(), output: "a 320×160 picture".into(), is_error: false });
+    ev(&mut app, EventKind::TurnComplete);
+
+    // Half blocks stand in for the terminal's graphics here: the card
+    // shows what the tool saw, under its line.
+    let s = screen(&mut app);
+    println!("{s}");
+    let lines: Vec<&str> = s.lines().collect();
+    let card = lines.iter().position(|l| l.contains("✓ screenshot")).unwrap();
+    assert!(lines[card].ends_with("✓ screenshot  1 line") && lines[card + 1].starts_with("        ▀▀▀▀"), "the picture begins under the card's line:\n{s}");
+    // Rows that are picture and nothing else but a frame around it.
+    let pictured = |s: &str| s.lines().filter(|l| l.contains("▀▀▀▀▀▀▀▀") && l.chars().all(|c| "▀ │".contains(c))).count();
+    let rows = pictured(&s);
+    assert_eq!(rows, 8, "it is a thumbnail, not the whole screen");
+
+    // A click on it shows it big; any key puts it away.
+    let (x, y) = hit_spot(&app, Hit::Picture(2, 0));
+    click(&mut app, x, y);
+    assert!(matches!(app.overlay, Some(Overlay::Picture(_))));
+    let big = screen(&mut app);
+    println!("{big}");
+    assert!(big.contains(" picture ") && pictured(&big) > rows, "{} rows of it", pictured(&big));
+    key(&mut app, KeyCode::Char('x'));
+    assert!(app.overlay.is_none() && app.input.is_empty(), "the key closed it and was not typed");
+
+    // One that is waiting to go with the prompt stands over its name.
+    app.attachments.push((super::app::image_label(1), picture(100, 60)));
+    let s = screen(&mut app);
+    println!("{s}");
+    let lines: Vec<&str> = s.lines().collect();
+    let name = lines.iter().position(|l| l.contains("[Image #1]")).unwrap();
+    assert!(lines[name - 2].contains('▀') && lines[name - 4].contains('▀'), "three rows of it over the name:\n{s}");
+    assert!(!lines[name - 1].contains('▀'), "and a line of air between them:\n{s}");
+    let (x, y) = hit_spot(&app, Hit::Attachment(0));
+    click(&mut app, x, y);
+    assert!(matches!(app.overlay, Some(Overlay::Picture(_))));
+
+    // What cannot be read as a picture is passed over, not drawn as noise.
+    app.overlay = None;
+    app.attachments[0].1.data = "bm90IGEgcGljdHVyZQ==".into();
+    let s = screen(&mut app);
+    assert!(s.contains("[Image #1]") && !s.lines().any(|l| l.contains("▀▀▀▀▀▀▀▀") && l.contains('│')), "{s}");
+}
+
+#[tokio::test]
 async fn a_dropped_screenshot_is_attached_and_goes_with_the_prompt() {
     let store = store(&[("or", &["default"], &["claude"])]);
     let mut config = store.load_config().unwrap();
@@ -1379,7 +2035,7 @@ async fn a_dropped_screenshot_is_attached_and_goes_with_the_prompt() {
     assert!(app.input.is_empty(), "the path is not typed in");
     let s = screen(&mut app);
     println!("{s}");
-    assert!(s.contains("▣ my shot.png") && s.contains("attached my shot.png"));
+    assert!(s.contains("[Image #1]") && s.contains("attached my shot.png as [Image #1]"));
 
     // Not an image: the paste is text after all.
     let notes = store.dir().join("notes.txt");
@@ -1397,5 +2053,5 @@ async fn a_dropped_screenshot_is_attached_and_goes_with_the_prompt() {
     key(&mut app, KeyCode::Enter);
     assert!(app.attachments.is_empty());
     let s = screen(&mut app);
-    assert!(s.contains("what is on it?") && s.contains("▣ my shot.png"), "{s}");
+    assert!(s.contains("what is on it?") && s.contains("[Image #1]"), "{s}");
 }

@@ -1,0 +1,30 @@
+
+      ▄██▄       ▄█▀▀▀▀ ▄█▀▀█▄ ██   ██ ██▀▀█▄ ▀▀██▀▀
+    ▄██████▄      ▀▀▀█▄ ██  ██ ██ █ ██ ██▀██    ██
+    ▀██████▀     ▄▄▄▄█▀ ▀█▄▀█▄ ▀██▀██▀ ██  ██   ██    vX.Y.Z
+
+  no prov╭ providers › add ──────────────────────────────────────────────── esc ╮
+  /help f│                                                                      │
+         │  search…                                                             │
+         │                                                                      │
+         │  › ChatGPT plan             Continue with ChatGPT                    │
+         │    Google Antigravity       sign in with Google                      │
+         │    OpenAI                   api key                                  │
+         │    Anthropic                api key                                  │
+         │    Google Gemini            api key                                  │
+         │    xAI Grok                 api key                                  │
+         │    OpenRouter               api key                                  │
+         │    DeepSeek                 api key                                  │
+         │    Mistral                  api key                                  │
+         │    Groq                     api key                                  │
+         │    Moonshot Kimi            api key                                  │
+         │    Z.ai GLM                 api key                                  │
+         │                                                                      │
+         │  type to search · enter pick · esc back                              │
+         │                                                                      │
+         ╰──────────────────────────────────────────────────────────────────────╯
+
+ ╭──────────────────────────────────────────────────────────────────────────────────────╮
+ │ › ask anything  ·  / for commands                                                    │
+ ╰──────────────────────────────────────────────────────────────────────────────────────╯
+  /help · shift+tab mode                                                        no model

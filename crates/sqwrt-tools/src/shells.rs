@@ -61,6 +61,16 @@ pub struct Read {
     pub exit: Option<Exit>,
 }
 
+/// A background command, as a list of them shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Listed {
+    pub id: String,
+    pub command: String,
+    pub exit: Option<Exit>,
+    /// It, or something it started, is still alive.
+    pub running: bool,
+}
+
 impl Shells {
     /// Start `cmd` (program, arguments and directory already set) and return
     /// its id. `command` is how it is described later.
@@ -156,6 +166,19 @@ impl Shells {
             self.wait(id, Duration::from_secs(2)).await;
         }
         Some(running)
+    }
+
+    /// The commands there are, without reading what they printed: that is
+    /// for the model to read once.
+    pub fn list(&self) -> Vec<Listed> {
+        let procs = self.procs.lock().unwrap();
+        procs
+            .iter()
+            .map(|(id, proc)| {
+                let out = proc.out.lock().unwrap();
+                Listed { id: id.clone(), command: proc.command.clone(), exit: out.exit, running: !out.done }
+            })
+            .collect()
     }
 
     /// The ids in use, for telling the model which there are.
@@ -281,9 +304,12 @@ mod tests {
         let id = shells.start(sh("echo a; sleep 0.3; echo b; exit 3"), "test").unwrap();
         assert_eq!(id, "shell_1");
         tokio::time::sleep(Duration::from_millis(150)).await;
+        // Listing them does not read what they printed.
+        assert_eq!(shells.list(), [Listed { id: id.clone(), command: "test".into(), exit: None, running: true }]);
         let first = shells.read(&id).unwrap();
         assert_eq!((first.output.as_str(), first.exit), ("a\n", None));
         assert!(shells.wait(&id, Duration::from_secs(5)).await);
+        assert_eq!(shells.list(), [Listed { id: id.clone(), command: "test".into(), exit: Some(Exit::Code(3)), running: false }]);
         let rest = shells.read(&id).unwrap();
         assert_eq!((rest.output.as_str(), rest.exit), ("b\n", Some(Exit::Code(3))));
         assert_eq!(shells.read(&id).unwrap().output, "", "read output is not repeated");

@@ -1,0 +1,24 @@
+  › why does the build fail?
+
+    ⣾ script  return tools.read_file{ path = 'Cargo.toml' }
+        (esc to cancel)  1 tool use
+      ⎿ ✓ read_file  Cargo.toml
+
+    connection dropped · retrying 2/5 · 403 Forbidden:
+    TOS_VIOLATION: This account is not allowed.  ctrl+o for
+    all of it
+
+    403 Forbidden: TOS_VIOLATION: This account is not
+    allowed.  ×2  ctrl+o for all of it
+
+    ⣾ task  explore · find auth  (esc to cancel)  2 tool
+        uses
+      ⎿ ✓ grep  login
+      ⎿ ⣾ read_file  src/auth.rs  (esc to cancel)
+
+    ⣾ Thinking  0s
+
+ ╭────────────────────────────────────────────────────────╮
+ │ › queue a follow-up                                    │
+ ╰────────────────────────────────────────────────────────╯
+  ▄██▀██▀██▄ ▄  ⣾ running read_fi  70% context · or/claude

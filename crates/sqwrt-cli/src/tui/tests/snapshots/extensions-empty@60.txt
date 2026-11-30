@@ -1,0 +1,24 @@
+
+  ╭ extensions ───────────────────────────────────── esc ╮
+  │                                                      │
+  │  Servers 0  Skills 0  Agents 0  Hooks 0  Discover    │
+  │                                                      │
+  │                                                      │
+  │  no MCP servers — add them to .mcp.json or           │
+  │  ~/.config/sqwrt/mcp.json                            │
+  │                                                      │
+  │                                                      │
+  │                                                      │
+  │                                                      │
+  │                                                      │
+  │                                                      │
+  │                                                      │
+  │                                                      │
+  │                                                      │
+  │                                                      │
+  │                                                      │
+  │  from .mcp.json, sqwrt's mcp.json and your other t…  │
+ ╭│  f filter · ← → tabs · esc close                     │╮
+ ││                                                      ││
+ ╰╰──────────────────────────────────────────────────────╯╯
+  /help · shift+tab mode                         or/claude

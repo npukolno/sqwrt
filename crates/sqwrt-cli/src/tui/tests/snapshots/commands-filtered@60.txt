@@ -1,0 +1,24 @@
+
+      ▄██▄       ▄█▀▀▀▀ ▄█▀▀█▄ ██   ██ ██▀▀█▄ ▀▀██▀▀
+    ▄██████▄      ▀▀▀█▄ ██  ██ ██ █ ██ ██▀██    ██
+    ▀██████▀     ▄▄▄▄█▀ ▀█▄▀█▄ ▀██▀██▀ ██  ██   ██
+
+  or/claude · /tmp/sqwrt-snapshots/commands/project
+  /help for commands · ctrl+k goes anywhere
+
+
+
+
+
+
+
+
+
+ ╭ commands ──────────────────────────────────────────────╮
+ │ › /resume      pick up a past session from this folder │
+ │   /rewind      go back to before a prompt: conversatio │
+ ╰────────────────── ↑↓ choose · enter run · tab complete ╯
+ ╭────────────────────────────────────────────────────────╮
+ │ › /re                                                  │
+ ╰────────────────────────────────────────────────────────╯
+  /help · shift+tab mode                         or/claude

@@ -1,0 +1,40 @@
+                                                                                                           ╭──────────────────────────────╮
+  ▀   ▄██▄   ▄   ▄█▀▀▀▀ ▄█▀▀█▄ ██   ██ ██▀▀█▄ ▀▀██▀▀                                                       │ first thing                  │
+    ▄▀▀██▀▀▄      ▀▀▀█▄ ██  ██ ██ █ ██ ██▀██    ██                                                         │                              │
+    ▀██████▀     ▄▄▄▄█▀ ▀█▄▀█▄ ▀██▀██▀ ██  ██   ██    vX.Y.Z                                               │ Context                      │
+                                                                                                           │ nothing sent yet             │
+  or/claude · /tmp/sqwrt-snapshots/history/project                                                         │                              │
+  /help for commands · ctrl+k goes anywhere                                                                │                              │
+                                  ╭ resume ───────────────────────────────────────────────────────── esc ╮ │                              │
+  › first thing                   │                                                                      │ │                              │
+                                  │  History   Memory                                                    │ │                              │
+  › second thing                  │  / thing                                                             │ │                              │
+    with a second line            │                                                                      │ │                              │
+                                  │  this session · 2                                                    │ │                              │
+                                  │  › second thing                                                      │ │                              │
+                                  │    first thing                                                files  │ │                              │
+                                  │                                                                      │ │                              │
+                                  │                                                                      │ │                              │
+                                  │                                                                      │ │                              │
+                                  │                                                                      │ │                              │
+                                  │                                                                      │ │                              │
+                                  │                                                                      │ │                              │
+                                  │                                                                      │ │                              │
+                                  │                                                                      │ │                              │
+                                  │                                                                      │ │                              │
+                                  │                                                                      │ │                              │
+                                  │                                                                      │ │                              │
+                                  │                                                                      │ │                              │
+                                  │  enter forgets the conversation from it on · files are saved inside  │ │                              │
+                                  │  a git repository only                                               │ │                              │
+                                  │                                                                      │ │                              │
+                                  │  enter keep · esc clear                                              │ │                              │
+                                  │                                                                      │ │                              │
+                                  ╰──────────────────────────────────────────────────────────────────────╯ │                              │
+                                                                                                           │                              │
+                                                                                                           │                              │
+                                                                                                           │                              │
+ ╭───────────────────────────────────────────────────────────────────────────────────────────────────────╮ │                              │
+ │ › ask anything  ·  / for commands                                                                     │ │                              │
+ ╰───────────────────────────────────────────────────────────────────────────────────────────────────────╯ ╰──────────────────────────────╯
+  /help · shift+tab mode                                                                                                         or/claude

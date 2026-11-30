@@ -1,0 +1,24 @@
+
+      ▄██▄       ▄█▀▀▀▀ ▄█▀▀█▄ ██   ██ ██▀▀█▄ ▀▀██▀▀
+    ▄██████▄      ▀▀▀█▄ ██  ██ ██ █ ██ ██▀██    ██
+    ▀██████▀     ▄▄▄▄█▀ ▀█▄▀█▄ ▀██▀██▀ ██  ██   ██
+
+  no provider yet — /providers ·
+  /tmp/sqwrt-snapshots/welcome-no-provider/project
+  /help for commands · ctrl+k goes anywhere
+
+
+
+
+
+
+
+
+
+
+
+
+ ╭────────────────────────────────────────────────────────╮
+ │ › ask anything  ·  / for commands                      │
+ ╰────────────────────────────────────────────────────────╯
+  /help · shift+tab mode                          no model

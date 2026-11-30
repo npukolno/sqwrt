@@ -25,31 +25,52 @@ fn endpoint(segments: &[&str]) -> Result<reqwest::Url> {
     Ok(url)
 }
 
-/// `sqwrt mcp find QUERY`
-pub async fn find(query: &str) -> Result<()> {
+/// A server as the registry lists it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Listed {
+    pub name: String,
+    pub version: String,
+    pub description: String,
+    /// In a word, how it would run: `npx`, `uvx`, `docker`, `remote`. None
+    /// when it comes as nothing sqwrt can run.
+    pub how: Option<String>,
+}
+
+/// The registry's servers with `query` in their name.
+pub async fn search(query: &str) -> Result<Vec<Listed>> {
     let mut url = endpoint(&["v0.1", "servers"])?;
     url.query_pairs_mut().append_pair("search", query).append_pair("version", "latest").append_pair("limit", "50");
     let found = get(url).await?;
-    let servers: Vec<&Value> = found
+    let listed = found
         .get("servers")
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
         .filter(|s| s.pointer(&format!("/_meta/{}/status", OFFICIAL.replace('/', "~1"))).and_then(Value::as_str) != Some("deleted"))
+        .map(|s| {
+            let server = &s["server"];
+            let text = |k: &str, max| brief(server.get(k).and_then(Value::as_str).unwrap_or_default(), max);
+            Listed {
+                name: text("name", 120),
+                version: text("version", 40),
+                description: text("description", 200),
+                how: plan(server, "x", false, &[]).ok().map(|p| p.how),
+            }
+        })
         .collect();
+    Ok(listed)
+}
+
+/// `sqwrt mcp find QUERY`
+pub async fn find(query: &str) -> Result<()> {
+    let servers = search(query).await?;
     if servers.is_empty() {
         eprintln!("nothing in the registry has `{query}` in its name");
         return Ok(());
     }
     for s in &servers {
-        let server = &s["server"];
-        let text = |k: &str| server.get(k).and_then(Value::as_str).unwrap_or_default();
-        let how = match plan(server, "x", false, &[]) {
-            Ok(p) => p.how,
-            Err(_) => "cannot be added".to_owned(),
-        };
-        println!("{}  {}  {how}", brief(text("name"), 120), brief(text("version"), 40));
-        println!("    {}", brief(text("description"), 100));
+        println!("{}  {}  {}", s.name, s.version, s.how.as_deref().unwrap_or("cannot be added"));
+        println!("    {}", brief(&s.description, 100));
     }
     eprintln!("\nadd one with `sqwrt mcp add NAME`");
     Ok(())
@@ -266,16 +287,41 @@ fn save(path: &Path, json: &Value) -> Result<()> {
     write(path, &format!("{}\n", serde_json::to_string_pretty(json)?))
 }
 
-/// `sqwrt mcp add NAME`
-pub async fn add(
-    store: &Store,
-    name: &str,
-    alias: Option<String>,
+/// What adding a server would do, to be shown before it is done.
+#[derive(Debug, Clone)]
+pub struct Offer {
+    /// The name it gets here.
+    pub key: String,
+    /// The file it goes into.
+    pub path: PathBuf,
+    entry: Value,
+    /// What it is, and what is left to the user, a line each.
+    pub about: Vec<String>,
+    /// What to think twice about.
+    pub warnings: Vec<String>,
     project: bool,
-    remote: bool,
-    yes: bool,
-    extra: &[String],
-) -> Result<()> {
+}
+
+impl Offer {
+    /// Write it into the file.
+    pub fn accept(&self) -> Result<()> {
+        let mut json = read(&self.path)?;
+        if json["mcpServers"].get(&self.key).is_some() {
+            bail!("{} already has a server `{}`", self.path.display(), self.key);
+        }
+        json["mcpServers"][&self.key] = self.entry.clone();
+        save(&self.path, &json)
+    }
+
+    /// Said once it is in the file.
+    pub fn added(&self) -> String {
+        format!("added `{}`{}", self.key, if self.project { ". A project's servers start once trusted: `t` in /mcp" } else { "" })
+    }
+}
+
+/// Look `name` up in the registry and work out what adding it comes to.
+/// Nothing is written.
+pub async fn offer(store: &Store, name: &str, alias: Option<String>, project: bool, remote: bool, extra: &[String]) -> Result<Offer> {
     let found = get(endpoint(&["v0.1", "servers", name, "versions", "latest"])?)
         .await
         .with_context(|| format!("looking up `{name}` (find names with `sqwrt mcp find`)"))?;
@@ -286,45 +332,82 @@ pub async fn add(
     }
     let Plan { entry, needs, .. } = plan(server, &key, remote, extra)?;
     let path = file(store, project)?;
-    let mut json = read(&path)?;
-    if json["mcpServers"].get(&key).is_some() {
+    if read(&path)?["mcpServers"].get(&key).is_some() {
         bail!("{} already has a server `{key}`: remove it, or add this one under another name with --as", path.display());
     }
 
     let text = |k: &str| server.get(k).and_then(Value::as_str).unwrap_or_default();
     let meta = found.pointer(&format!("/_meta/{}", OFFICIAL.replace('/', "~1")));
     let field = |k: &str| meta.and_then(|m| m.get(k)).and_then(Value::as_str);
-    eprintln!("{} {}", brief(text("name"), 120), brief(text("version"), 40));
-    eprintln!("  {}", brief(text("description"), 200));
+    let mut about = vec![format!("{} {}", brief(text("name"), 120), brief(text("version"), 40)), format!("  {}", brief(text("description"), 200))];
     if let Some(source) = server.pointer("/repository/url").and_then(Value::as_str) {
-        eprintln!("  source: {}", brief(source, 200));
+        about.push(format!("  source: {}", brief(source, 200)));
     }
-    eprintln!("\nto {}:\n", path.display());
-    eprintln!("  \"{key}\": {}", serde_json::to_string(&entry)?);
+    about.extend([String::new(), format!("to {}:", path.display()), String::new()]);
+    about.push(format!("  \"{key}\": {}", serde_json::to_string(&entry)?));
     if !needs.is_empty() {
-        eprintln!();
-        needs.iter().for_each(|n| eprintln!("  · {n}"));
+        about.push(String::new());
+        about.extend(needs.iter().map(|n| format!("  · {n}")));
     }
-    eprintln!();
+    let mut warnings = Vec::new();
     if field("status").is_some_and(|s| s != "active") {
-        eprintln!("warning: the registry marks it {}", brief(field("status").unwrap_or_default(), 40));
+        warnings.push(format!("warning: the registry marks it {}", brief(field("status").unwrap_or_default(), 40)));
     }
     let today = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64 / 86_400);
     if let Some(age) = field("publishedAt").and_then(day_of).map(|day| today - day)
         && age < FRESH_DAYS
     {
-        eprintln!("warning: this version was published {age} day(s) ago; nobody has had long to look at it");
+        warnings.push(format!("warning: this version was published {age} day(s) ago; nobody has had long to look at it"));
     }
     if entry.get("command").is_some() {
-        eprintln!("It is someone else's program and will run on this machine as you.");
+        warnings.push("It is someone else's program and will run on this machine as you.".to_owned());
     }
-    if !confirm(&format!("add `{key}`?"), yes)? {
+    Ok(Offer { key, path, entry, about, warnings, project })
+}
+
+/// `sqwrt mcp add NAME`
+pub async fn add(
+    store: &Store,
+    name: &str,
+    alias: Option<String>,
+    project: bool,
+    remote: bool,
+    yes: bool,
+    extra: &[String],
+) -> Result<()> {
+    let offer = offer(store, name, alias, project, remote, extra).await?;
+    offer.about.iter().for_each(|l| eprintln!("{l}"));
+    eprintln!();
+    offer.warnings.iter().for_each(|l| eprintln!("{l}"));
+    if !confirm(&format!("add `{}`?", offer.key), yes)? {
         bail!("not added");
     }
-    json["mcpServers"][&key] = entry;
-    save(&path, &json)?;
-    eprintln!("added `{key}`{}", if project { ". A project's servers start once trusted: `t` in /mcp" } else { "" });
+    offer.accept()?;
+    eprintln!("{}", offer.added());
     Ok(())
+}
+
+/// Turn a server off or on in the user's `mcp.json`, whichever list it is
+/// from: one of the file's own is marked, one of another list's gets a
+/// bare entry that says so, which goes away when it is turned on again.
+pub fn switch(store: &Store, name: &str, on: bool) -> Result<()> {
+    let path = file(store, false)?;
+    let mut json = read(&path)?;
+    let servers = json["mcpServers"].as_object_mut().expect("read makes it one");
+    let own = servers.get(name).is_some_and(|e| e.get("command").is_some() || e.get("url").is_some());
+    match (on, own) {
+        (false, true) => servers[name]["disabled"] = true.into(),
+        (false, false) => {
+            servers.insert(name.to_owned(), json!({ "disabled": true }));
+        }
+        (true, true) => {
+            servers[name].as_object_mut().expect("it has a command or a url").remove("disabled");
+        }
+        (true, false) => {
+            servers.remove(name);
+        }
+    }
+    save(&path, &json)
 }
 
 /// `sqwrt mcp remove NAME`
@@ -344,7 +427,7 @@ pub fn remove(store: &Store, name: &str, project: bool) -> Result<()> {
 /// `sqwrt mcp list`
 pub fn list(store: &Store) -> Result<()> {
     let cwd = std::env::current_dir()?;
-    let loaded = sqwrt_mcp::config::load(store.dir(), &cwd);
+    let loaded = sqwrt_mcp::config::load(store.dir(), &cwd, crate::agent::others().as_deref());
     loaded.errors.iter().for_each(|e| eprintln!("{e}"));
     if loaded.servers.is_empty() {
         println!("no servers yet — `sqwrt mcp find`, then `sqwrt mcp add`");
@@ -357,8 +440,8 @@ pub fn list(store: &Store) -> Result<()> {
             }
             sqwrt_mcp::Transport::Http { url, .. } => url.clone(),
         };
-        let scope = if loaded.project.as_ref().is_some_and(|(path, _)| *path == s.origin) { "project" } else { "user" };
-        println!("{}  {scope}  {target}", s.name);
+        // Whose list it is from: the project's, sqwrt's own, another tool's.
+        println!("{}  {}  {target}", s.name, sqwrt_mcp::config::owner(&s.origin));
     }
     Ok(())
 }

@@ -1,0 +1,24 @@
+
+  ╭ resume ───────────────────────────────────────── esc ╮
+  │                                                      │
+  │  History   Memory                                    │
+  │  / thing                                             │
+  │                                                      │
+  │  this session · 2                                    │
+  │  › second thing                                      │
+  │    first thing                                files  │
+  │                                                      │
+  │                                                      │
+  │                                                      │
+  │                                                      │
+  │                                                      │
+  │                                                      │
+  │                                                      │
+  │                                                      │
+  │  enter forgets the conversation from it on · files   │
+  │  are saved inside a git repository only              │
+  │                                                      │
+ ╭│  enter go back · c conversation · r files · d diff   │╮
+ ││                                                      ││
+ ╰╰──────────────────────────────────────────────────────╯╯
+  /help · shift+tab mode                         or/claude

@@ -239,6 +239,9 @@ impl std::str::FromStr for Effort {
 pub enum StreamEvent {
     TextDelta(String),
     ToolUse { id: String, name: String, input: Value },
+    /// A piece of what the model shows of its thinking, as it comes, for
+    /// those who watch; the finished [`StreamEvent::Reasoning`] follows.
+    ReasoningDelta(String),
     /// A finished piece of reasoning, in the order the model produced it.
     Reasoning(Reasoning),
     /// What the response cost in tokens. Providers report it once per

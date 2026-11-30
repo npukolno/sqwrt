@@ -1,0 +1,40 @@
+                                                                                                           ╭──────────────────────────────╮
+  ▀   ▄██▄   ▄   ▄█▀▀▀▀ ▄█▀▀█▄ ██   ██ ██▀▀█▄ ▀▀██▀▀                                                       │ first thing                  │
+    ▄▀▀██▀▀▄      ▀▀▀█▄ ██  ██ ██ █ ██ ██▀██    ██                                                         │                              │
+    ▀██████▀     ▄▄▄▄█▀ ▀█▄▀█▄ ▀██▀██▀ ██  ██   ██    vX.Y.Z                                               │ Context                      │
+                                                                                                           │ nothing sent yet             │
+  or/claude · /tmp/sqwrt-snapshots/history/project                                                         │                              │
+  /help for commands · ctrl+k goes anywhere                                                                │                              │
+                                  ╭ resume ───────────────────────────────────────────────────────── esc ╮ │                              │
+  › first thing                   │                                                                      │ │                              │
+                                  │  History   Memory                                                    │ │                              │
+  › second thing                  │                                                                      │ │                              │
+    with a second line            │                                                                      │ │                              │
+                                  │  this session · 3                                                    │ │                              │
+                                  │    the files as the last rewind found them                    files  │ │                              │
+                                  │    second thing                                                      │ │                              │
+                                  │    first thing                                                files  │ │                              │
+                                  │                                                                      │ │                              │
+                                  │  sessions in this folder · 1                                         │ │                              │
+                                  │  › what is in this repo?                        1 prompt · just now  │ │                              │
+                                  │                                                                      │ │                              │
+                                  │                                                                      │ │                              │
+                                  │                                                                      │ │                              │
+                                  │                                                                      │ │                              │
+                                  │                                                                      │ │                              │
+                                  │                                                                      │ │                              │
+                                  │                                                                      │ │                              │
+                                  │                                                                      │ │                              │
+                                  │                                                                      │ │                              │
+                                  │                                                                      │ │                              │
+                                  │                                                                      │ │                              │
+                                  │  enter resume · f filter · ← → tabs · esc close                      │ │                              │
+                                  │                                                                      │ │                              │
+                                  ╰──────────────────────────────────────────────────────────────────────╯ │                              │
+                                                                                                           │                              │
+                                                                                                           │                              │
+                                                                                                           │                              │
+ ╭───────────────────────────────────────────────────────────────────────────────────────────────────────╮ │                              │
+ │ › ask anything  ·  / for commands                                                                     │ │                              │
+ ╰───────────────────────────────────────────────────────────────────────────────────────────────────────╯ ╰──────────────────────────────╯
+  /help · shift+tab mode                                                                                                         or/claude

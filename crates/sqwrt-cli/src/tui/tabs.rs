@@ -1,0 +1,452 @@
+//! What each tab of a [`Screen`] lists, and what it says about the
+//! selected row.
+
+use ratatui::text::{Line, Span};
+use sqwrt_mcp::Status;
+use unicode_width::UnicodeWidthStr;
+
+use super::app::{App, COMMANDS, EntryKind, ToolState};
+use super::keymap::{self, Place};
+use super::mascot::SPINNER;
+use super::popup::{cut, dim};
+use super::screen::{Cell, DETAIL_LINES, Found, Looking, Offer, Page, Row, Screen, Section, Tab, Target};
+use super::theme::{self, *};
+use super::wrap::wrap;
+use crate::hooks::Scope as HookScope;
+use crate::trail::{age, uses};
+
+/// The current tab's page: its rows, filtered, and the selected one's details.
+pub fn page(app: &App, s: &Screen, width: usize) -> Page {
+    let mut page = match s.current() {
+        Tab::Servers => servers(app),
+        Tab::Skills => skills(app),
+        Tab::Agents => agents(app),
+        Tab::Hooks => hooks(app),
+        Tab::Discover => discover(s, width),
+        Tab::History => history(app, s),
+        Tab::Memory => memory(app),
+        Tab::Subagents => subagents(app),
+        Tab::Shells => shells(app),
+        Tab::Commands => commands(),
+        Tab::Keys => keys(),
+    };
+    // Discover's query is what the catalogs are asked, not a filter.
+    if s.current() != Tab::Discover {
+        page.filter(&s.list().query);
+    }
+    if let Some(target) = page.target(s.list().selected).cloned() {
+        page.detail = detail(app, s, &target, width);
+    }
+    page
+}
+
+/// How many rows each tab has, for those that can tell without reading files.
+pub fn counts(app: &App, s: &Screen) -> Vec<Option<usize>> {
+    s.kind
+        .tabs()
+        .iter()
+        .map(|tab| match tab {
+            Tab::Servers => Some(app.mcp.servers().len()),
+            Tab::Skills => Some(app.skills.len()),
+            Tab::Agents => Some(app.agents.len()),
+            Tab::Hooks => Some(app.hooks.hooks().len()),
+            Tab::Subagents => Some(tasks(app).count()),
+            Tab::Shells => Some(app.shells().len()),
+            Tab::Discover | Tab::History | Tab::Memory | Tab::Commands | Tab::Keys => None,
+        })
+        .collect()
+}
+
+fn one(rows: Vec<Row>, empty: &'static str) -> Vec<Section> {
+    vec![Section::new("", rows, empty)]
+}
+
+fn servers(app: &App) -> Page {
+    let rows = app
+        .mcp
+        .servers()
+        .iter()
+        .enumerate()
+        .map(|(i, s)| {
+            let (glyph, state) = match &s.status {
+                Status::Connecting => (Span::styled(SPINNER[app.tick % SPINNER.len()], theme::fg(ACCENT)), Cell::dim("connecting…")),
+                Status::Ready => (
+                    Span::styled("●", theme::fg(ACCENT)),
+                    Cell::dim(match s.tools.len() {
+                        1 => "1 tool".to_owned(),
+                        n => format!("{n} tools"),
+                    }),
+                ),
+                Status::Failed(_) => (Span::styled("✕", theme::fg(ERR)), Cell::Text("failed".into(), theme::fg(ERR))),
+                Status::Untrusted => (Span::styled("○", theme::fg(MUTED)), Cell::dim("off")),
+                Status::Off => (Span::styled("○", theme::fg(MUTED)), Cell::dim("turned off")),
+            };
+            // Whose list it is from: the project's, sqwrt's own, another tool's.
+            Row::new(Target::Server(i), vec![Cell::Name(s.name.clone()), state]).lead(vec![glyph, Span::raw(" ")]).tag(sqwrt_mcp::config::owner(&s.origin))
+        })
+        .collect();
+    Page {
+        sections: one(rows, "no MCP servers — add them to .mcp.json or ~/.config/sqwrt/mcp.json"),
+        errors: app.mcp.config_errors().to_vec(),
+        held: app.mcp.untrusted().then_some("project servers run repo code, so they are off"),
+        about: "from .mcp.json, sqwrt's mcp.json and your other tools' lists",
+        ..Default::default()
+    }
+}
+
+fn skills(app: &App) -> Page {
+    let rows = app
+        .skills
+        .iter()
+        .enumerate()
+        .map(|(i, s)| Row::new(Target::Skill(i), vec![Cell::Name(s.name.clone()), Cell::dim(s.description.clone())]).tag(s.source))
+        .collect();
+    Page {
+        sections: one(rows, "no skills — add folders with a SKILL.md to .sqwrt/skills or ~/.config/sqwrt/skills"),
+        about: "the agent also loads them by itself",
+        ..Default::default()
+    }
+}
+
+fn agents(app: &App) -> Page {
+    let rows = app
+        .agents
+        .iter()
+        .enumerate()
+        .map(|(i, d)| Row::new(Target::Agent(i), vec![Cell::Name(d.name.clone()), Cell::dim(d.description.clone())]).tag(d.source))
+        .collect();
+    Page {
+        sections: one(rows, "no subagents — add them as .sqwrt/agents/*.md"),
+        about: "the model starts them with its task tool · .sqwrt/agents/*.md",
+        ..Default::default()
+    }
+}
+
+fn hooks(app: &App) -> Page {
+    let rows = app
+        .hooks
+        .hooks()
+        .iter()
+        .enumerate()
+        .map(|(i, h)| {
+            let scope = match (h.scope, h.active) {
+                (HookScope::User, _) => "user",
+                (HookScope::Project, true) => "project",
+                (HookScope::Project, false) => "project · off",
+            };
+            let event = if h.active { Cell::Name(h.event.clone()) } else { Cell::dim(h.event.clone()) };
+            let matcher = if h.matcher.is_empty() { "*" } else { h.matcher.as_str() };
+            let command = Cell::Text(h.command.clone(), theme::fg(if h.active { TEXT } else { MUTED }));
+            Row::new(Target::Hook(i), vec![event, Cell::Text(matcher.to_owned(), theme::fg(CODE)), command]).tag(scope)
+        })
+        .collect();
+    Page {
+        sections: one(rows, "no hooks — add them to .sqwrt/settings.json or ~/.config/sqwrt/settings.json"),
+        errors: app.hooks.errors(),
+        held: app.hooks.untrusted().then_some("project hooks run repo code, so they are off"),
+        about: "from .sqwrt/settings.json and ~/.config/sqwrt/settings.json",
+        ..Default::default()
+    }
+}
+
+const CATALOGS: &str = "skills.sh and the MCP registry";
+
+/// What the catalogs answered, or what is being looked at before it is
+/// installed.
+fn discover(s: &Screen, width: usize) -> Page {
+    let d = &s.discover;
+    let about = "nothing is installed before you have seen it";
+    if let Some(looking) = &d.looking {
+        // A line that wraps goes on under its own beginning.
+        let plain = |text: &str, style| wrap(Line::from(Span::styled(text.to_owned(), style)), width, text.len() - text.trim_start().len());
+        let lines = match looking {
+            Looking::Fetching(what) => plain(what, theme::fg(MUTED)),
+            Looking::Failed(why) => plain(why, theme::fg(ERR)),
+            Looking::At(Offer::Server(o)) => {
+                let warnings = o.warnings.iter().flat_map(|w| plain(w, theme::fg(ERR)));
+                o.about.iter().flat_map(|l| plain(l, theme::fg(TEXT))).chain([Line::default()]).chain(warnings).collect()
+            }
+            Looking::At(Offer::Skills(o)) => {
+                let caution = plain(crate::market::skills::CAUTION, theme::fg(ERR));
+                o.about.iter().flat_map(|l| plain(l, theme::fg(TEXT))).chain([Line::default()]).chain(caution).collect()
+            }
+        };
+        return Page { cover: Some((lines, Place::Offer)), about, ..Default::default() };
+    }
+    let (mut skills, mut servers) = (Vec::new(), Vec::new());
+    for (i, found) in d.found.iter().enumerate() {
+        match found {
+            Found::Skill(s) => {
+                let installs = s.installs.map_or(String::new(), |n| format!("{} installs", super::side::tokens(n)));
+                skills.push(Row::new(Target::Found(i), vec![Cell::Name(s.name.clone()), Cell::dim(s.source.clone())]).tag(installs));
+            }
+            Found::Server(s) => {
+                let how = s.how.as_deref().unwrap_or("cannot be added");
+                servers.push(Row::new(Target::Found(i), vec![Cell::Name(s.name.clone())]).tag(format!("{how} · {}", s.version)));
+            }
+        }
+    }
+    let sections = match (&d.asking, &d.asked) {
+        (Some(q), _) => vec![Section::new("", Vec::new(), format!("asking {CATALOGS} for `{q}`…"))],
+        (None, None) => vec![Section::new("", Vec::new(), format!("type what you are after and press enter: {CATALOGS} are asked"))],
+        (None, Some(q)) => {
+            let nothing = format!("nothing for `{q}`");
+            vec![Section::new("skills · skills.sh", skills, nothing.clone()), Section::new("MCP servers · the registry", servers, nothing)]
+        }
+    };
+    Page { sections, errors: d.errors.clone(), about, ..Default::default() }
+}
+
+/// The session's own prompts, newest first, then the folder's other sessions.
+fn history(app: &App, s: &Screen) -> Page {
+    let marks = app
+        .marks
+        .iter()
+        .rev()
+        .map(|m| {
+            let what = match m.entry {
+                Some(_) => m.text.lines().next().unwrap_or_default().trim().to_owned(),
+                None => "the files as the last rewind found them".to_owned(),
+            };
+            Row::new(Target::Mark(m.id), vec![Cell::Name(what)]).tag(if m.files { "files" } else { "" })
+        })
+        .collect();
+    let sessions = s
+        .sessions
+        .iter()
+        .map(|s| {
+            let n = if s.prompts == 1 { "1 prompt".to_owned() } else { format!("{} prompts", s.prompts) };
+            Row::new(Target::Session(s.id), vec![Cell::Name(s.title.clone())]).tag(format!("{n} · {}", crate::sessions::ago(s.modified)))
+        })
+        .collect();
+    Page {
+        sections: vec![
+            Section::new("this session", marks, "nothing to go back to yet"),
+            Section::new("sessions in this folder", sessions, "no saved sessions in this folder yet"),
+        ],
+        ..Default::default()
+    }
+}
+
+const WEIGHT_W: usize = 6;
+
+/// `weight` of `top` as a bar of eighths, so the strongest fills it.
+fn weight_bar(weight: f64, top: f64) -> Vec<Span<'static>> {
+    let eighths = if top > 0.0 { ((weight / top) * (WEIGHT_W * 8) as f64).round().max(1.0) as usize } else { 0 };
+    let (full, part) = (eighths / 8, eighths % 8);
+    let mut lit = "█".repeat(full);
+    if part > 0 {
+        lit.push([' ', '▏', '▎', '▍', '▌', '▋', '▊', '▉'][part]);
+    }
+    let rest = WEIGHT_W.saturating_sub(lit.chars().count());
+    vec![Span::styled(lit, theme::fg(ACCENT)), dim("░".repeat(rest)), Span::raw(" ")]
+}
+
+/// Instructions and remembered facts, then the trail: files and dead ends,
+/// each with a bar for how strong it still is.
+fn memory(app: &App) -> Page {
+    let home = std::env::var("HOME").unwrap_or_default();
+    let instructions = app
+        .context()
+        .instruction_files()
+        .iter()
+        .map(|f| Row::new(Target::Instructions, vec![Cell::Text(f.display().to_string().replacen(&home, "~", 1), theme::fg(TEXT))]))
+        .collect();
+    let facts = app
+        .memories()
+        .into_iter()
+        .map(|(scope, fact)| Row::new(Target::Fact(scope, fact.clone()), vec![Cell::dim(scope.name()), Cell::Name(fact)]))
+        .collect();
+
+    let data = app.trail();
+    let now = crate::trail::now();
+    let top = |ws: &mut dyn Iterator<Item = f64>| ws.fold(0.0, f64::max);
+    let top_file = top(&mut data.files.iter().map(|f| f.weight_at(now)));
+    let top_end = top(&mut data.dead_ends.iter().map(|d| d.weight_at(now)));
+    let files = data
+        .files
+        .iter()
+        .map(|f| Row::new(Target::File(f.path.clone()), vec![Cell::Name(f.path.clone())]).lead(weight_bar(f.weight_at(now), top_file)).tag(uses(f)))
+        .collect();
+    let dead_ends = data
+        .dead_ends
+        .iter()
+        .map(|d| {
+            let times = if d.count > 1 { format!("{}× · ", d.count) } else { String::new() };
+            Row::new(Target::DeadEnd(d.kind, d.what.clone()), vec![Cell::dim(d.kind.name()), Cell::Name(d.what.clone())])
+                .lead(weight_bar(d.weight_at(now), top_end))
+                .tag(format!("{times}{}", age(now, d.at)))
+        })
+        .collect();
+    Page {
+        sections: vec![
+            Section::new("instructions", instructions, "none — add AGENTS.md, SQWRT.md or CLAUDE.md to the project"),
+            Section::new("remembered", facts, "nothing yet — the agent saves facts as it learns them"),
+            Section::new("files", files, "nothing yet — sqwrt lays the trail down as the agent reads, edits and fails here"),
+            Section::new("dead ends", dead_ends, ""),
+        ],
+        about: "# fact remembers here · ## everywhere · the trail fades by itself",
+        ..Default::default()
+    }
+}
+
+/// The cards of the tasks handed to subagents, newest first.
+fn tasks(app: &App) -> impl Iterator<Item = (usize, &serde_json::Value, ToolState, &str)> {
+    app.entries.iter().enumerate().rev().filter_map(|(i, e)| match &e.kind {
+        EntryKind::Tool { tool, input, state, output, owner: None, .. } if tool == "task" => Some((i, input, *state, output.as_str())),
+        _ => None,
+    })
+}
+
+fn subagents(app: &App) -> Page {
+    let rows = tasks(app)
+        .map(|(i, input, state, _)| {
+            let calls = match app.entries.get(i).map(|e| &e.kind) {
+                Some(EntryKind::Tool { call_id, .. }) => app.subagent_calls(call_id),
+                _ => 0,
+            };
+            let (glyph, said) = match state {
+                ToolState::Done { ok: true } => (Span::styled("✓", theme::fg(MUTED)), "done"),
+                ToolState::Done { ok: false } => (Span::styled("✗", theme::fg(ERR)), "failed"),
+                ToolState::AwaitingApproval => (Span::styled("?", theme::fg(ACCENT)), "waits for you"),
+                ToolState::Running => (Span::styled(SPINNER[app.tick % SPINNER.len()], theme::fg(ACCENT)), "at work"),
+            };
+            let uses = if calls == 1 { "1 tool use".to_owned() } else { format!("{calls} tool uses") };
+            Row::new(Target::Task(i), vec![Cell::Name(crate::run::brief(input))]).lead(vec![glyph, Span::raw(" ")]).tag(format!("{said} · {uses}"))
+        })
+        .collect();
+    Page {
+        sections: one(rows, "no subagents yet — the model starts them with its task tool when work can be handed off"),
+        about: "what a subagent does shows under its task in the conversation",
+        ..Default::default()
+    }
+}
+
+fn shells(app: &App) -> Page {
+    let rows = app
+        .shells()
+        .into_iter()
+        .map(|s| {
+            let state = match (s.running, s.exit) {
+                (true, _) => "running".to_owned(),
+                (false, Some(sqwrt_tools::Exit::Code(code))) => format!("exit {code}"),
+                (false, _) => "killed".to_owned(),
+            };
+            Row::new(Target::Shell(s.id.clone()), vec![Cell::dim(s.id), Cell::Name(s.command)]).tag(state)
+        })
+        .collect();
+    Page {
+        sections: one(rows, "no commands in the background — the model starts them when a command is to keep running"),
+        about: "they end with the session",
+        ..Default::default()
+    }
+}
+
+fn commands() -> Page {
+    let rows = COMMANDS.iter().enumerate().map(|(i, (cmd, does))| Row::new(Target::Command(i), vec![Cell::Name((*cmd).to_owned()), Cell::dim(*does)])).collect();
+    Page { sections: one(rows, ""), about: "a unique beginning is enough: /mo is /model", ..Default::default() }
+}
+
+/// Every key worth telling, by where it works, straight from the table
+/// the keys are looked up in.
+fn keys() -> Page {
+    let section = |title, places: &[Place]| {
+        let rows = places
+            .iter()
+            .flat_map(|p| keymap::told_in(*p))
+            .map(|(key, does)| Row::new(Target::Key, vec![Cell::Text(key.to_owned(), theme::fg(TEXT)), Cell::dim(does)]))
+            .collect();
+        Section::new(title, rows, "")
+    };
+    Page {
+        sections: vec![
+            section("at the prompt", &[Place::Prompt]),
+            section("typing a command", &[Place::Commands]),
+            section("when a tool asks", &[Place::Approval]),
+            section("in lists", &[Place::List, Place::Filter]),
+        ],
+        ..Default::default()
+    }
+}
+
+fn detail(app: &App, s: &Screen, target: &Target, width: usize) -> Vec<Line<'static>> {
+    let plain = |text: String| Line::from(dim(cut(&text, width)));
+    // Wrapped text that ends in an ellipsis when it is longer than fits.
+    let wrapped = |text: String, style, room: usize| {
+        let mut lines = wrap(Line::from(Span::styled(text, style)), width, 0);
+        if lines.len() > room {
+            lines.truncate(room.saturating_sub(1));
+            lines.push(Line::from(dim("…")));
+        }
+        lines
+    };
+    match target {
+        Target::Server(i) => {
+            let servers = app.mcp.servers();
+            let Some(s) = servers.get(*i) else { return Vec::new() };
+            let target = if s.confined { format!("sandboxed · {}", s.target) } else { s.target.clone() };
+            let (text, style) = match &s.status {
+                Status::Failed(why) => (why.clone(), theme::fg(ERR)),
+                Status::Ready if s.tools.is_empty() => ("no tools".to_owned(), theme::fg(MUTED)),
+                Status::Ready => (s.tools.join(", "), theme::fg(TEXT)),
+                Status::Connecting => (String::new(), theme::fg(MUTED)),
+                Status::Untrusted => ("not started: it comes with the repository".to_owned(), theme::fg(MUTED)),
+                Status::Off => ("turned off: space turns it on again".to_owned(), theme::fg(MUTED)),
+            };
+            let mut lines = vec![plain(target)];
+            lines.extend(wrapped(text, style, DETAIL_LINES - 1));
+            lines
+        }
+        Target::Skill(i) => app.skills.get(*i).map_or(Vec::new(), |s| wrapped(s.description.clone(), theme::fg(MUTED), DETAIL_LINES)),
+        Target::Agent(i) => app.agents.get(*i).map_or(Vec::new(), |d| {
+            let tools = d.tools.as_ref().map_or("all tools".to_owned(), |t| t.join(", "));
+            let model = d.model.clone().unwrap_or_else(|| "the current model".into());
+            vec![plain(format!("{tools} · {model}"))]
+        }),
+        Target::Hook(i) => app.hooks.hooks().get(*i).map_or(Vec::new(), |h| {
+            let mut lines = wrapped(h.command.clone(), theme::fg(TEXT), DETAIL_LINES - 1);
+            lines.push(plain(format!("timeout {}s", h.timeout.as_secs_f64())));
+            lines
+        }),
+        Target::Mark(id) => {
+            let hint = match app.marks.iter().find(|m| m.id == *id) {
+                Some(m) if m.entry.is_none() => "enter puts the files back as they were before the rewind",
+                Some(m) if m.files => "enter goes back to before it · c the conversation only · r the files only · d what changed in them since",
+                _ => "enter forgets the conversation from it on · files are saved inside a git repository only",
+            };
+            wrapped(hint.to_owned(), theme::fg(MUTED), DETAIL_LINES)
+        }
+        Target::Session(_) | Target::Instructions | Target::Command(_) | Target::Key => Vec::new(),
+        // What it reported, or what it is doing now.
+        Target::Task(i) => match app.entries.get(*i).map(|e| &e.kind) {
+            Some(EntryKind::Tool { output, state: ToolState::Done { .. }, .. }) => wrapped(output.clone(), theme::fg(MUTED), DETAIL_LINES),
+            Some(EntryKind::Tool { call_id, .. }) => {
+                let last = app.entries.iter().rev().find_map(|e| match &e.kind {
+                    EntryKind::Tool { tool, input, owner: Some(o), .. } if o == call_id => Some(format!("{tool}  {}", crate::run::brief(input))),
+                    _ => None,
+                });
+                last.map_or(Vec::new(), |l| vec![plain(l)])
+            }
+            _ => Vec::new(),
+        },
+        Target::Shell(_) => vec![plain("what it prints is the model's to read, with bash_output".to_owned())],
+        Target::Found(i) => match s.discover.found.get(*i) {
+            Some(Found::Skill(s)) => vec![plain(format!("in {} · enter shows what it brings", s.source))],
+            Some(Found::Server(s)) => wrapped(s.description.clone(), theme::fg(MUTED), DETAIL_LINES),
+            None => Vec::new(),
+        },
+        // In full when its row had to cut it.
+        Target::Fact(scope, fact) if fact.width() + scope.name().width() + 6 > width => wrapped(fact.clone(), theme::fg(MUTED), DETAIL_LINES),
+        Target::Fact(..) => Vec::new(),
+        Target::File(path) => {
+            let now = crate::trail::now();
+            app.trail().files.iter().find(|f| f.path == *path).map_or(Vec::new(), |f| vec![plain(format!("{} · last {}", f.path, age(now, f.at)))])
+        }
+        Target::DeadEnd(kind, what) => app.trail().dead_ends.iter().find(|d| d.kind == *kind && d.what == *what).map_or(Vec::new(), |d| {
+            vec![plain(match d.why.as_str() {
+                "" => d.what.clone(),
+                why => format!("→ {why}"),
+            })]
+        }),
+    }
+}

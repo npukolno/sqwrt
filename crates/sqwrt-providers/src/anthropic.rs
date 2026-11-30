@@ -152,6 +152,9 @@ pub(crate) fn parse(resp: reqwest::Response, model: String) -> BoxStream<'static
                         Some("thinking_delta") => {
                             if let (Some(r), Some(t)) = (thinking.get_mut(&index), delta["thinking"].as_str()) {
                                 r.text.push_str(t);
+                                if !t.is_empty() {
+                                    yield StreamEvent::ReasoningDelta(t.to_owned());
+                                }
                             }
                         }
                         Some("signature_delta") => {
@@ -355,6 +358,9 @@ mod tests {
         assert_eq!(
             events,
             vec![
+                // As it comes for those who watch, then whole to be kept.
+                Ok(StreamEvent::ReasoningDelta("let me ".into())),
+                Ok(StreamEvent::ReasoningDelta("see".into())),
                 reasoning(ReasoningFormat::AnthropicThinking, "let me see", "EqQB"),
                 reasoning(ReasoningFormat::AnthropicRedacted, "", "secret"),
                 Ok(StreamEvent::TextDelta("done".into())),

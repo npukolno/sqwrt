@@ -2,11 +2,16 @@
 
 mod app;
 mod dialog;
+mod errors;
 mod input;
+mod keymap;
 mod markdown;
 mod mascot;
+mod pictures;
 mod popup;
+mod screen;
 mod side;
+mod tabs;
 mod theme;
 mod view;
 mod wrap;
@@ -19,13 +24,13 @@ use std::time::Duration;
 
 use anyhow::Result;
 use crossterm::event::{
-    DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture, EventStream,
-    KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
+    DisableBracketedPaste, DisableFocusChange, DisableMouseCapture, EnableBracketedPaste, EnableFocusChange, EnableMouseCapture,
+    EventStream, KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
 };
 use crossterm::execute;
 use crossterm::terminal::{
-    BeginSynchronizedUpdate, EndSynchronizedUpdate, EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode,
-    enable_raw_mode, supports_keyboard_enhancement,
+    BeginSynchronizedUpdate, Clear, ClearType, EndSynchronizedUpdate, EnterAlternateScreen, LeaveAlternateScreen, SetTitle,
+    disable_raw_mode, enable_raw_mode, supports_keyboard_enhancement,
 };
 use futures::StreamExt;
 use sqwrt_providers::Store;
@@ -40,11 +45,13 @@ use app::App;
 type Term = Terminal<CrosstermBackend<BufWriter<Stdout>>>;
 
 pub async fn run(store: Store, model: Option<String>, yolo: bool) -> Result<()> {
-    let keyboard_enhanced = supports_keyboard_enhancement().unwrap_or(false);
+    // It fails only when the terminal answers nothing it is asked.
+    let asked = supports_keyboard_enhancement();
+    let (answers, keyboard_enhanced) = (asked.is_ok(), asked.unwrap_or(false));
     install_panic_hook(keyboard_enhanced);
     let mut terminal = setup(keyboard_enhanced)?;
     let result = tokio::select! {
-        result = event_loop(&mut terminal, store, model, yolo) => result,
+        result = event_loop(&mut terminal, store, model, yolo, keyboard_enhanced, answers) => result,
         // The terminal is put back and the sessions end as on /quit.
         () = crate::asked_to_stop() => Ok(()),
     };
@@ -53,16 +60,59 @@ pub async fn run(store: Store, model: Option<String>, yolo: bool) -> Result<()> 
     result
 }
 
-async fn event_loop(terminal: &mut Term, store: Store, model: Option<String>, yolo: bool) -> Result<()> {
+async fn event_loop(
+    terminal: &mut Term,
+    store: Store,
+    model: Option<String>,
+    yolo: bool,
+    keyboard_enhanced: bool,
+    answers: bool,
+) -> Result<()> {
     let (events_tx, mut events) = unbounded_channel();
     let (bg_tx, mut bg) = unbounded_channel();
     let mut app = App::new(store, model, yolo, events_tx, bg_tx)?;
+    // The terminal answers on stdin, so it is asked before keys are read;
+    // one that never answers is not asked, since the wait for it would
+    // swallow the first key typed. Such a one gets half blocks.
+    if answers {
+        app.pictures = pictures::Pictures::of_terminal();
+    }
     app.refresh_stale_models();
     let mut input = EventStream::new();
     let mut tick = tokio::time::interval(Duration::from_millis(80));
     let mut dirty = true;
+    let mut title = String::new();
 
     while !app.quit {
+        if app.wants_editor {
+            app.wants_editor = false;
+            // The editor reads the keys itself: this stream lets go of
+            // stdin, and a new one takes it up afterwards.
+            drop(input);
+            let written = edit(app.input.text(), keyboard_enhanced);
+            input = EventStream::new();
+            // The screen came back empty: both of the buffers forget what
+            // they drew, so the next frame is drawn whole. (`clear` would
+            // ask the terminal where its cursor is and wait for an answer.)
+            execute!(terminal.backend_mut(), Clear(ClearType::All))?;
+            terminal.swap_buffers();
+            terminal.swap_buffers();
+            match written {
+                Ok(text) => app.input.set(text.trim_end().to_owned()),
+                Err(e) => app.toast(format!("{e:#}"), app::Level::Error),
+            }
+            dirty = true;
+        }
+        // The title says whether sqwrt needs the user, for when it is in
+        // another tab; a notice goes to the desktop when it is out of sight.
+        let now = app.window_title();
+        if now != title {
+            execute!(terminal.backend_mut(), SetTitle(&now))?;
+            title = now;
+        }
+        if let Some(text) = app.notify.take() {
+            notify(terminal.backend_mut(), &text)?;
+        }
         if dirty {
             // The terminal holds the screen until the whole frame has arrived,
             // so a half-drawn frame never shows.
@@ -104,15 +154,51 @@ async fn event_loop(terminal: &mut Term, store: Store, model: Option<String>, yo
     Ok(())
 }
 
+/// A notice for the desktop: OSC 9, which kitty, iTerm2, WezTerm and
+/// ghostty show, and the bell, which marks the window in the others.
+fn notify(out: &mut impl io::Write, text: &str) -> io::Result<()> {
+    let text: String = text.chars().filter(|c| !c.is_control()).take(200).collect();
+    write!(out, "\x1b]9;sqwrt · {text}\x07\x07")?;
+    out.flush()
+}
+
+/// Hand the terminal to `$VISUAL` or `$EDITOR` with `text` in a file, and
+/// take it back with what the file holds then.
+fn edit(text: &str, keyboard_enhanced: bool) -> Result<String> {
+    use anyhow::Context;
+    let editor = ["VISUAL", "EDITOR"].iter().find_map(|v| std::env::var(v).ok().filter(|e| !e.trim().is_empty()));
+    let editor = editor.context("set $EDITOR to write the prompt in it")?;
+    let file = std::env::temp_dir().join(format!("sqwrt-prompt-{}.md", std::process::id()));
+    std::fs::write(&file, text)?;
+    restore(keyboard_enhanced);
+    // The variable may carry arguments, as in `code --wait`.
+    let ran = std::process::Command::new("sh").arg("-c").arg(format!("{editor} \"$1\"")).arg("sh").arg(&file).status();
+    let back = resume(keyboard_enhanced);
+    let written = std::fs::read_to_string(&file);
+    let _ = std::fs::remove_file(&file);
+    back?;
+    let status = ran.with_context(|| format!("running {editor}"))?;
+    anyhow::ensure!(status.success(), "{editor} ended with {status}; the prompt is as it was");
+    Ok(written?)
+}
+
 fn setup(keyboard_enhanced: bool) -> Result<Term> {
+    resume(keyboard_enhanced)?;
+    Ok(Terminal::new(CrosstermBackend::new(BufWriter::with_capacity(1 << 16, io::stdout())))?)
+}
+
+/// Take the terminal: the other screen, the mouse, pastes, the focus.
+fn resume(keyboard_enhanced: bool) -> Result<()> {
     enable_raw_mode()?;
     let mut out = io::stdout();
-    execute!(out, EnterAlternateScreen, EnableMouseCapture, EnableBracketedPaste)?;
+    // The title that was there is put by, to be put back on the way out.
+    io::Write::write_all(&mut out, b"\x1b[22;0t")?;
+    execute!(out, EnterAlternateScreen, EnableMouseCapture, EnableBracketedPaste, EnableFocusChange)?;
     if keyboard_enhanced {
         // Lets shift+enter be told apart from enter.
         execute!(out, PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES))?;
     }
-    Ok(Terminal::new(CrosstermBackend::new(BufWriter::with_capacity(1 << 16, out)))?)
+    Ok(())
 }
 
 fn restore(keyboard_enhanced: bool) {
@@ -120,7 +206,9 @@ fn restore(keyboard_enhanced: bool) {
     if keyboard_enhanced {
         let _ = execute!(out, PopKeyboardEnhancementFlags);
     }
-    let _ = execute!(out, DisableBracketedPaste, DisableMouseCapture, LeaveAlternateScreen);
+    let _ = execute!(out, DisableFocusChange, DisableBracketedPaste, DisableMouseCapture, LeaveAlternateScreen);
+    let _ = io::Write::write_all(&mut out, b"\x1b[23;0t");
+    let _ = io::Write::flush(&mut out);
     let _ = disable_raw_mode();
 }
 

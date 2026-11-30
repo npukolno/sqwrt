@@ -230,7 +230,7 @@ async fn a_projects_servers_wait_for_trust() {
     std::fs::write(repo.join(".mcp.json"), file).unwrap();
     let started = repo.join("started-x");
 
-    let mcp = Mcp::start(&home, &repo, None, |_| false);
+    let mcp = Mcp::start(&home, &repo, None, None, |_| false);
     mcp.reconnect("theirs");
     mcp.ready(Duration::from_secs(5)).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
@@ -245,7 +245,7 @@ async fn a_projects_servers_wait_for_trust() {
 
     // Trust given before starts them at once; it is asked with the file's text.
     std::fs::remove_file(&started).unwrap();
-    let mcp = Mcp::start(&home, &repo, None, |text| text == file);
+    let mcp = Mcp::start(&home, &repo, None, None, |text| text == file);
     assert!(!mcp.untrusted() && appears(&started).await);
     let _ = std::fs::remove_dir_all(&d);
 }

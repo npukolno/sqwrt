@@ -92,6 +92,21 @@ impl Input {
         }
     }
 
+    /// The file being named at the cursor: what follows the `@` of the
+    /// word the cursor is at the end of.
+    pub fn mention(&self) -> Option<&str> {
+        let before = &self.text[..self.cursor];
+        let word = &before[before.rfind(char::is_whitespace).map_or(0, |i| i + 1)..];
+        word.strip_prefix('@')
+    }
+
+    /// Put `path` in place of the file being named, ready for what comes next.
+    pub fn complete_mention(&mut self, path: &str) {
+        let Some(typed) = self.mention().map(str::len) else { return };
+        self.text.replace_range(self.cursor - typed..self.cursor, &format!("{path} "));
+        self.cursor += path.len() + 1 - typed;
+    }
+
     pub fn insert_str(&mut self, s: &str) {
         let s = s.replace("\r\n", "\n").replace('\r', "\n");
         self.text.insert_str(self.cursor, &s);
@@ -333,6 +348,22 @@ mod tests {
         b.handle(key(KeyCode::Char('!')));
         assert!(!b.browsing(), "an edited line is a new one");
         std::fs::remove_file(file).unwrap();
+    }
+
+    #[test]
+    fn a_file_is_named_after_an_at_and_completed_in_place() {
+        let mut input = Input::default();
+        input.insert_str("look at @src/ma and tell me");
+        assert_eq!(input.mention(), None, "the cursor is past the word");
+        input.cursor = "look at @src/ma".len();
+        assert_eq!(input.mention(), Some("src/ma"));
+        input.complete_mention("src/main.rs");
+        assert_eq!(input.text(), "look at @src/main.rs  and tell me");
+        assert_eq!(input.mention(), None, "it is named; what is typed next is the prompt's");
+        input.set("@");
+        assert_eq!(input.mention(), Some(""), "a bare @ lists them all");
+        input.set("mail me@example.com");
+        assert_eq!(input.mention(), None, "an @ inside a word is not one");
     }
 
     #[test]

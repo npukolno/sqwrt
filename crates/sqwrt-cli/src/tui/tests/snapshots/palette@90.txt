@@ -1,0 +1,30 @@
+
+      ▄██▄       ▄█▀▀▀▀ ▄█▀▀█▄ ██   ██ ██▀▀█▄ ▀▀██▀▀
+    ▄██████▄      ▀▀▀█▄ ██  ██ ██ █ ██ ██▀██    ██
+    ▀██████▀     ▄▄▄▄█▀ ▀█▄▀█▄ ▀██▀██▀ ██  ██   ██    vX.Y.Z
+         ╭ go to ────────────────────────────────────────────────────────── esc ╮
+  or/clau│                                                                      │
+  /help f│  a command, a skill, a model, a session…                             │
+         │                                                                      │
+         │  › /model  switch model                                     command  │
+         │    /effort  how hard the model thinks (ctrl+t)              command  │
+         │    /providers  add and manage providers                     command  │
+         │    /resume  pick up a past session from this folder         command  │
+         │    /new  start a fresh session                              command  │
+         │    /compact  summarize the conversation to free context     command  │
+         │    /expand  show full tool output (ctrl+o)                  command  │
+         │    /help  keys and commands                                 command  │
+         │    /memory  instructions and remembered facts               command  │
+         │    /trail  files the agent worked with and what failed      command  │
+         │    /skills  skills this folder can use                      command  │
+         │    /agents  subagents the model can hand work to            command  │
+         │    /mcp  MCP servers and their tools                        command  │
+         │    /hooks  commands run at points of the agent loop         command  │
+         │                                                                      │
+         │  ↑↓ choose · enter pick · esc close                                  │
+         │                                                                      │
+         ╰──────────────────────────────────────────────────────────────────────╯
+ ╭──────────────────────────────────────────────────────────────────────────────────────╮
+ │ › ask anything  ·  / for commands                                                    │
+ ╰──────────────────────────────────────────────────────────────────────────────────────╯
+  /help · shift+tab mode                                                       or/claude

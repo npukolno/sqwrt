@@ -1,0 +1,30 @@
+  › why does the build fail?
+    connection dropped · retrying 2/5 · api error 403 Forbidden
+    {
+      "error": {
+        "code": 403,
+        "status": "TOS_VIOLATION",
+        "message": "This account is not allowed."
+      }
+    }
+
+    api error 403 Forbidden  ×2
+    {
+      "error": {
+        "code": 403,
+        "status": "TOS_VIOLATION",
+        "message": "This account is not allowed."
+      }
+    }
+
+    ⣾ task  explore · find auth  (esc to cancel)  2 tool uses
+      ⎿ ✓ grep  login
+      ⎿ ⣾ read_file  src/auth.rs  (esc to cancel)
+
+    ⣾ Thinking  0s
+      │ Meanwhile, what else could it be?
+
+ ╭──────────────────────────────────────────────────────────────────────────────────────╮
+ │ › queue a follow-up                                                                  │
+ ╰──────────────────────────────────────────────────────────────────────────────────────╯
+  ▄██▀██▀██▄ ▄  ⣾ running read_file 0s · esc to stop             70% context · or/claude

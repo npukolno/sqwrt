@@ -114,6 +114,11 @@ pub enum EventKind {
     TextDelta {
         text: String,
     },
+    /// A piece of what the model shows of its thinking. It ends when
+    /// anything else of the response comes.
+    Thinking {
+        text: String,
+    },
     ApprovalRequest {
         call_id: String,
         tool: String,
@@ -126,6 +131,12 @@ pub enum EventKind {
         call_id: String,
         tool: String,
         input: Value,
+    },
+    /// Pictures a tool call hands over with its result, said just before
+    /// the call ends: a screenshot, an image that was read.
+    ToolImages {
+        call_id: String,
+        images: Vec<sqwrt_llm::Image>,
     },
     ToolCallEnd {
         call_id: String,
@@ -181,6 +192,10 @@ pub enum EventKind {
         id: u32,
         /// Whether the project's files were saved with it.
         files: bool,
+        /// What they were saved as: the name the saver gave them, which
+        /// tells what changed since.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        saved: Option<String>,
         /// Why they were not, when saving them failed.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         note: Option<String>,

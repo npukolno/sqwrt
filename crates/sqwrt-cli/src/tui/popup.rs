@@ -9,13 +9,16 @@ use ratatui::widgets::{Block, BorderType, Clear, Paragraph};
 use sqwrt_providers::{Protocol, ProviderConfig};
 use unicode_width::UnicodeWidthStr;
 
-use super::app::{App, COMMANDS, Hit, Overlay};
-use super::dialog::{self, EffortPicker, Form, Picker, Providers, Row, SessionPicker, View};
+use super::app::{App, Hit, Overlay, Pager};
+use super::dialog::{self, EffortPicker, Form, Palette, Picker, Providers, Row, View};
+use super::keymap::{self, Place};
 use super::mascot::SPINNER;
 use super::theme::{self, *};
-use super::wrap;
+use super::{screen, tabs, wrap};
 
 const WIDTH: u16 = 72;
+/// A screen of tabs is this tall whatever its tabs hold, when it fits.
+const SCREEN_HEIGHT: u16 = 26;
 const MODEL_ROWS: usize = 14;
 /// Form labels are padded to this many cells.
 const LABEL: usize = 7;
@@ -28,19 +31,24 @@ pub fn draw(f: &mut Frame, app: &App, area: Rect, hits: &mut Hits) -> Option<Rec
     // Border and padding.
     let inner_w = w.saturating_sub(6) as usize;
     let plain = |t: &str| vec![Span::styled(format!(" {t} "), theme::bold(TEXT))];
+    if let Some(Overlay::Picture(image)) = &app.overlay {
+        return Some(picture(f, app, image, area, hits));
+    }
+    if let Some(Overlay::Pager(p)) = &app.overlay {
+        return Some(pager(f, p, area, hits));
+    }
     let (title, body) = match app.overlay.as_ref()? {
         Overlay::Models(p) => (plain("model"), models(p, app)),
         Overlay::Effort(p) => (plain("effort"), effort(p, inner_w)),
         Overlay::Providers(d) => (title(d), providers(d, app.tick, inner_w)),
-        Overlay::Help(sel) => (plain("help"), help(*sel)),
-        Overlay::Sessions(p) => (plain("resume"), sessions(p, inner_w)),
-        Overlay::Memory { selected, confirm } => (plain("memory"), memory(app, *selected, *confirm, inner_w)),
-        Overlay::Trail { selected, confirm } => (plain("trail"), trail(app, *selected, *confirm, inner_w)),
-        Overlay::Skills(sel) => (plain("skills"), skills(app, *sel, inner_w)),
-        Overlay::Mcp(sel) => (plain("mcp"), mcp(app, *sel, inner_w)),
-        Overlay::Hooks(sel) => (plain("hooks"), hooks(app, *sel, inner_w)),
-        Overlay::Rewind(sel) => (plain("rewind"), rewind(app, *sel, inner_w)),
-        Overlay::Agents(defs, sel) => (plain("agents"), agents(defs, *sel, inner_w)),
+        Overlay::Picture(_) | Overlay::Pager(_) => unreachable!("drawn above"),
+        Overlay::Palette(p) => (plain("go to"), palette(p, inner_w)),
+        Overlay::Screen(s) => {
+            // Border and padding, top and bottom.
+            let height = SCREEN_HEIGHT.min(area.height.saturating_sub(2)).saturating_sub(4) as usize;
+            let page = tabs::page(app, s, inner_w);
+            (plain(s.kind.title()), screen::body(s, &page, &tabs::counts(app, s), inner_w, height))
+        }
     };
 
     let h = (body.lines.len() as u16 + 4).min(area.height.saturating_sub(2));
@@ -78,27 +86,98 @@ pub fn draw(f: &mut Frame, app: &App, area: Rect, hits: &mut Hits) -> Option<Rec
     Some(rect)
 }
 
+/// One picture, as big as the terminal has room for, in a frame that fits it.
+fn picture(f: &mut Frame, app: &App, image: &sqwrt_llm::Image, area: Rect, hits: &mut Hits) -> Rect {
+    // The frame and a cell of air on each side.
+    let room = ratatui::layout::Size { width: area.width.saturating_sub(8), height: area.height.saturating_sub(6) };
+    let size = app.pictures.size(image, room, true);
+    let (w, h) = (size.width.max(24) + 4, size.height.max(1) + 2);
+    let rect = Rect { x: area.x + area.width.saturating_sub(w) / 2, y: area.y + area.height.saturating_sub(h) / 2, width: w.min(area.width), height: h.min(area.height) };
+    let esc = " esc ";
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(theme::fg(MUTED))
+        .title(Line::from(Span::styled(" picture ", theme::bold(TEXT))))
+        .title(Line::from(Span::styled(esc, theme::fg(MUTED))).right_aligned());
+    let inner = block.inner(rect);
+    f.render_widget(Clear, rect);
+    f.render_widget(block, rect);
+    if size.height == 0 {
+        f.render_widget(Paragraph::new(Line::from(dim("this picture cannot be shown"))), inner.inner(Margin { horizontal: 1, vertical: 0 }));
+    } else {
+        let at = Rect { x: inner.x + inner.width.saturating_sub(size.width) / 2, width: size.width.min(inner.width), ..inner };
+        app.pictures.draw(f, image, Rect { height: size.height.min(inner.height), ..at }, true);
+    }
+    let esc_w = esc.width() as u16;
+    hits.push((Rect { x: rect.right().saturating_sub(esc_w + 1), y: rect.y, width: esc_w, height: 1 }, Hit::Close));
+    rect
+}
+
+/// Text to read through, nearly as big as the terminal: a patch wears the
+/// colours of one.
+fn pager(f: &mut Frame, p: &Pager, area: Rect, hits: &mut Hits) -> Rect {
+    let rect = area.inner(Margin { horizontal: 3.min(area.width / 8), vertical: 1 });
+    let rows = rect.height.saturating_sub(2) as usize;
+    p.rows.set(rows);
+    // No further than leaves the last line at the bottom.
+    let top = p.top.min(p.lines.len().saturating_sub(rows));
+    let esc = " esc ";
+    let place = format!(" {}–{} of {} ", top + 1, (top + rows).min(p.lines.len()), p.lines.len());
+    let width = rect.width.saturating_sub(4) as usize;
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(theme::fg(MUTED))
+        .title(Line::from(Span::styled(format!(" {} ", cut(&p.title, width.saturating_sub(esc.len() + 2))), theme::bold(TEXT))))
+        .title(Line::from(Span::styled(esc, theme::fg(MUTED))).right_aligned())
+        .title_bottom(Line::from(dim(place)))
+        .title_bottom(Line::from(dim(format!(" {} ", keymap::hint(&[Place::Pager], width.saturating_sub(24))))).right_aligned());
+    let inner = block.inner(rect).inner(Margin { horizontal: 1, vertical: 0 });
+    f.render_widget(Clear, rect);
+    f.render_widget(block, rect);
+    let lines: Vec<Line> = p
+        .lines
+        .iter()
+        .skip(top)
+        .take(rows)
+        .map(|l| {
+            let style = match l.as_bytes().first() {
+                _ if l.starts_with("+++") || l.starts_with("---") || l.starts_with("diff ") => theme::bold(TEXT),
+                Some(b'+') => theme::fg(OK),
+                Some(b'-') => theme::fg(ERR),
+                Some(b'@') => theme::fg(CODE),
+                _ => theme::fg(TEXT),
+            };
+            // Tabs would draw as nothing and shift what follows.
+            Line::from(Span::styled(cut(&l.replace('\t', "    "), inner.width as usize), style))
+        })
+        .collect();
+    f.render_widget(Paragraph::new(lines), inner);
+    let esc_w = esc.width() as u16;
+    hits.push((Rect { x: rect.right().saturating_sub(esc_w + 1), y: rect.y, width: esc_w, height: 1 }, Hit::Close));
+    rect
+}
+
 /// Popup content with its clickable spots, in content coordinates.
 #[derive(Default)]
-struct Body {
-    lines: Vec<Line<'static>>,
+pub struct Body {
+    pub lines: Vec<Line<'static>>,
     /// line, x, width, what
-    hits: Vec<(u16, u16, u16, Hit)>,
-    cursor: Option<(u16, u16)>,
+    pub hits: Vec<(u16, u16, u16, Hit)>,
+    pub cursor: Option<(u16, u16)>,
 }
 
 impl Body {
-    fn line(&mut self, line: Line<'static>) {
+    pub fn line(&mut self, line: Line<'static>) {
         self.lines.push(line);
     }
 
     /// A line that is clickable across the popup's whole width.
-    fn row(&mut self, line: Line<'static>, hit: Hit) {
+    pub fn row(&mut self, line: Line<'static>, hit: Hit) {
         self.hits.push((self.lines.len() as u16, 0, u16::MAX, hit));
         self.lines.push(line);
     }
 
-    fn blank(&mut self) {
+    pub fn blank(&mut self) {
         self.lines.push(Line::default());
     }
 
@@ -107,15 +186,15 @@ impl Body {
     }
 }
 
-fn marker(selected: bool) -> Span<'static> {
+pub fn marker(selected: bool) -> Span<'static> {
     Span::styled(if selected { "› " } else { "  " }, theme::fg(ACCENT))
 }
 
-fn item(text: impl Into<String>, selected: bool) -> Span<'static> {
+pub fn item(text: impl Into<String>, selected: bool) -> Span<'static> {
     Span::styled(text.into(), if selected { theme::bold(TEXT) } else { theme::fg(TEXT) })
 }
 
-fn dim(text: impl Into<String>) -> Span<'static> {
+pub fn dim(text: impl Into<String>) -> Span<'static> {
     Span::styled(text.into(), theme::fg(MUTED))
 }
 
@@ -176,6 +255,35 @@ fn models(p: &Picker, app: &App) -> Body {
             None => b.line(line),
         }
     }
+    b
+}
+
+// ── palette ─────────────────────────────────────────────────────────────
+
+/// The search box, then what it finds: the name, what is said about it,
+/// and at the right edge what kind of thing it is.
+fn palette(p: &Palette, width: usize) -> Body {
+    let mut b = Body::default();
+    let query = if p.query.is_empty() { dim("a command, a skill, a model, a session…") } else { Span::raw(p.query.clone()) };
+    b.line(Line::from(query));
+    b.cursor = Some((p.query.width() as u16, 0));
+    b.blank();
+    let found = p.matches();
+    if found.is_empty() {
+        b.line(Line::from(dim("nothing matches")));
+        return b;
+    }
+    let first = p.selected.saturating_sub(MODEL_ROWS - 1);
+    for (i, found) in found.iter().enumerate().skip(first).take(MODEL_ROWS) {
+        let sel = i == p.selected;
+        let room = width.saturating_sub(2 + found.kind.width() + 2);
+        let label = cut(&found.label, room);
+        let note = cut(&found.note, room.saturating_sub(label.width() + 2));
+        let pad = room.saturating_sub(label.width() + 2 + note.width()) + 2;
+        b.row(Line::from(vec![marker(sel), item(label, sel), dim(format!("  {note}")), Span::raw(" ".repeat(pad)), dim(found.kind)]), Hit::Row(i));
+    }
+    b.blank();
+    b.line(Line::from(dim(keymap::hint(&[Place::Picker], width))));
     b
 }
 
@@ -276,44 +384,14 @@ fn effort(p: &EffortPicker, width: usize) -> Body {
     };
     b.line(Line::from(note));
     b.blank();
-    b.line(Line::from(dim("← → choose · enter set · kept for this model")));
+    b.line(Line::from(dim(format!("{} · kept for this model", keymap::hint(&[Place::Effort], width)))));
     b
 }
 
-// ── sessions ────────────────────────────────────────────────────────────
-
-const SESSION_ROWS: usize = 12;
-
-fn sessions(p: &SessionPicker, width: usize) -> Body {
-    let mut b = Body::default();
-    let query = if p.query.is_empty() { dim("search…") } else { Span::raw(p.query.clone()) };
-    b.line(Line::from(query));
-    b.cursor = Some((p.query.width() as u16, 0));
-    b.blank();
-
-    let items = p.filtered();
-    if items.is_empty() {
-        b.line(Line::from(dim("nothing matches")));
-        return b;
-    }
-    let first = p.selected.saturating_sub(SESSION_ROWS - 1);
-    for (i, s) in items.iter().enumerate().skip(first).take(SESSION_ROWS) {
-        let sel = i == p.selected;
-        let n = if s.prompts == 1 { "1 prompt".to_owned() } else { format!("{} prompts", s.prompts) };
-        let meta = format!("{n} · {}", crate::sessions::ago(s.modified));
-        // Title on the left, cut to fit; when and how long on the right.
-        let room = width.saturating_sub(2 + meta.width() + 2);
-        let title = cut(&s.title, room);
-        let pad = room.saturating_sub(title.width()) + 2;
-        b.row(Line::from(vec![marker(sel), item(title, sel), Span::raw(" ".repeat(pad)), dim(meta)]), Hit::Row(i));
-    }
-    b.blank();
-    b.line(Line::from(dim("↑↓ choose · enter resume · esc close")));
-    b
-}
+// ── shared ──────────────────────────────────────────────────────────────
 
 /// Cut `s` to `width` cells, with an ellipsis when it did not fit.
-pub(super) fn cut(s: &str, width: usize) -> String {
+pub fn cut(s: &str, width: usize) -> String {
     if s.width() <= width {
         return s.to_owned();
     }
@@ -326,397 +404,6 @@ pub(super) fn cut(s: &str, width: usize) -> String {
     }
     out.push('…');
     out
-}
-
-// ── memory ──────────────────────────────────────────────────────────────
-
-fn memory(app: &App, selected: usize, confirm: bool, width: usize) -> Body {
-    let mut b = Body::default();
-    let ctx = app.context();
-    b.line(Line::from(dim("instructions")));
-    let files = ctx.instruction_files();
-    if files.is_empty() {
-        b.line(Line::from(vec![Span::raw("  "), dim("none — add AGENTS.md, SQWRT.md or CLAUDE.md to the project")]));
-    }
-    let home = std::env::var("HOME").unwrap_or_default();
-    for f in files {
-        let shown = f.display().to_string().replacen(&home, "~", 1);
-        b.line(Line::from(vec![Span::raw("  "), Span::raw(cut(&shown, width.saturating_sub(2)))]));
-    }
-    b.blank();
-    b.line(Line::from(dim("remembered")));
-    let memories = app.memories();
-    if memories.is_empty() {
-        b.line(Line::from(vec![Span::raw("  "), dim("nothing yet — the agent saves facts as it learns them")]));
-    }
-    for (i, (scope, fact)) in memories.iter().enumerate() {
-        let sel = i == selected;
-        let tag = format!("{:<9}", scope.name());
-        let room = width.saturating_sub(2 + tag.width());
-        b.row(Line::from(vec![marker(sel), dim(tag), item(cut(fact, room), sel)]), Hit::Row(i));
-    }
-    b.blank();
-    let hint = if confirm {
-        Span::styled("press d again to forget it", theme::fg(ERR))
-    } else {
-        dim("# fact in the prompt remembers here · ## everywhere · d forget")
-    };
-    b.line(Line::from(hint));
-    b
-}
-
-// ── trail ───────────────────────────────────────────────────────────────
-
-const TRAIL_ROWS: usize = 14;
-const WEIGHT_W: usize = 6;
-
-/// `weight` of `top` as a bar of eighths, so the strongest fills it.
-fn weight_bar(weight: f64, top: f64) -> Vec<Span<'static>> {
-    let eighths = if top > 0.0 { ((weight / top) * (WEIGHT_W * 8) as f64).round().max(1.0) as usize } else { 0 };
-    let (full, part) = (eighths / 8, eighths % 8);
-    let mut lit = "█".repeat(full);
-    if part > 0 {
-        lit.push([' ', '▏', '▎', '▍', '▌', '▋', '▊', '▉'][part]);
-    }
-    let rest = WEIGHT_W.saturating_sub(lit.chars().count());
-    vec![Span::styled(lit, theme::fg(ACCENT)), dim("░".repeat(rest)), Span::raw(" ")]
-}
-
-/// Files, then dead ends, each with a bar for how strong it still is; the
-/// line under the list tells more about the selected one.
-fn trail(app: &App, selected: usize, confirm: bool, width: usize) -> Body {
-    use crate::trail::{age, uses};
-
-    let mut b = Body::default();
-    let data = app.trail();
-    let now = crate::trail::now();
-    let files = data.files.len();
-    let total = files + data.dead_ends.len();
-    if total == 0 {
-        b.line(Line::from(dim("nothing yet — sqwrt lays it down as the agent reads, edits and fails here")));
-        b.blank();
-        b.line(Line::from(dim("esc close")));
-        return b;
-    }
-    let top = |ws: &mut dyn Iterator<Item = f64>| ws.fold(0.0, f64::max);
-    let top_file = top(&mut data.files.iter().map(|f| f.weight_at(now)));
-    let top_end = top(&mut data.dead_ends.iter().map(|d| d.weight_at(now)));
-
-    let first = selected.saturating_sub(TRAIL_ROWS - 1);
-    for i in first..total.min(first + TRAIL_ROWS) {
-        let sel = i == selected;
-        if i == first && i < files {
-            b.line(Line::from(dim(format!("files · {files}"))));
-        }
-        if i == files {
-            if i > first {
-                b.blank();
-            }
-            b.line(Line::from(dim(format!("dead ends · {}", total - files))));
-        }
-        let mut spans = vec![marker(sel)];
-        let (text, meta) = match data.files.get(i) {
-            Some(f) => {
-                spans.extend(weight_bar(f.weight_at(now), top_file));
-                (f.path.clone(), uses(f))
-            }
-            None => {
-                let d = &data.dead_ends[i - files];
-                spans.extend(weight_bar(d.weight_at(now), top_end));
-                spans.push(dim(format!("{:<5}", d.kind.name())));
-                let times = if d.count > 1 { format!("{}× · ", d.count) } else { String::new() };
-                (d.what.clone(), format!("{times}{}", age(now, d.at)))
-            }
-        };
-        let used: usize = spans.iter().map(|s| s.content.width()).sum();
-        let room = width.saturating_sub(used + meta.width() + 2);
-        let text = cut(&text, room);
-        let pad = room.saturating_sub(text.width()) + 2;
-        spans.extend([item(text, sel), Span::raw(" ".repeat(pad)), dim(meta)]);
-        b.row(Line::from(spans), Hit::Row(i));
-    }
-
-    b.blank();
-    let detail = match data.files.get(selected) {
-        Some(f) => format!("{} · last {}", f.path, age(now, f.at)),
-        None => data.dead_ends.get(selected - files).map_or(String::new(), |d| match d.why.as_str() {
-            "" => d.what.clone(),
-            why => format!("→ {why}"),
-        }),
-    };
-    b.line(Line::from(dim(cut(&detail, width))));
-    let hint = if confirm {
-        Span::styled("press d again to forget it", theme::fg(ERR))
-    } else {
-        dim("↑↓ choose · d forget · the rest fades by itself")
-    };
-    b.line(Line::from(hint));
-    b
-}
-
-// ── skills ──────────────────────────────────────────────────────────────
-
-const SKILL_ROWS: usize = 12;
-
-fn skills(app: &App, selected: usize, width: usize) -> Body {
-    let mut b = Body::default();
-    let w = app.skills.iter().map(|s| s.name.width()).max().unwrap_or(0).min(24);
-    let first = selected.saturating_sub(SKILL_ROWS - 1);
-    for (i, s) in app.skills.iter().enumerate().skip(first).take(SKILL_ROWS) {
-        let sel = i == selected;
-        let tag = format!("  {:<8}", s.source);
-        let room = width.saturating_sub(2 + w + 2 + tag.width());
-        b.row(
-            Line::from(vec![
-                marker(sel),
-                item(format!("{:<w$}  ", cut(&s.name, w)), sel),
-                dim(cut(&s.description, room)),
-                dim(tag),
-            ]),
-            Hit::Row(i),
-        );
-    }
-    b.blank();
-    b.line(Line::from(dim("enter puts /name in the prompt · the agent also loads them by itself")));
-    b
-}
-
-// ── rewind ──────────────────────────────────────────────────────────────
-
-fn rewind(app: &App, selected: usize, width: usize) -> Body {
-    let mut b = Body::default();
-    let first = selected.saturating_sub(SKILL_ROWS - 1);
-    for (i, m) in app.marks.iter().rev().enumerate().skip(first).take(SKILL_ROWS) {
-        let sel = i == selected;
-        let what = match m.entry {
-            Some(_) => m.text.lines().next().unwrap_or_default().trim().to_owned(),
-            None => "the files as the last rewind found them".to_owned(),
-        };
-        let tag = if m.files { "  files" } else { "" };
-        let room = width.saturating_sub(2 + tag.width());
-        b.row(Line::from(vec![marker(sel), item(format!("{:<room$}", cut(&what, room)), sel), dim(tag)]), Hit::Row(i));
-    }
-    b.blank();
-    let hint = match app.marks.iter().rev().nth(selected) {
-        Some(m) if m.entry.is_none() => "enter puts the files back as they were before the rewind",
-        Some(m) if m.files => "enter goes back to before it · c the conversation only · f the files only",
-        _ => "enter forgets the conversation from it on · files are saved inside a git repository only",
-    };
-    b.line(Line::from(dim(hint)));
-    b
-}
-
-// ── agents ──────────────────────────────────────────────────────────────
-
-fn agents(defs: &[sqwrt_core::AgentDef], selected: usize, width: usize) -> Body {
-    let mut b = Body::default();
-    let w = defs.iter().map(|d| d.name.width()).max().unwrap_or(0).min(20);
-    let first = selected.saturating_sub(SKILL_ROWS - 1);
-    for (i, d) in defs.iter().enumerate().skip(first).take(SKILL_ROWS) {
-        let sel = i == selected;
-        let tag = format!("  {:>8}", d.source);
-        let room = width.saturating_sub(2 + w + 2 + tag.width());
-        b.row(
-            Line::from(vec![
-                marker(sel),
-                item(format!("{:<w$}  ", cut(&d.name, w)), sel),
-                dim(format!("{:<room$}", cut(&d.description, room))),
-                dim(tag),
-            ]),
-            Hit::Row(i),
-        );
-    }
-    if let Some(d) = defs.get(selected) {
-        b.blank();
-        let tools = d.tools.as_ref().map_or("all tools".to_owned(), |t| t.join(", "));
-        let model = d.model.clone().unwrap_or_else(|| "the current model".into());
-        b.line(Line::from(dim(cut(&format!("{tools} · {model}"), width))));
-    }
-    b.blank();
-    b.line(Line::from(dim("the model starts them with its task tool · .sqwrt/agents/*.md")));
-    b
-}
-
-// ── hooks ───────────────────────────────────────────────────────────────
-
-fn hooks(app: &App, selected: usize, width: usize) -> Body {
-    use crate::hooks::Scope;
-    let mut b = Body::default();
-    let hooks = app.hooks.hooks();
-    let ew = hooks.iter().map(|h| h.event.width()).max().unwrap_or(0);
-    let mw = hooks.iter().map(|h| h.matcher.width().max(1)).max().unwrap_or(1).min(16);
-    let first = selected.saturating_sub(SKILL_ROWS - 1);
-    for (i, h) in hooks.iter().enumerate().skip(first).take(SKILL_ROWS) {
-        let sel = i == selected;
-        let scope = match (h.scope, h.active) {
-            (Scope::User, _) => "user",
-            (Scope::Project, true) => "project",
-            (Scope::Project, false) => "project · off",
-        };
-        let tag = format!("  {scope}");
-        let matcher = if h.matcher.is_empty() { "*" } else { h.matcher.as_str() };
-        let room = width.saturating_sub(2 + ew + 2 + mw + 2 + tag.width());
-        let style = if h.active { theme::fg(TEXT) } else { theme::fg(MUTED) };
-        b.row(
-            Line::from(vec![
-                marker(sel),
-                if h.active { item(format!("{:<ew$}  ", h.event), sel) } else { dim(format!("{:<ew$}  ", h.event)) },
-                Span::styled(format!("{:<mw$}  ", cut(matcher, mw)), theme::fg(CODE)),
-                Span::styled(format!("{:<room$}", cut(&h.command, room)), style),
-                dim(tag),
-            ]),
-            Hit::Row(i),
-        );
-    }
-    if let Some(h) = hooks.get(selected) {
-        b.blank();
-        for l in super::wrap::wrap(Line::from(Span::styled(h.command.clone(), theme::fg(TEXT))), width, 0).into_iter().take(3) {
-            b.line(l);
-        }
-        b.line(Line::from(dim(format!("timeout {}s", h.timeout.as_secs_f64()))));
-    }
-    for e in app.hooks.errors() {
-        b.blank();
-        b.line(Line::from(Span::styled(cut(&e, width), theme::fg(ERR))));
-    }
-    b.blank();
-    if app.hooks.untrusted() {
-        b.line(Line::from(vec![
-            dim("project hooks run repo code, so they are off · "),
-            Span::styled("t", theme::bold(ACCENT)),
-            dim(" trust"),
-        ]));
-        b.hits.push((b.y() - 1, 0, u16::MAX, Hit::Submit));
-    } else {
-        b.line(Line::from(dim("from .sqwrt/settings.json and ~/.config/sqwrt/settings.json")));
-    }
-    b
-}
-
-// ── mcp ─────────────────────────────────────────────────────────────────
-
-/// Lines of detail under the list: an error or the tool names.
-const MCP_DETAIL: usize = 3;
-
-fn mcp(app: &App, selected: usize, width: usize) -> Body {
-    use sqwrt_mcp::Status;
-    let mut b = Body::default();
-    let servers = app.mcp.servers();
-    let w = servers.iter().map(|s| s.name.width()).max().unwrap_or(0).min(24);
-    let first = selected.saturating_sub(SKILL_ROWS - 1);
-    for (i, s) in servers.iter().enumerate().skip(first).take(SKILL_ROWS) {
-        let sel = i == selected;
-        let (glyph, state) = match &s.status {
-            Status::Connecting => (
-                Span::styled(SPINNER[app.tick % SPINNER.len()], theme::fg(ACCENT)),
-                dim("connecting…"),
-            ),
-            Status::Ready => (
-                Span::styled("●", theme::fg(ACCENT)),
-                dim(match s.tools.len() {
-                    1 => "1 tool".to_owned(),
-                    n => format!("{n} tools"),
-                }),
-            ),
-            Status::Failed(_) => (Span::styled("✕", theme::fg(ERR)), Span::styled("failed", theme::fg(ERR))),
-            Status::Untrusted => (Span::styled("○", theme::fg(MUTED)), dim("off")),
-        };
-        let scope = if s.origin.file_name().is_some_and(|f| f == ".mcp.json") { "project" } else { "user" };
-        let tag = format!("{scope:>9}");
-        let room = width.saturating_sub(2 + 2 + w + 2 + state.content.width() + tag.width());
-        b.row(
-            Line::from(vec![
-                marker(sel),
-                glyph,
-                Span::raw(" "),
-                item(format!("{:<w$}  ", cut(&s.name, w)), sel),
-                state,
-                Span::raw(" ".repeat(room)),
-                dim(tag),
-            ]),
-            Hit::Row(i),
-        );
-    }
-
-    if let Some(s) = servers.get(selected) {
-        b.blank();
-        let target = if s.confined { format!("sandboxed · {}", s.target) } else { s.target.clone() };
-        b.line(Line::from(dim(cut(&target, width))));
-        let (text, style) = match &s.status {
-            Status::Failed(why) => (why.clone(), theme::fg(ERR)),
-            Status::Ready if s.tools.is_empty() => ("no tools".to_owned(), theme::fg(MUTED)),
-            Status::Ready => (s.tools.join(", "), theme::fg(TEXT)),
-            Status::Connecting => (String::new(), theme::fg(MUTED)),
-            Status::Untrusted => ("not started: it comes with the repository".to_owned(), theme::fg(MUTED)),
-        };
-        let mut lines = super::wrap::wrap(Line::from(Span::styled(text, style)), width, 0);
-        if lines.len() > MCP_DETAIL {
-            lines.truncate(MCP_DETAIL);
-            lines.push(Line::from(dim("…")));
-        }
-        for l in lines {
-            b.line(l);
-        }
-    }
-    for e in app.mcp.config_errors() {
-        b.blank();
-        b.line(Line::from(Span::styled(cut(e, width), theme::fg(ERR))));
-    }
-    b.blank();
-    if app.mcp.untrusted() {
-        b.line(Line::from(vec![
-            dim("project servers run repo code, so they are off · "),
-            Span::styled("t", theme::bold(ACCENT)),
-            dim(" trust"),
-        ]));
-        b.hits.push((b.y() - 1, 0, u16::MAX, Hit::Submit));
-    } else {
-        b.line(Line::from(dim("enter reconnects · from .mcp.json and ~/.config/sqwrt/mcp.json")));
-    }
-    b
-}
-
-// ── help ────────────────────────────────────────────────────────────────
-
-const KEYS: [(&str, &str); 13] = [
-    ("enter", "send"),
-    ("shift+enter", "newline"),
-    ("esc", "stop the agent"),
-    ("ctrl+c", "clear · quit"),
-    ("shift+tab", "permission mode"),
-    ("ctrl+p", "switch model"),
-    ("ctrl+t", "effort"),
-    ("ctrl+o", "all tool output"),
-    ("ctrl+b", "side panel"),
-    ("↑ ↓", "history"),
-    ("pgup pgdn", "scroll"),
-    ("click", "open one tool"),
-    ("drag", "select and copy"),
-];
-
-fn help(sel: usize) -> Body {
-    let mut b = Body::default();
-    b.line(Line::from(vec![Span::raw("  "), dim("commands")]));
-    for (i, (cmd, desc)) in COMMANDS.iter().enumerate() {
-        let s = i == sel;
-        b.row(Line::from(vec![marker(s), item(format!("{cmd:<12}"), s), dim(*desc)]), Hit::Row(i));
-    }
-    b.blank();
-    b.line(Line::from(vec![Span::raw("  "), dim("keys")]));
-    // Two columns of keys.
-    let half = KEYS.len().div_ceil(2);
-    for r in 0..half {
-        let mut spans = vec![Span::raw("  ")];
-        for (k, d) in [KEYS.get(r), KEYS.get(r + half)].into_iter().flatten() {
-            spans.push(Span::raw(format!("{k:<12}")));
-            spans.push(dim(format!("{d:<20}")));
-            spans.push(Span::raw("  "));
-        }
-        b.line(Line::from(spans));
-    }
-    b.blank();
-    b.line(Line::from(dim("↑↓ choose · enter run · esc close")));
-    b
 }
 
 // ── providers ───────────────────────────────────────────────────────────

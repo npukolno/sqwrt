@@ -1,0 +1,24 @@
+
+      ▄██▄       ▄█▀▀▀▀ ▄█▀▀█▄ ██   ██ ██▀▀█▄ ▀▀██▀▀
+    ▄██████▄      ▀▀▀█▄ ██  ██ ██ █ ██ ██▀██    ██
+    ▀██████▀     ▄▄▄▄█▀ ▀█▄▀█▄ ▀██▀██▀ ██  ██   ██
+
+  no provider yet — /providers ·
+  ╭ providers › add ──────────────────────────────── esc ╮
+  │                                                      │
+  │    url    http://localhost:1                         │
+  │  › key    ••••••                                     │
+  │    name   from the url                               │
+  │                                                      │
+  │  OpenAI-compatible or Anthropic · models are fetche  │
+  │                                                      │
+  │  [ connect ]   tab next · enter connect · esc back   │
+  │                                                      │
+  ╰──────────────────────────────────────────────────────╯
+
+
+
+ ╭────────────────────────────────────────────────────────╮
+ │ › ask anything  ·  / for commands                      │
+ ╰────────────────────────────────────────────────────────╯
+  /help · shift+tab mode                          no model

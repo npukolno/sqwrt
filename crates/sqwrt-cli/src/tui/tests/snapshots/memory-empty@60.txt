@@ -1,0 +1,24 @@
+
+  ╭ resume ───────────────────────────────────────── esc ╮
+  │                                                      │
+  │  History   Memory                                    │
+  │                                                      │
+  │                                                      │
+  │  instructions                                        │
+  │    none — add AGENTS.md, SQWRT.md or CLAUDE.md to    │
+  │    the project                                       │
+  │                                                      │
+  │  remembered                                          │
+  │    nothing yet — the agent saves facts as it learns  │
+  │    them                                              │
+  │                                                      │
+  │  files                                               │
+  │    nothing yet — sqwrt lays the trail down as the    │
+  │    agent reads, edits and fails here                 │
+  │                                                      │
+  │                                                      │
+  │  # fact remembers here · ## everywhere · the trail…  │
+ ╭│  f filter · ← → tabs · esc close                     │╮
+ ││                                                      ││
+ ╰╰──────────────────────────────────────────────────────╯╯
+  /help · shift+tab mode                         or/claude

@@ -1,0 +1,30 @@
+
+      ▄██▄       ▄█▀▀▀▀ ▄█▀▀█▄ ██   ██ ██▀▀█▄ ▀▀██▀▀
+    ▄████╭ extensions ───────────────────────────────────────────────────── esc ╮
+    ▀████│                                                                      │
+         │  Servers 2   Skills 2   Agents 2   Hooks 2   Discover                │
+  or/clau│  / files                                                             │
+  2 MCP s│                                                                      │
+  /help f│  skills · skills.sh · 1                                              │
+         │  › review  acme/skills                                1.2k installs  │
+         │                                                                      │
+         │  MCP servers · the registry · 1                                      │
+         │    io.github.acme/files                                 npx · 1.2.0  │
+         │                                                                      │
+         │                                                                      │
+         │                                                                      │
+         │                                                                      │
+         │                                                                      │
+         │                                                                      │
+         │                                                                      │
+         │                                                                      │
+         │                                                                      │
+         │                                                                      │
+         │  in acme/skills · enter shows what it brings                         │
+         │                                                                      │
+         │  nothing is installed before you have seen it                        │
+         │  enter look at it · f search again · ← → tabs · esc close            │
+ ╭───────│                                                                      │───────╮
+ │ › ask ╰──────────────────────────────────────────────────────────────────────╯       │
+ ╰──────────────────────────────────────────────────────────────────────────────────────╯
+  /help · shift+tab mode                                                       or/claude

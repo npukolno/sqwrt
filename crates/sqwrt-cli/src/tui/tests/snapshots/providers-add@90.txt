@@ -1,0 +1,30 @@
+
+      ▄██▄       ▄█▀▀▀▀ ▄█▀▀█▄ ██   ██ ██▀▀█▄ ▀▀██▀▀
+    ▄██████▄      ▀▀▀█▄ ██  ██ ██ █ ██ ██▀██    ██
+    ▀██████▀     ▄▄▄▄█▀ ▀█▄▀█▄ ▀██▀██▀ ██  ██   ██    vX.Y.Z
+
+  no provider yet — /providers · /tmp/sqwrt-snapshots/providers-add/project
+  /help for commands · ctrl+k goes anywhere
+
+
+         ╭ providers › add ──────────────────────────────────────────────── esc ╮
+         │                                                                      │
+         │    url    http://localhost:1                                         │
+         │  › key    ••••••                                                     │
+         │    name   from the url                                               │
+         │                                                                      │
+         │  OpenAI-compatible or Anthropic · models are fetched automatically   │
+         │                                                                      │
+         │  [ connect ]   tab next · enter connect · esc back                   │
+         │                                                                      │
+         ╰──────────────────────────────────────────────────────────────────────╯
+
+
+
+
+
+
+ ╭──────────────────────────────────────────────────────────────────────────────────────╮
+ │ › ask anything  ·  / for commands                                                    │
+ ╰──────────────────────────────────────────────────────────────────────────────────────╯
+  /help · shift+tab mode                                                        no model

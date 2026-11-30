@@ -876,6 +876,33 @@ async fn reasoning_goes_first_in_the_reply_and_alone_counts_as_empty() {
 }
 
 #[tokio::test]
+async fn thinking_is_told_as_it_comes_and_once() {
+    let (s, mut rx, _) = start(vec![
+        // Told piece by piece, then handed over whole to be kept: said once.
+        vec![
+            StreamEvent::ReasoningDelta("let me ".into()),
+            StreamEvent::ReasoningDelta("see".into()),
+            StreamEvent::Reasoning(thought("let me see")),
+            tool_use("c1", "glob", json!({ "pattern": "*.toml" })),
+            done(StopReason::ToolUse),
+        ],
+        // One that came whole is told whole; one with nothing to show is not told.
+        vec![StreamEvent::Reasoning(thought("all at once")), StreamEvent::Reasoning(thought("")), text("found it"), done(StopReason::EndTurn)],
+    ]);
+    next(&mut rx).await;
+    s.ops.send(Op::UserInput { text: "look".into(), images: vec![] }).unwrap();
+    let thoughts: Vec<String> = until_turn_end(&mut rx)
+        .await
+        .into_iter()
+        .filter_map(|e| match e {
+            EventKind::Thinking { text } => Some(text),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(thoughts, ["let me ", "see", "all at once"]);
+}
+
+#[tokio::test]
 async fn pictures_go_with_the_prompt_they_came_with() {
     let (s, mut rx, requests) = start(vec![vec![text("a cat"), done(StopReason::EndTurn)]]);
     next(&mut rx).await;
@@ -945,9 +972,9 @@ async fn rewind_forgets_the_conversation_and_puts_the_files_back() {
     let prompt = |t: &str| Op::UserInput { text: t.into(), images: vec![] };
 
     s.ops.send(prompt("first")).unwrap();
-    assert!(until_turn_end_all(&mut rx).await.contains(&EventKind::Checkpoint { id: 0, files: true, note: None }));
+    assert!(until_turn_end_all(&mut rx).await.iter().any(|e| matches!(e, EventKind::Checkpoint { id: 0, files: true, saved: Some(_), note: None })));
     s.ops.send(prompt("second")).unwrap();
-    assert!(until_turn_end_all(&mut rx).await.contains(&EventKind::Checkpoint { id: 1, files: true, note: None }));
+    assert!(until_turn_end_all(&mut rx).await.iter().any(|e| matches!(e, EventKind::Checkpoint { id: 1, files: true, saved: Some(_), note: None })));
 
     // Back to before "second": its exchange is forgotten, the files of then return.
     s.ops.send(Op::Rewind { checkpoint: 1, conversation: true, files: true }).unwrap();

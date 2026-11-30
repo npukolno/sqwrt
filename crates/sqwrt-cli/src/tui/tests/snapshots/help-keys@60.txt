@@ -1,0 +1,24 @@
+
+  ╭ help ─────────────────────────────────────────── esc ╮
+  │                                                      │
+  │  Commands   Keys                                     │
+  │                                                      │
+  │                                                      │
+  │  at the prompt · 18                                  │
+  │  › enter        send                                 │
+  │    shift+enter  newline                              │
+  │    esc          stop the agent                       │
+  │    ctrl+c       clear · quit                         │
+  │    shift+tab    permission mode                      │
+  │    ctrl+k       find anything                        │
+  │    ctrl+p       switch model                         │
+  │    ctrl+t       effort                               │
+  │    ctrl+o       all tool output                      │
+  │    ctrl+b       side panel                           │
+  │    ctrl+v       paste an image                       │
+  │    ↑ ↓          history                              │
+  │    ↓ 19 more                                         │
+ ╭│  f filter · ← → tabs · esc close                     │╮
+ ││                                                      ││
+ ╰╰──────────────────────────────────────────────────────╯╯
+  /help · shift+tab mode                         or/claude

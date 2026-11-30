@@ -127,13 +127,21 @@ impl Journal for Journals {
     }
 }
 
-/// Connect to the MCP servers configured for `cwd`, in the background; to
-/// the project's own only when the user trusted its `.mcp.json` as it is.
-/// Those that are commands run confined when there is a `sandbox`.
+/// Where other tools keep the MCP servers the user gave them: the home
+/// folder. Tests have none, so that they start what they set up and not
+/// what this machine has.
+pub fn others() -> Option<PathBuf> {
+    if cfg!(test) { None } else { std::env::var_os("HOME").map(PathBuf::from) }
+}
+
+/// Connect to the MCP servers configured for `cwd`, in the background: the
+/// user's own and those of the user's other tools at once, the project's
+/// only when the user trusted its `.mcp.json` as it is. Those that are
+/// commands run confined when there is a `sandbox`.
 pub fn mcp(store: &Store, cwd: &std::path::Path, sandbox: Option<&Sandbox>) -> Arc<Mcp> {
     let trust = Trust::new(store.dir(), trust::project_root(cwd));
     let confine = sandbox.and_then(|s| crate::sandbox::servers(store.dir(), s));
-    Mcp::start(store.dir(), cwd, confine, |file| trust.holds(Kind::Mcp, file))
+    Mcp::start(store.dir(), cwd, others().as_deref(), confine, |file| trust.holds(Kind::Mcp, file))
 }
 
 /// The hooks configured for `cwd`.

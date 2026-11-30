@@ -197,7 +197,7 @@ fn mcp(b: &mut Body, app: &App, w: usize) {
     for (i, s) in servers.iter().enumerate() {
         let (dot, state) = match &s.status {
             Status::Ready => (Span::styled("●", theme::fg(OK)), dim("connected")),
-            Status::Untrusted => (Span::styled("○", theme::fg(MUTED)), dim("off")),
+            Status::Untrusted | Status::Off => (Span::styled("○", theme::fg(MUTED)), dim("off")),
             Status::Connecting => (Span::styled(SPINNER[app.tick % SPINNER.len()], theme::fg(ACCENT)), dim("connecting…")),
             Status::Failed(_) => (Span::styled("●", theme::fg(ERR)), Span::styled("error", theme::fg(ERR))),
         };

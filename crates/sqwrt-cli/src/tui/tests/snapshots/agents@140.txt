@@ -1,0 +1,40 @@
+                                                                                                           ╭──────────────────────────────╮
+      ▄██▄       ▄█▀▀▀▀ ▄█▀▀█▄ ██   ██ ██▀▀█▄ ▀▀██▀▀                                                       │ new session                  │
+    ▄██████▄      ▀▀▀█▄ ██  ██ ██ █ ██ ██▀██    ██                                                         │ started just now             │
+    ▀██████▀     ▄▄▄▄█▀ ▀█▄▀█▄ ▀██▀██▀ ██  ██   ██    vX.Y.Z                                               │                              │
+                                                                                                           │ Context                      │
+  or/claude · /tmp/sqwrt-snapshots/extensions/project                                                      │ nothing sent yet             │
+  2 MCP servers · 2 skills · 2 hooks                                                                       │                              │
+  /help for commands · ctrl+k goes╭ extensions ───────────────────────────────────────────────────── esc ╮ │ ▼ MCP                    1/2 │
+                                  │                                                                      │ │ ● fake             connected │
+                                  │  Servers 2   Skills 2   Agents 2   Hooks 2   Discover                │ │ ● gone                 error │
+                                  │                                                                      │ │                              │
+                                  │                                                                      │ │                              │
+                                  │  › explore  Read-only search through the code              built-in  │ │                              │
+                                  │    general  Anything the main agent can do                 built-in  │ │                              │
+                                  │                                                                      │ │                              │
+                                  │                                                                      │ │                              │
+                                  │                                                                      │ │                              │
+                                  │                                                                      │ │                              │
+                                  │                                                                      │ │                              │
+                                  │                                                                      │ │                              │
+                                  │                                                                      │ │                              │
+                                  │                                                                      │ │                              │
+                                  │                                                                      │ │                              │
+                                  │                                                                      │ │                              │
+                                  │                                                                      │ │                              │
+                                  │                                                                      │ │                              │
+                                  │                                                                      │ │                              │
+                                  │  read_file, grep, glob · the current model                           │ │                              │
+                                  │                                                                      │ │                              │
+                                  │  the model starts them with its task tool · .sqwrt/agents/*.md       │ │                              │
+                                  │  f filter · ← → tabs · esc close                                     │ │                              │
+                                  │                                                                      │ │                              │
+                                  ╰──────────────────────────────────────────────────────────────────────╯ │                              │
+                                                                                                           │                              │
+                                                                                                           │                              │
+                                                                                                           │                              │
+ ╭───────────────────────────────────────────────────────────────────────────────────────────────────────╮ │                              │
+ │ › ask anything  ·  / for commands                                                                     │ │                              │
+ ╰───────────────────────────────────────────────────────────────────────────────────────────────────────╯ ╰──────────────────────────────╯
+  /help · shift+tab mode                                                                                                         or/claude

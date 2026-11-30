@@ -1,0 +1,30 @@
+
+  ▀   ▄██▄   ▄   ▄█▀▀▀▀ ▄█▀▀█▄ ██   ██ ██▀▀█▄ ▀▀██▀▀
+    ▄▀▀██╭ resume ───────────────────────────────────────────────────────── esc ╮
+    ▀████│                                                                      │
+         │  History   Memory                                                    │
+  or/clau│  / thing                                                             │
+  /help f│                                                                      │
+         │  this session · 2                                                    │
+  › first│  › second thing                                                      │
+         │    first thing                                                files  │
+  › secon│                                                                      │
+    with │                                                                      │
+         │                                                                      │
+         │                                                                      │
+         │                                                                      │
+         │                                                                      │
+         │                                                                      │
+         │                                                                      │
+         │                                                                      │
+         │                                                                      │
+         │                                                                      │
+         │                                                                      │
+         │  enter forgets the conversation from it on · files are saved inside  │
+         │  a git repository only                                               │
+         │                                                                      │
+         │  enter keep · esc clear                                              │
+ ╭───────│                                                                      │───────╮
+ │ › ask ╰──────────────────────────────────────────────────────────────────────╯       │
+ ╰──────────────────────────────────────────────────────────────────────────────────────╯
+  /help · shift+tab mode                                                       or/claude

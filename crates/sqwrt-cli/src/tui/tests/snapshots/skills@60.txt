@@ -1,0 +1,24 @@
+
+  ╭ extensions ───────────────────────────────────── esc ╮
+  │                                                      │
+  │  Servers 2  Skills 2  Agents 2  Hooks 2  Discover    │
+  │                                                      │
+  │                                                      │
+  │  › review         Review the current diff…  project  │
+  │    release-notes  Write release notes from t…  user  │
+  │                                                      │
+  │                                                      │
+  │                                                      │
+  │                                                      │
+  │                                                      │
+  │                                                      │
+  │                                                      │
+  │                                                      │
+  │  Review the current diff for bugs, missing tests     │
+  │  and anything that reads badly                       │
+  │                                                      │
+  │  the agent also loads them by itself                 │
+ ╭│  enter put /name in the prompt · f filter            │╮
+ ││                                                      ││
+ ╰╰──────────────────────────────────────────────────────╯╯
+  /help · shift+tab mode                         or/claude

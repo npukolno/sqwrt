@@ -14,6 +14,10 @@ use crate::compact;
 use crate::hooks::{HookEvent, HookOutcome, Hooks, Permission};
 use crate::policy::{Policy, Verdict};
 
+/// What the id of a call made by a running tool starts with, so that
+/// those who listen can tell it from the model's own calls.
+pub const NESTED: &str = "nested_";
+
 /// Turns a `provider/model` reference into something that can serve it.
 pub trait ModelResolver: Send + Sync {
     fn resolve(&self, model_ref: &str) -> Result<(Arc<dyn Provider>, String), String>;
@@ -342,7 +346,7 @@ impl Session {
         };
         let id = self.next_checkpoint;
         self.next_checkpoint += 1;
-        self.emit(EventKind::Checkpoint { id, files: files.is_some(), note });
+        self.emit(EventKind::Checkpoint { id, files: files.is_some(), saved: files.clone(), note });
         self.checkpoints.push(Checkpoint { id, len: Some(self.history.len()), files });
     }
 
@@ -664,6 +668,8 @@ impl Session {
             };
             let mut stream = self.agent.provider.stream(request);
             let mut reasoning = Vec::new();
+            // Whether the piece of thinking being received was told as it came.
+            let mut thought_aloud = false;
             let mut text = String::new();
             let mut calls = Vec::new();
             let mut usage = None;
@@ -686,7 +692,17 @@ impl Session {
                         Some(Ok(StreamEvent::ToolUse { id, name, input })) => {
                             calls.push(ToolCall { id, name, input });
                         }
-                        Some(Ok(StreamEvent::Reasoning(r))) => reasoning.push(ContentBlock::Reasoning(r)),
+                        Some(Ok(StreamEvent::ReasoningDelta(delta))) => {
+                            thought_aloud = true;
+                            self.emit(EventKind::Thinking { text: delta });
+                        }
+                        Some(Ok(StreamEvent::Reasoning(r))) => {
+                            // One that came whole is shown whole.
+                            if !std::mem::take(&mut thought_aloud) && !r.text.is_empty() {
+                                self.emit(EventKind::Thinking { text: r.text.clone() });
+                            }
+                            reasoning.push(ContentBlock::Reasoning(r));
+                        }
                         Some(Ok(StreamEvent::Usage(tokens))) => usage = Some(tokens),
                         Some(Ok(StreamEvent::Limits(limits))) => self.emit(EventKind::Limits(limits)),
                         Some(Ok(StreamEvent::Account(account))) => self.account_used(account),
@@ -953,7 +969,7 @@ impl Session {
     /// the conversation. It cannot make calls of its own.
     async fn nested(&mut self, call: NestedCall, ops: &mut UnboundedReceiver<Op>) -> Result<(), TurnError> {
         self.nested_calls += 1;
-        let asked = ToolCall { id: format!("nested_{}", self.nested_calls), name: call.tool, input: call.input };
+        let asked = ToolCall { id: format!("{NESTED}{}", self.nested_calls), name: call.tool, input: call.input };
         let held = self.tool_images.len();
         let block = match self.prepare(asked, ops).await? {
             Prepared::Done(block) => block,
@@ -1073,6 +1089,9 @@ impl Session {
             // The tool ran; its result must still reach the model.
             Err(TurnError::Halted(why)) => self.halted = Some(why),
             Err(e) => return Err(e),
+        }
+        if !out.images.is_empty() {
+            self.emit(EventKind::ToolImages { call_id: call.id.clone(), images: out.images.clone() });
         }
         self.tool_images.append(&mut out.images);
         Ok(self.finish(call.id, out.content, out.is_error))

@@ -1,0 +1,40 @@
+                                                                                                           ╭──────────────────────────────╮
+      ▄██▄       ▄█▀▀▀▀ ▄█▀▀█▄ ██   ██ ██▀▀█▄ ▀▀██▀▀                                                       │ new session                  │
+    ▄██████▄      ▀▀▀█▄ ██  ██ ██ █ ██ ██▀██    ██                                                         │ started just now             │
+    ▀██████▀     ▄▄▄▄█▀ ▀█▄▀█▄ ▀██▀██▀ ██  ██   ██    vX.Y.Z                                               │                              │
+                                                                                                           │ Context                      │
+  or/claude · /tmp/sqwrt-snapshots/extensions/project                                                      │ nothing sent yet             │
+  2 MCP servers · 2 skills · 2 hooks                                                                       │                              │
+  /help for commands · ctrl+k goes╭ extensions ───────────────────────────────────────────────────── esc ╮ │ ▼ MCP                    1/2 │
+                                  │                                                                      │ │ ● fake             connected │
+                                  │  Servers 2   Skills 2   Agents 2   Hooks 2   Discover                │ │ ● gone                 error │
+                                  │  / files                                                             │ │                              │
+                                  │                                                                      │ │                              │
+                                  │  skills · skills.sh · 1                                              │ │                              │
+                                  │  › review  acme/skills                                1.2k installs  │ │                              │
+                                  │                                                                      │ │                              │
+                                  │  MCP servers · the registry · 1                                      │ │                              │
+                                  │    io.github.acme/files                                 npx · 1.2.0  │ │                              │
+                                  │                                                                      │ │                              │
+                                  │                                                                      │ │                              │
+                                  │                                                                      │ │                              │
+                                  │                                                                      │ │                              │
+                                  │                                                                      │ │                              │
+                                  │                                                                      │ │                              │
+                                  │                                                                      │ │                              │
+                                  │                                                                      │ │                              │
+                                  │                                                                      │ │                              │
+                                  │                                                                      │ │                              │
+                                  │  in acme/skills · enter shows what it brings                         │ │                              │
+                                  │                                                                      │ │                              │
+                                  │  nothing is installed before you have seen it                        │ │                              │
+                                  │  enter look at it · f search again · ← → tabs · esc close            │ │                              │
+                                  │                                                                      │ │                              │
+                                  ╰──────────────────────────────────────────────────────────────────────╯ │                              │
+                                                                                                           │                              │
+                                                                                                           │                              │
+                                                                                                           │                              │
+ ╭───────────────────────────────────────────────────────────────────────────────────────────────────────╮ │                              │
+ │ › ask anything  ·  / for commands                                                                     │ │                              │
+ ╰───────────────────────────────────────────────────────────────────────────────────────────────────────╯ ╰──────────────────────────────╯
+  /help · shift+tab mode                                                                                                         or/claude

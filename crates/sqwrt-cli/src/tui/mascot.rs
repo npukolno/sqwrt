@@ -97,22 +97,30 @@ type Bitmap = [&'static str; 6];
 const STAND: Bitmap = [".....##.....", "....####....", "...######...", "..##.##.##..", "..########..", "...######..."];
 const BLINK: Bitmap = [".....##.....", "....####....", "...######...", "..########..", "..########..", "...######..."];
 const SQUINT: Bitmap = [".....##.....", "....####....", "...######...", "..#..##..#..", "..########..", "...######..."];
-const WIDE: Bitmap = [".....##.....", "....####....", "...######...", "..##.##.##..", "..##.##.##..", "...######..."];
+// His eyes go where he looks.
 const LOOK_LEFT: Bitmap = [".....##.....", "....####....", "...######...", "..#.##.###..", "..########..", "...######..."];
 const LOOK_RIGHT: Bitmap = [".....##.....", "....####....", "...######...", "..###.##.#..", "..########..", "...######..."];
+const LOOK_UP: Bitmap = [".....##.....", "....####....", "...#.##.#...", "..########..", "..########..", "...######..."];
+const LOOK_DOWN: Bitmap = [".....##.....", "....####....", "...######...", "..########..", "..##.##.##..", "...######..."];
 // The top half leans while the base stays put.
 const LEAN_LEFT: Bitmap = ["....##......", "...####.....", "..######....", "..#.##.###..", "..########..", "...######..."];
 const LEAN_RIGHT: Bitmap = ["......##....", ".....####...", "....######..", "..###.##.#..", "..########..", "...######..."];
-// Squashed flat before and after a hop.
-const SQUASH: Bitmap = ["............", ".....##.....", "...######...", "..##.##.##..", ".##########.", "..########.."];
+// Squashed flat under a click, and stretched up to see further.
 const SQUASH_SQUINT: Bitmap = ["............", ".....##.....", "...######...", ".##..##..##.", ".##########.", "..########.."];
-const SQUASH_WIDE: Bitmap = ["............", ".....##.....", "...######...", "..##.##.##..", ".###.##.###.", "..########.."];
-// In the air, eyes squeezed happy.
-const JUMP: Bitmap = ["....####....", "...######...", "..#..##..#..", "..########..", "...######...", "............"];
-// Melting into a puddle and back.
-const MELT: Bitmap = ["............", "............", "....####....", "..##.##.##..", ".##########.", "############"];
-const PUDDLE: Bitmap = ["............", "............", "............", "...#.##.#...", ".##########.", "############"];
-const PUDDLE_BLINK: Bitmap = ["............", "............", "............", "...######...", ".##########.", "############"];
+const TALL: Bitmap = [".....##.....", "....####....", "....####....", "...#.##.#...", "...######...", "....####...."];
+// A step to each side.
+const STEP_LEFT: Bitmap = ["....##......", "...####.....", "..######....", ".##.##.##...", ".########...", "..######...."];
+const STEP_RIGHT: Bitmap = ["......##....", ".....####...", "....######..", "...##.##.##.", "...########.", "....######.."];
+// An arm, up and out.
+const ARM_UP: Bitmap = [".....##.....", "....####...#", "...######.#.", "..##.##.##..", "..########..", "...######..."];
+const ARM_OUT: Bitmap = [".....##.....", "....####....", "...######...", "..##.##.####", "..########..", "...######..."];
+// Eyes squeezed happy, sparks about him.
+const SPARK_A: Bitmap = ["#....##.....", "....####...#", "...######...", "..#..##..#..", "..########..", "...######..."];
+const SPARK_B: Bitmap = [".....##....#", "#...####....", "...######...", "..#..##..#..", "..########..", "...######..."];
+// Looking down, a tear running down beside him.
+const TEAR_ONE: Bitmap = [".....##.....", "....####....", "...######...", "#.########..", "..##.##.##..", "...######..."];
+const TEAR_TWO: Bitmap = [".....##.....", "....####....", "...######...", "..########..", "#.##.##.##..", "...######..."];
+const TEAR_THREE: Bitmap = [".....##.....", "....####....", "...######...", "..########..", "..##.##.##..", "#..######..."];
 
 pub const WIDTH: usize = 12;
 const HEIGHT: usize = 6;
@@ -136,57 +144,32 @@ fn frame(mood: Mood, c: Clock, pace: Pace) -> &'static Bitmap {
     {
         return f;
     }
-    let blink = c.tick % 60 < 2;
+    // How long a step of his lasts, by how hard the model works.
+    let step = |relaxed, normal, hard| match pace {
+        Pace::Relaxed => relaxed,
+        Pace::Normal => normal,
+        Pace::Hard => hard,
+    };
     let t = c.since;
     match mood {
-        Mood::Thinking if blink => &BLINK,
-        // Glances side to side; at low effort he takes his time.
-        Mood::Thinking => match pace {
-            Pace::Relaxed => [&STAND, &STAND, &LOOK_LEFT, &STAND, &STAND, &LOOK_RIGHT][(c.tick / 8) % 6],
-            Pace::Normal => [&LOOK_LEFT, &LOOK_LEFT, &STAND, &LOOK_RIGHT, &LOOK_RIGHT, &STAND][(c.tick / 5) % 6],
-            Pace::Hard => [&LOOK_LEFT, &STAND, &LOOK_RIGHT, &STAND][(c.tick / 2) % 4],
-        },
-        // Waddles from side to side.
-        Mood::Working => {
-            let step = match pace {
-                Pace::Relaxed => 5,
-                Pace::Normal => 3,
-                Pace::Hard => 2,
-            };
-            [&LEAN_LEFT, &STAND, &LEAN_RIGHT, &STAND][(c.tick / step) % 4]
-        }
-        // Wide-eyed, bouncing on the spot to get attention.
-        Mood::Asking => match t % 14 {
-            0 | 1 => &SQUASH_WIDE,
-            _ => &WIDE,
-        },
-        // Two happy hops.
-        Mood::Happy => play(
-            &[
-                (&SQUASH_SQUINT, 2),
-                (&JUMP, 3),
-                (&SQUASH_SQUINT, 2),
-                (&SQUINT, 3),
-                (&SQUASH_SQUINT, 2),
-                (&JUMP, 3),
-                (&SQUASH_SQUINT, 2),
-            ],
-            t,
-        )
-        .unwrap_or(&SQUINT),
-        // Melts into a puddle, sulks, pulls himself together at the end.
-        Mood::Sad => play(&[(&STAND, 2), (&SQUASH, 3), (&MELT, 3)], t).unwrap_or(match t {
-            26.. => &MELT,
-            _ if blink => &PUDDLE_BLINK,
-            _ => &PUDDLE,
-        }),
-        Mood::Idle if blink => &BLINK,
-        // Now and then he looks around or stretches.
-        Mood::Idle => match c.tick % 150 {
-            100..106 => &LOOK_LEFT,
-            106..112 => &LOOK_RIGHT,
-            130..133 => &LEAN_LEFT,
-            133..136 => &LEAN_RIGHT,
+        // His eyes go round; at low effort he takes his time.
+        Mood::Thinking => [&LOOK_UP, &LOOK_RIGHT, &LOOK_DOWN, &LOOK_LEFT][(c.tick / step(7, 4, 2)) % 4],
+        // Marches on the spot.
+        Mood::Working => [&STEP_LEFT, &STAND, &STEP_RIGHT, &STAND][(c.tick / step(5, 3, 2)) % 4],
+        // Waves to get attention.
+        Mood::Asking => [&ARM_UP, &ARM_OUT][(t / 3) % 2],
+        // Sparks fly about him, then he beams.
+        Mood::Happy => play(&[(&SPARK_A, 3), (&SPARK_B, 3), (&SPARK_A, 3), (&SPARK_B, 3), (&SPARK_A, 3)], t).unwrap_or(&SQUINT),
+        // Looks down, and a tear runs down beside him, again and again.
+        Mood::Sad => play(&[(&LOOK_DOWN, 6), (&TEAR_ONE, 3), (&TEAR_TWO, 3), (&TEAR_THREE, 3), (&LOOK_DOWN, 10)], t % 25).unwrap_or(&LOOK_DOWN),
+        // Curious: now and then he looks up and about, or stretches to
+        // see further; between that he stands and blinks.
+        Mood::Idle => match c.tick % 136 {
+            50..58 => &LOOK_UP,
+            58..64 => &LOOK_LEFT,
+            64..70 => &LOOK_RIGHT,
+            110..116 => &TALL,
+            _ if c.tick % 60 < 2 => &BLINK,
             _ => &STAND,
         },
     }
@@ -411,11 +394,23 @@ mod tests {
     #[test]
     fn moods_play_their_animations() {
         let f = |mood, c| *frame(mood, c, Pace::Normal);
-        assert_eq!(f(Mood::Happy, at(10, 3, None)), JUMP);
+        // Sparks, then he beams for as long as he is happy.
+        assert_eq!(f(Mood::Happy, at(10, 3, None)), SPARK_B);
         assert_eq!(f(Mood::Happy, at(10, 40, None)), SQUINT);
-        assert_eq!(f(Mood::Sad, at(10, 12, None)), PUDDLE);
-        assert_eq!(f(Mood::Sad, at(10, 27, None)), MELT);
-        assert_eq!(f(Mood::Asking, at(10, 14, None)), SQUASH_WIDE);
+        // The tear runs down and comes again.
+        assert_eq!(f(Mood::Sad, at(10, 7, None)), TEAR_ONE);
+        assert_eq!(f(Mood::Sad, at(10, 12, None)), TEAR_THREE);
+        assert_eq!(f(Mood::Sad, at(10, 25 + 7, None)), TEAR_ONE);
+        // A wave, an arm up and out.
+        assert_eq!(f(Mood::Asking, at(10, 0, None)), ARM_UP);
+        assert_eq!(f(Mood::Asking, at(10, 3, None)), ARM_OUT);
+        // His eyes go round while he thinks, faster the harder he does.
+        let eyes = |pace, tick| *frame(Mood::Thinking, at(tick, 0, None), pace);
+        assert_eq!([0, 4, 8, 12].map(|t| eyes(Pace::Normal, t)), [LOOK_UP, LOOK_RIGHT, LOOK_DOWN, LOOK_LEFT]);
+        assert_eq!((eyes(Pace::Hard, 2), eyes(Pace::Relaxed, 6)), (LOOK_RIGHT, LOOK_UP));
+        // He marches while a tool runs, and looks about when nothing does.
+        assert_eq!([0, 3, 6, 9].map(|t| f(Mood::Working, at(t, 0, None))), [STEP_LEFT, STAND, STEP_RIGHT, STAND]);
+        assert_eq!([52, 60, 66, 112, 120].map(|t| f(Mood::Idle, at(t, 0, None))), [LOOK_UP, LOOK_LEFT, LOOK_RIGHT, TALL, BLINK]);
         // A click wins over any mood until it is over.
         assert_eq!(f(Mood::Working, at(10, 0, Some(0))), SQUASH_SQUINT);
         assert_ne!(f(Mood::Idle, at(10, 0, Some(POKE_TICKS))), SQUINT);
@@ -505,8 +500,8 @@ mod tests {
     #[test]
     fn bitmaps_are_well_formed() {
         for f in [
-            &STAND, &BLINK, &SQUINT, &WIDE, &LOOK_LEFT, &LOOK_RIGHT, &LEAN_LEFT, &LEAN_RIGHT, &SQUASH, &SQUASH_SQUINT,
-            &SQUASH_WIDE, &JUMP, &MELT, &PUDDLE, &PUDDLE_BLINK,
+            &STAND, &BLINK, &SQUINT, &LOOK_LEFT, &LOOK_RIGHT, &LOOK_UP, &LOOK_DOWN, &LEAN_LEFT, &LEAN_RIGHT, &SQUASH_SQUINT,
+            &TALL, &STEP_LEFT, &STEP_RIGHT, &ARM_UP, &ARM_OUT, &SPARK_A, &SPARK_B, &TEAR_ONE, &TEAR_TWO, &TEAR_THREE,
         ] {
             assert!(f.iter().all(|r| r.len() == WIDTH && r.bytes().all(|b| b == b'#' || b == b'.')));
         }

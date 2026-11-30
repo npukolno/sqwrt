@@ -1,0 +1,30 @@
+
+      ▄██▄       ▄█▀▀▀▀ ▄█▀▀█▄ ██   ██ ██▀▀█▄ ▀▀██▀▀
+    ▄████╭ resume ───────────────────────────────────────────────────────── esc ╮
+    ▀████│                                                                      │
+         │  History   Memory                                                    │
+  or/clau│                                                                      │
+  /help f│                                                                      │
+         │  instructions · 1                                                    │
+         │    /tmp/sqwrt-snapshots/memory/project/AGENTS.md                     │
+         │                                                                      │
+         │  remembered · 2                                                      │
+         │  › global   answer in Russian                                        │
+         │    project  run tests with DOCKER=1                                  │
+         │                                                                      │
+         │  files · 2                                                           │
+         │    ██████ src/main.rs                                     edited 1×  │
+         │    ██░░░░ Cargo.toml                                        read 1×  │
+         │                                                                      │
+         │  dead ends · 2                                                       │
+         │    ███░░░ bash  cargo test                                 just now  │
+         │    ██████ note  bump tokio                                 just now  │
+         │                                                                      │
+         │                                                                      │
+         │                                                                      │
+         │                                                                      │
+         │  press d again to forget it                                          │
+ ╭───────│                                                                      │───────╮
+ │ › ask ╰──────────────────────────────────────────────────────────────────────╯       │
+ ╰──────────────────────────────────────────────────────────────────────────────────────╯
+  /help · shift+tab mode                                                       or/claude

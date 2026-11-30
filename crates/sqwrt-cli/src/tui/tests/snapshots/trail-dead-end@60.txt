@@ -1,0 +1,24 @@
+
+  ╭ resume ───────────────────────────────────────── esc ╮
+  │                                                      │
+  │  History   Memory                                    │
+  │                                                      │
+  │    ↑ 1 more                                          │
+  │  remembered · 2                                      │
+  │    global   answer in Russian                        │
+  │    project  run tests with DOCKER=1                  │
+  │                                                      │
+  │  files · 2                                           │
+  │    ██████ src/main.rs                     edited 1×  │
+  │    ██░░░░ Cargo.toml                        read 1×  │
+  │                                                      │
+  │  dead ends · 2                                       │
+  │  › ███░░░ bash  cargo test                 just now  │
+  │    ↓ 1 more                                          │
+  │  → exit 101: error[E0425]: cannot find value `y`     │
+  │                                                      │
+  │  # fact remembers here · ## everywhere · the trail…  │
+ ╭│  d forget · f filter · ← → tabs · esc close          │╮
+ ││                                                      ││
+ ╰╰──────────────────────────────────────────────────────╯╯
+  /help · shift+tab mode                         or/claude

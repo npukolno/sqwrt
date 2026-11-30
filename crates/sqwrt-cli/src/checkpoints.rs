@@ -139,6 +139,15 @@ impl Shadow {
     }
 }
 
+impl Shadow {
+    /// What changed in the project's files since they were saved as
+    /// `saved`, as a patch; empty when nothing did.
+    pub async fn changed_since(&self, saved: &str) -> Result<String, String> {
+        let now = self.snapshot().await?;
+        self.git_ok(&["diff", "--no-color", "--no-ext-diff", "--no-renames", saved, &now]).await
+    }
+}
+
 fn first_line(stderr: &[u8]) -> String {
     let text = String::from_utf8_lossy(stderr);
     text.lines().find(|l| !l.trim().is_empty()).unwrap_or("git failed").trim().to_owned()
@@ -188,6 +197,7 @@ mod tests {
 
         let shadow = Shadow::for_dir(&home, &repo.join("src")).unwrap();
         let saved = shadow.save().await.unwrap().unwrap();
+        assert_eq!(shadow.changed_since(&saved).await.unwrap(), "", "nothing changed yet");
         assert_eq!(shadow.save().await.unwrap().unwrap(), saved, "nothing changed, the same files");
 
         // What a turn does: an edit, a deletion, a new file, a rebuild.
@@ -195,6 +205,9 @@ mod tests {
         std::fs::remove_file(repo.join("src/gone.rs")).unwrap();
         write(repo.join("src/new/b.rs"), "new\n");
         write(repo.join("target/out"), "rebuilt\n");
+        let patch = shadow.changed_since(&saved).await.unwrap();
+        assert!(patch.contains("--- a/src/a.rs\n+++ b/src/a.rs") && patch.contains("-one\n+two"), "{patch}");
+        assert!(patch.contains("+++ b/src/new/b.rs") && patch.contains("--- a/src/gone.rs") && !patch.contains("target/out"), "{patch}");
 
         let done = shadow.restore(&saved).await.unwrap();
         assert_eq!(done.changed, ["src/a.rs", "src/gone.rs", "src/new/b.rs"]);

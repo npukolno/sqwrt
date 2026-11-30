@@ -741,8 +741,13 @@ pub(crate) fn parse(resp: reqwest::Response) -> futures::stream::BoxStream<'stat
             let r = if v.get("response").is_some() { &v["response"] } else { &v };
             for candidate in r["candidates"].as_array().into_iter().flatten() {
                 for part in candidate["content"]["parts"].as_array().into_iter().flatten() {
+                    // A part marked as a thought is thinking, not the answer.
                     if let Some(text) = part["text"].as_str().filter(|t| !t.is_empty()) {
-                        yield StreamEvent::TextDelta(text.to_owned());
+                        if part["thought"].as_bool() == Some(true) {
+                            yield StreamEvent::ReasoningDelta(text.to_owned());
+                        } else {
+                            yield StreamEvent::TextDelta(text.to_owned());
+                        }
                     }
                     if let Some(call) = part.get("functionCall") {
                         let name = call["name"].as_str().unwrap_or("").to_owned();

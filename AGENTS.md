@@ -1,0 +1,43 @@
+# Working on sqwrt
+
+## Checks
+
+CI runs these two; both must pass:
+
+```sh
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked
+```
+
+`cargo test -p sqwrt-cli --bin sqwrt` runs the TUI's tests alone.
+
+## The TUI's snapshots
+
+`crates/sqwrt-cli/src/tui/tests/snapshots.rs` draws every screen at three
+terminal sizes and compares it with the text files in `snapshots/` beside
+it. After a change to how something draws:
+
+```sh
+SQWRT_SNAPSHOTS=update cargo test -p sqwrt-cli --bin sqwrt snapshots
+git diff crates/sqwrt-cli/src/tui/tests/snapshots   # read what changed
+```
+
+A new screen gets a scene there. Scenes live under `/tmp/sqwrt-snapshots`
+so that the paths on screen are the same on every machine.
+
+## Where things are in the TUI
+
+- `tui/keymap.rs`: every key, in one table. Handlers look keys up there, and
+  the hints under popups and `/help` are written from it. A new key is a
+  line in that table, not a `KeyCode` match in a handler.
+- `tui/screen.rs`: the popup that lists share (tabs, filter, sections,
+  details). `tui/tabs.rs` says what each tab lists; `tui/app/screens.rs`
+  what its rows do. A new list is a tab, not a new popup.
+- `tui/app/`: the state and what changes it, a file per concern (`keys`,
+  `mouse`, `events`, `session`, `providers`, `screens`, `discover`,
+  `overlays`, `mention`, `aside`, `export`). New behaviour gets a file of
+  its own rather than growing `mod.rs` or `keys.rs`.
+- `tui/view.rs`, `tui/popup.rs`: drawing only.
+
+Tests drive the app with real key and mouse events and read the screen; they
+do not reach the network (`cfg!(test)` guards the catalogs and the clipboard).

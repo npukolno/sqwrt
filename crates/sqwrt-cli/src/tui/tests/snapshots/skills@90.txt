@@ -1,0 +1,30 @@
+
+      ▄██▄       ▄█▀▀▀▀ ▄█▀▀█▄ ██   ██ ██▀▀█▄ ▀▀██▀▀
+    ▄████╭ extensions ───────────────────────────────────────────────────── esc ╮
+    ▀████│                                                                      │
+         │  Servers 2   Skills 2   Agents 2   Hooks 2   Discover                │
+  or/clau│                                                                      │
+  2 MCP s│                                                                      │
+  /help f│  › review         Review the current diff for bugs, missi…  project  │
+         │    release-notes  Write release notes from the commits since…  user  │
+         │                                                                      │
+         │                                                                      │
+         │                                                                      │
+         │                                                                      │
+         │                                                                      │
+         │                                                                      │
+         │                                                                      │
+         │                                                                      │
+         │                                                                      │
+         │                                                                      │
+         │                                                                      │
+         │                                                                      │
+         │  Review the current diff for bugs, missing tests and anything that   │
+         │  reads badly                                                         │
+         │                                                                      │
+         │  the agent also loads them by itself                                 │
+         │  enter put /name in the prompt · f filter · ← → tabs · esc close     │
+ ╭───────│                                                                      │───────╮
+ │ › ask ╰──────────────────────────────────────────────────────────────────────╯       │
+ ╰──────────────────────────────────────────────────────────────────────────────────────╯
+  /help · shift+tab mode                                                       or/claude

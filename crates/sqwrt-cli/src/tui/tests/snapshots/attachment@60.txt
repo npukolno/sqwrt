@@ -1,0 +1,24 @@
+
+      ▄██▄       ▄█▀▀▀▀ ▄█▀▀█▄ ██   ██ ██▀▀█▄ ▀▀██▀▀
+    ▄██████▄      ▀▀▀█▄ ██  ██ ██ █ ██ ██▀██    ██
+    ▀██████▀     ▄▄▄▄█▀ ▀█▄▀█▄ ▀██▀██▀ ██  ██   ██
+
+  or/claude · /tmp/sqwrt-snapshots/attachment/project
+  /help for commands · ctrl+k goes anywhere
+
+
+
+
+
+
+
+
+ ╭────────────────────────────────────────────────────────╮
+ │                                                        │
+ │                                                        │
+ │                                                        │
+ │                                                        │
+ │ [Image #1]                                             │
+ │ › what is on this picture?                             │
+ ╰────────────────────────────────────────────────────────╯
+  /help · shift+tab mode                         or/claude

@@ -323,10 +323,14 @@ fn contents(dir: &Path) -> Result<String> {
     Ok(parts.join(", "))
 }
 
-/// Show what is about to be installed, ask, and install it.
-fn offer(skills: &[Found], fetched: &Fetched, reference: Option<&str>, base: &Path, yes: bool) -> Result<()> {
+/// Said under everything that is about to be installed.
+pub const CAUTION: &str = "A skill is instructions the model follows, and may bring scripts it runs.";
+
+/// What installing `skills` into `base` comes to: where they come from,
+/// and for each what it brings and where it goes, a line each.
+fn describe(skills: &[Found], fetched: &Fetched, base: &Path) -> Result<Vec<String>> {
     let at = fetched.commit.as_deref().map(|c| format!(" at {}", &c[..c.len().min(7)])).unwrap_or_default();
-    eprintln!("from {}{at}\n", fetched.source);
+    let mut about = vec![format!("from {}{at}", fetched.source), String::new()];
     for s in skills {
         let dest = base.join(&s.name);
         let replaces = match existing(&dest) {
@@ -335,31 +339,69 @@ fn offer(skills: &[Found], fetched: &Fetched, reference: Option<&str>, base: &Pa
             Existing::Installed { changed: true, .. } => " (replaces the one there, and the changes made to it)".to_owned(),
             Existing::Installed { .. } => " (replaces the one there)".to_owned(),
         };
-        eprintln!("  {}  {}", s.name, contents(&s.dir)?);
-        eprintln!("      {}", brief(&s.description, 100));
-        eprintln!("      → {}{replaces}", dest.display());
+        about.push(format!("  {}  {}", s.name, contents(&s.dir)?));
+        about.push(format!("      {}", brief(&s.description, 100)));
+        about.push(format!("      → {}{replaces}", dest.display()));
     }
-    eprintln!("\nA skill is instructions the model follows, and may bring scripts it runs.");
-    if !confirm(if skills.len() == 1 { "install it?" } else { "install them?" }, yes)? {
-        bail!("nothing installed");
-    }
+    Ok(about)
+}
+
+fn place(skills: &[Found], fetched: &Fetched, reference: Option<&str>, base: &Path) -> Result<()> {
     fs::create_dir_all(base).with_context(|| format!("creating {}", base.display()))?;
-    for s in skills {
-        install(s, fetched, reference, base)?;
+    skills.iter().try_for_each(|s| install(s, fetched, reference, base))
+}
+
+/// Show what is about to be installed and ask.
+fn agreed(about: &[String], count: usize, yes: bool) -> Result<()> {
+    about.iter().for_each(|l| eprintln!("{l}"));
+    eprintln!("\n{CAUTION}");
+    if !confirm(if count == 1 { "install it?" } else { "install them?" }, yes)? {
+        bail!("nothing installed");
     }
     Ok(())
 }
 
-/// `sqwrt skill add SOURCE [NAME…]`
-pub fn add(store: &Store, source: &str, names: &[String], all: bool, project: bool, reference: Option<&str>, yes: bool) -> Result<()> {
+/// Skills fetched and about to be installed, to be shown before they are.
+#[derive(Debug)]
+pub struct Offer {
+    fetched: Fetched,
+    skills: Vec<Found>,
+    reference: Option<String>,
+    base: PathBuf,
+    pub about: Vec<String>,
+}
+
+impl Offer {
+    pub fn names(&self) -> Vec<&str> {
+        self.skills.iter().map(|s| s.name.as_str()).collect()
+    }
+
+    /// Copy them in.
+    pub fn accept(&self) -> Result<()> {
+        place(&self.skills, &self.fetched, self.reference.as_deref(), &self.base)
+    }
+}
+
+/// Fetch `source` and work out what installing the skills `names` ask for
+/// comes to. Nothing is installed. It clones, so it takes a while.
+pub fn offer(store: &Store, source: &str, names: &[String], all: bool, project: bool, reference: Option<&str>) -> Result<Offer> {
     let fetched = fetch(source, reference)?;
     let found = skills_in(&fetched.dir);
     if found.is_empty() {
         bail!("no skills in {source}: a skill is a folder with a SKILL.md that says `description:`");
     }
-    let chosen = choose(found, names, all)?;
-    offer(&chosen, &fetched, reference, &folder(store, project)?, yes)?;
-    let names: Vec<&str> = chosen.iter().map(|s| s.name.as_str()).collect();
+    let skills = choose(found, names, all)?;
+    let base = folder(store, project)?;
+    let about = describe(&skills, &fetched, &base)?;
+    Ok(Offer { fetched, skills, reference: reference.map(str::to_owned), base, about })
+}
+
+/// `sqwrt skill add SOURCE [NAME…]`
+pub fn add(store: &Store, source: &str, names: &[String], all: bool, project: bool, reference: Option<&str>, yes: bool) -> Result<()> {
+    let offer = offer(store, source, names, all, project, reference)?;
+    agreed(&offer.about, offer.skills.len(), yes)?;
+    offer.accept()?;
+    let names = offer.names();
     eprintln!("installed {}; new sessions have {}", names.join(", "), if names.len() == 1 { "it" } else { "them" });
     Ok(())
 }
@@ -409,8 +451,11 @@ pub fn update(store: &Store, names: &[String], yes: bool) -> Result<()> {
                 continue;
             }
             // Under the name it has here, whatever it calls itself now.
-            let skill = Found { name: name.clone(), ..skill.clone() };
-            match offer(&[skill], &fetched, reference.as_deref(), base, yes) {
+            let skill = [Found { name: name.clone(), ..skill.clone() }];
+            let installed = describe(&skill, &fetched, base)
+                .and_then(|about| agreed(&about, 1, yes))
+                .and_then(|()| place(&skill, &fetched, reference.as_deref(), base));
+            match installed {
                 Ok(()) => updated += 1,
                 Err(e) => eprintln!("{name}: {e:#}"),
             }
@@ -453,20 +498,43 @@ pub fn list(store: &Store) -> Result<()> {
     Ok(())
 }
 
-/// `sqwrt skill find QUERY`
-pub async fn find(query: &str) -> Result<()> {
+/// A skill as skills.sh lists it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Listed {
+    /// The repository it is in, as `sqwrt skill add` takes it.
+    pub source: String,
+    pub name: String,
+    pub installs: Option<u64>,
+}
+
+/// What skills.sh knows for `query`.
+pub async fn search(query: &str) -> Result<Vec<Listed>> {
     let mut url = base("SQWRT_SKILLS_SEARCH", SEARCH)?.join("api/search")?;
     url.query_pairs_mut().append_pair("q", query).append_pair("limit", "20");
     let found = get(url).await?;
-    let skills: Vec<&Value> = found.get("skills").and_then(Value::as_array).into_iter().flatten().collect();
+    let listed = found
+        .get("skills")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .map(|s| {
+            let text = |k: &str, max| brief(s.get(k).and_then(Value::as_str).unwrap_or_default(), max);
+            Listed { source: text("source", 120), name: text("skillId", 80), installs: s.get("installs").and_then(Value::as_u64) }
+        })
+        .collect();
+    Ok(listed)
+}
+
+/// `sqwrt skill find QUERY`
+pub async fn find(query: &str) -> Result<()> {
+    let skills = search(query).await?;
     if skills.is_empty() {
         eprintln!("skills.sh knows nothing for `{query}`");
         return Ok(());
     }
     for s in &skills {
-        let text = |k: &str| s.get(k).and_then(Value::as_str).unwrap_or_default();
-        let installs = s.get("installs").and_then(Value::as_u64).map(|n| format!("  {n} installs")).unwrap_or_default();
-        println!("{}  {}{installs}", brief(text("source"), 120), brief(text("skillId"), 80));
+        let installs = s.installs.map(|n| format!("  {n} installs")).unwrap_or_default();
+        println!("{}  {}{installs}", s.source, s.name);
     }
     eprintln!("\ninstall one with `sqwrt skill add SOURCE NAME`");
     Ok(())

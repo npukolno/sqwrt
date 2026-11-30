@@ -1,0 +1,272 @@
+//! The mouse: clicks, hover, the wheel, and selecting text in the transcript.
+
+use super::*;
+
+impl App {
+    pub(super) fn hit_at(&self, x: u16, y: u16) -> Option<Hit> {
+        self.hits.iter().rev().find(|(r, _)| r.contains(Position { x, y })).map(|(_, h)| *h)
+    }
+
+    pub(super) fn on_mouse(&mut self, m: MouseEvent) {
+        let in_popup = self.popup.is_some_and(|r| r.contains(Position { x: m.column, y: m.row }));
+        let popup_open = self.overlay.is_some();
+        // Under a popup only the popup itself is live.
+        let hit = self.hit_at(m.column, m.row).filter(|_| in_popup || !popup_open);
+        let scroll = match m.kind {
+            MouseEventKind::ScrollUp => -1,
+            MouseEventKind::ScrollDown => 1,
+            _ => 0,
+        };
+        if scroll != 0 {
+            // What was selected scrolls away from under the highlight.
+            self.selection = None;
+            match &mut self.overlay {
+                Some(Overlay::Models(p)) => {
+                    let n = p.filtered().len();
+                    p.selected = p.selected.saturating_add_signed(scroll).min(n.saturating_sub(1));
+                }
+                Some(Overlay::Effort(p)) => p.step(scroll),
+                Some(Overlay::Providers(d)) => d.select(d.selected.saturating_add_signed(scroll)),
+                Some(Overlay::Screen(_)) => self.screen_wheel(scroll),
+                Some(Overlay::Picture(_)) => {}
+                Some(Overlay::Pager(p)) => p.scroll(scroll * 3),
+                Some(Overlay::Palette(p)) => {
+                    let n = p.matches().len();
+                    p.selected = p.selected.saturating_add_signed(scroll).min(n.saturating_sub(1));
+                }
+                None if matches!(hit, Some(Hit::Command(_))) => {
+                    let n = self.suggestions().len();
+                    self.command_choice = self.command_choice.min(n.saturating_sub(1)).saturating_add_signed(scroll).min(n.saturating_sub(1));
+                }
+                None => self.scroll = self.scroll.saturating_add_signed(-scroll * 3),
+            }
+            return;
+        }
+        match m.kind {
+            // Hovering a row selects it, like a menu.
+            MouseEventKind::Moved => {
+                if let Some(Hit::Command(i)) = hit {
+                    self.command_choice = i;
+                }
+                if let Some(Hit::Approve(d)) = hit {
+                    self.approval_choice = APPROVAL_CHOICES.iter().position(|c| *c == d).unwrap_or(0);
+                }
+                if let Some(Hit::Row(i)) = hit {
+                    match &mut self.overlay {
+                        Some(Overlay::Models(p)) => p.selected = i,
+                        Some(Overlay::Palette(p)) => p.selected = i,
+                        Some(Overlay::Effort(p)) => p.choice = i.min(p.stops() - 1),
+                        Some(Overlay::Providers(d)) if d.selected != i => d.select(i),
+                        Some(Overlay::Screen(_)) => self.screen_hover(i),
+                        _ => {}
+                    }
+                }
+            }
+            MouseEventKind::Down(MouseButton::Left) => {
+                self.selection = None;
+                if popup_open && !in_popup {
+                    self.overlay = None;
+                    return;
+                }
+                let at = Position { x: m.column, y: m.row };
+                if !popup_open && self.transcript.0.contains(at) {
+                    // Pressing in the transcript may start a selection; the
+                    // click it would be happens on release if nothing moved.
+                    self.selection = Some(Selection { anchor: (m.column, m.row), head: (m.column, m.row), dragged: false });
+                    self.pending_click = hit;
+                    return;
+                }
+                if let Some(hit) = hit {
+                    self.click(hit);
+                }
+            }
+            MouseEventKind::Drag(MouseButton::Left) => {
+                let area = self.transcript.0;
+                if let Some(s) = &mut self.selection {
+                    let x = m.column.clamp(area.x, area.right().saturating_sub(1));
+                    let y = m.row.clamp(area.y, area.bottom().saturating_sub(1));
+                    s.head = (x, y);
+                    s.dragged |= s.head != s.anchor;
+                }
+            }
+            MouseEventKind::Up(MouseButton::Left) => match self.selection {
+                Some(s) if s.dragged => {
+                    self.pending_click = None;
+                    let text = s.text(&self.transcript);
+                    if !text.trim().is_empty() {
+                        if !cfg!(test) {
+                            copy(&text);
+                        }
+                        let n = text.chars().count();
+                        self.toast(format!("copied {n} character{}", if n == 1 { "" } else { "s" }), Level::Info);
+                        self.copied = Some(text);
+                    }
+                }
+                Some(_) => {
+                    self.selection = None;
+                    if let Some(hit) = self.pending_click.take() {
+                        self.click(hit);
+                    }
+                }
+                None => {}
+            },
+            _ => {}
+        }
+    }
+
+    pub(super) fn click(&mut self, hit: Hit) {
+        match hit {
+            Hit::Row(i) => match &mut self.overlay {
+                Some(Overlay::Screen(_)) => self.screen_click(i),
+                Some(Overlay::Models(p)) => {
+                    p.selected = i;
+                    self.pick_model();
+                }
+                Some(Overlay::Palette(p)) => {
+                    p.selected = i;
+                    self.pick_from_palette();
+                }
+                Some(Overlay::Effort(p)) => {
+                    p.choice = i.min(p.stops() - 1);
+                    self.pick_effort();
+                }
+                Some(Overlay::Providers(d)) => {
+                    if d.busy.is_some() {
+                        return;
+                    }
+                    // Keep a pending confirmation when the same row is clicked again.
+                    if d.selected != i {
+                        d.select(i);
+                    }
+                    self.activate_row();
+                }
+                _ => {}
+            },
+            Hit::Attachment(i) => {
+                if let Some((_, image)) = self.attachments.get(i) {
+                    self.overlay = Some(Overlay::Picture(image.clone()));
+                }
+            }
+            Hit::Picture(entry, i) => {
+                if let Some(Entry { kind: EntryKind::Tool { images, .. }, .. }) = self.entries.get(entry)
+                    && let Some(image) = images.get(i)
+                {
+                    self.overlay = Some(Overlay::Picture(image.clone()));
+                }
+            }
+            Hit::Recent(i) => {
+                if let Some(id) = self.recent.get(i).map(|s| s.id) {
+                    self.resume(id);
+                }
+            }
+            Hit::Tab(i) => {
+                if let Some(Overlay::Screen(s)) = &mut self.overlay {
+                    s.go(i);
+                }
+            }
+            Hit::Field(i) => {
+                if let Some(Providers { view: View::AddProvider(f, _) | View::AddKey(_, f), .. }) = self.providers() {
+                    f.focus = i;
+                }
+            }
+            Hit::Submit if matches!(self.overlay, Some(Overlay::Screen(_))) => self.screen_trust(),
+            Hit::Submit => {
+                if self.providers().is_some_and(|d| matches!(d.view, View::Risk(_))) {
+                    self.activate_risk();
+                } else if self.providers().is_some_and(|d| d.busy.is_none()) {
+                    self.submit_form();
+                }
+            }
+            Hit::Back => {
+                if let Some(d) = self.providers() {
+                    d.back();
+                }
+            }
+            Hit::Close => self.overlay = None,
+            Hit::Command(i) => self.run_suggestion(i),
+            Hit::Approve(decision) => self.decide(decision),
+            Hit::Tool(i) => {
+                if let Some(Entry { kind: EntryKind::Tool { open, call_id, owner: None, .. }, rev }) = self.entries.get_mut(i) {
+                    *open = !*open;
+                    *rev += 1;
+                    let task = call_id.clone();
+                    self.touch_owned(&task);
+                } else if let Some(Entry { kind: EntryKind::Tool { open, .. } | EntryKind::Thought { open, .. }, rev }) = self.entries.get_mut(i) {
+                    *open = !*open;
+                    *rev += 1;
+                }
+            }
+            Hit::Mascot => self.poked_at = Some(self.tick),
+            Hit::Mode => self.cycle_mode(),
+            Hit::McpServer(i) => self.open_screen(Tab::Servers, |t| *t == Target::Server(i)),
+            Hit::Fold(section) => self.fold(section),
+            Hit::Effort => self.open_effort(),
+            Hit::Model => {
+                if self.has_providers {
+                    self.open_models();
+                } else {
+                    self.open_providers();
+                }
+            }
+        }
+    }
+}
+
+/// A stretch of the transcript between where the mouse was pressed and
+/// where it is now, in screen cells, in reading order once normalised.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Selection {
+    pub anchor: (u16, u16),
+    pub head: (u16, u16),
+    /// Whether the mouse moved; a press and release in place is a click.
+    pub dragged: bool,
+}
+
+impl Selection {
+    /// Start and end, start first (row, then column).
+    pub fn ordered(&self) -> ((u16, u16), (u16, u16)) {
+        let key = |p: (u16, u16)| (p.1, p.0);
+        if key(self.anchor) <= key(self.head) { (self.anchor, self.head) } else { (self.head, self.anchor) }
+    }
+
+    /// Whether the cell at `(x, y)` is selected.
+    pub fn covers(&self, x: u16, y: u16) -> bool {
+        let ((sx, sy), (ex, ey)) = self.ordered();
+        (sy..=ey).contains(&y) && (y != sy || x >= sx) && (y != ey || x <= ex)
+    }
+
+    /// The selected text of the transcript's rows, without the indent the
+    /// transcript adds and without trailing blanks.
+    pub fn text(&self, (area, rows): &(Rect, Vec<String>)) -> String {
+        let ((sx, sy), (ex, ey)) = self.ordered();
+        let mut lines = Vec::new();
+        for y in sy..=ey {
+            let row = rows.get(y.saturating_sub(area.y) as usize).map_or("", String::as_str);
+            let from = if y == sy { (sx - area.x) as usize } else { 0 };
+            let to = if y == ey { (ex - area.x) as usize + 1 } else { usize::MAX };
+            // The first row counts from its own column, so the indent below
+            // is measured against where the text really starts.
+            let lead = " ".repeat(from.min(columns(row, 0, from).len()));
+            lines.push(format!("{lead}{}", columns(row, from, to)).trim_end().to_owned());
+        }
+        let indent = lines.iter().filter(|l| !l.is_empty()).map(|l| l.len() - l.trim_start().len()).min().unwrap_or(0);
+        lines.iter().map(|l| l.get(indent..).unwrap_or("")).collect::<Vec<_>>().join("\n")
+    }
+}
+
+/// The part of `s` between display columns `from` and `to`.
+fn columns(s: &str, from: usize, to: usize) -> String {
+    use unicode_width::UnicodeWidthChar;
+    let mut out = String::new();
+    let mut col = 0;
+    for ch in s.chars() {
+        if col >= to {
+            break;
+        }
+        if col >= from {
+            out.push(ch);
+        }
+        col += ch.width().unwrap_or(0);
+    }
+    out
+}

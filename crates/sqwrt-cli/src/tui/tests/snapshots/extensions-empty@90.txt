@@ -1,0 +1,30 @@
+
+      ▄██▄       ▄█▀▀▀▀ ▄█▀▀█▄ ██   ██ ██▀▀█▄ ▀▀██▀▀
+    ▄████╭ extensions ───────────────────────────────────────────────────── esc ╮
+    ▀████│                                                                      │
+         │  Servers 0   Skills 0   Agents 0   Hooks 0   Discover                │
+  or/clau│                                                                      │
+  /help f│                                                                      │
+         │  no MCP servers — add them to .mcp.json or ~/.config/sqwrt/mcp.json  │
+         │                                                                      │
+         │                                                                      │
+         │                                                                      │
+         │                                                                      │
+         │                                                                      │
+         │                                                                      │
+         │                                                                      │
+         │                                                                      │
+         │                                                                      │
+         │                                                                      │
+         │                                                                      │
+         │                                                                      │
+         │                                                                      │
+         │                                                                      │
+         │                                                                      │
+         │                                                                      │
+         │  from .mcp.json, sqwrt's mcp.json and your other tools' lists        │
+         │  f filter · ← → tabs · esc close                                     │
+ ╭───────│                                                                      │───────╮
+ │ › ask ╰──────────────────────────────────────────────────────────────────────╯       │
+ ╰──────────────────────────────────────────────────────────────────────────────────────╯
+  /help · shift+tab mode                                                       or/claude

@@ -1,0 +1,24 @@
+
+  ╭ resume ───────────────────────────────────────── esc ╮
+  │                                                      │
+  │  History   Memory                                    │
+  │                                                      │
+  │                                                      │
+  │  this session · 3                                    │
+  │    the files as the last rewind found them    files  │
+  │    second thing                                      │
+  │    first thing                                files  │
+  │                                                      │
+  │  sessions in this folder · 1                         │
+  │  › what is in this repo?        1 prompt · just now  │
+  │                                                      │
+  │                                                      │
+  │                                                      │
+  │                                                      │
+  │                                                      │
+  │                                                      │
+  │                                                      │
+ ╭│  enter resume · f filter · ← → tabs · esc close      │╮
+ ││                                                      ││
+ ╰╰──────────────────────────────────────────────────────╯╯
+  /help · shift+tab mode                         or/claude

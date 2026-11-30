@@ -1,0 +1,40 @@
+                                                                                                           ╭──────────────────────────────╮
+      ▄██▄       ▄█▀▀▀▀ ▄█▀▀█▄ ██   ██ ██▀▀█▄ ▀▀██▀▀                                                       │ new session                  │
+    ▄██████▄      ▀▀▀█▄ ██  ██ ██ █ ██ ██▀██    ██                                                         │ started just now             │
+    ▀██████▀     ▄▄▄▄█▀ ▀█▄▀█▄ ▀██▀██▀ ██  ██   ██    vX.Y.Z                                               │                              │
+                                                                                                           │ Context                      │
+  or/claude · /tmp/sqwrt-snapshots/memory/project                                                          │ nothing sent yet             │
+  /help for commands · ctrl+k goes anywhere                                                                │                              │
+                                  ╭ resume ───────────────────────────────────────────────────────── esc ╮ │                              │
+                                  │                                                                      │ │                              │
+                                  │  History   Memory                                                    │ │                              │
+                                  │                                                                      │ │                              │
+                                  │                                                                      │ │                              │
+                                  │  instructions · 1                                                    │ │                              │
+                                  │    /tmp/sqwrt-snapshots/memory/project/AGENTS.md                     │ │                              │
+                                  │                                                                      │ │                              │
+                                  │  remembered · 2                                                      │ │                              │
+                                  │  › global   answer in Russian                                        │ │                              │
+                                  │    project  run tests with DOCKER=1                                  │ │                              │
+                                  │                                                                      │ │                              │
+                                  │  files · 2                                                           │ │                              │
+                                  │    ██████ src/main.rs                                     edited 1×  │ │                              │
+                                  │    ██░░░░ Cargo.toml                                        read 1×  │ │                              │
+                                  │                                                                      │ │                              │
+                                  │  dead ends · 2                                                       │ │                              │
+                                  │    ███░░░ bash  cargo test                                 just now  │ │                              │
+                                  │    ██████ note  bump tokio                                 just now  │ │                              │
+                                  │                                                                      │ │                              │
+                                  │                                                                      │ │                              │
+                                  │                                                                      │ │                              │
+                                  │  # fact remembers here · ## everywhere · the trail fades by itself   │ │                              │
+                                  │  d forget · f filter · ← → tabs · esc close                          │ │                              │
+                                  │                                                                      │ │                              │
+                                  ╰──────────────────────────────────────────────────────────────────────╯ │                              │
+                                                                                                           │                              │
+                                                                                                           │                              │
+                                                                                                           │                              │
+ ╭───────────────────────────────────────────────────────────────────────────────────────────────────────╮ │                              │
+ │ › ask anything  ·  / for commands                                                                     │ │                              │
+ ╰───────────────────────────────────────────────────────────────────────────────────────────────────────╯ ╰──────────────────────────────╯
+  /help · shift+tab mode                                                                                                         or/claude

@@ -1,0 +1,30 @@
+
+      ▄██▄       ▄█▀▀▀▀ ▄█▀▀█▄ ██   ██ ██▀▀█▄ ▀▀██▀▀
+    ▄████╭ extensions ───────────────────────────────────────────────────── esc ╮
+    ▀████│                                                                      │
+         │  Servers 2   Skills 2   Agents 2   Hooks 2   Discover                │
+  or/clau│                                                                      │
+  2 MCP s│                                                                      │
+  /help f│    ● fake  2 tools                                          project  │
+         │  › ✕ gone  failed                                              user  │
+         │                                                                      │
+         │                                                                      │
+         │                                                                      │
+         │                                                                      │
+         │                                                                      │
+         │                                                                      │
+         │                                                                      │
+         │                                                                      │
+         │                                                                      │
+         │                                                                      │
+         │                                                                      │
+         │  sqwrt-no-such-server                                                │
+         │  starting `sqwrt-no-such-server`: No such file or directory (os      │
+         │  error 2)                                                            │
+         │                                                                      │
+         │  from .mcp.json, sqwrt's mcp.json and your other tools' lists        │
+         │  enter reconnect · space off · on · f filter · ← → tabs · esc close  │
+ ╭───────│                                                                      │───────╮
+ │ › ask ╰──────────────────────────────────────────────────────────────────────╯       │
+ ╰──────────────────────────────────────────────────────────────────────────────────────╯
+  /help · shift+tab mode                                                       or/claude

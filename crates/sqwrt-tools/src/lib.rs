@@ -7,7 +7,7 @@ mod shells;
 mod web;
 
 pub use sandbox::Sandbox;
-pub use shells::{Group, Shells};
+pub use shells::{Exit, Group, Listed, Shells};
 pub use sqwrt_llm::Image;
 
 use std::collections::{BTreeMap, HashSet};

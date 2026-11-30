@@ -1,0 +1,24 @@
+  › why does the build fail?
+      ⎿ ✓ read_file  Cargo.toml
+
+    connection dropped · retrying 2/5 · api error 403
+    Forbidden
+    {
+      "error": {
+        "code": 403,
+        "status": "TOS_VIOLATION",
+        "message": "This account is not allowed."
+      }
+    }
+
+    api error 403 Forbidden  ×2
+    {
+      "error": {
+        "code": 403,
+        "status": "TOS_VIOLATION",
+        "message": "This account is not allowed."
+      }                                               ↓ 10
+ ╭────────────────────────────────────────────────────────╮
+ │ › queue a follow-up                                    │
+ ╰────────────────────────────────────────────────────────╯
+  ▄██▀██▀██▄ ▄  ⣾ running read_fi  70% context · or/claude
