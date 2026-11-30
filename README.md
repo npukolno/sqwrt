@@ -169,7 +169,11 @@ where it stopped, next steps) and carries on from the summary, mid-task if
 need be; a prompt the API rejects as too long is compacted and retried once.
 `/compact` does it on demand, `/compact keep the API notes` says what to
 keep. The summary shows as a card you can open. Windows come from the
-providers' model lists; 128k is assumed when they do not say.
+providers' model lists, else from what models.dev says of the same model at
+the providers that serve it (most of them; a local server gets nothing);
+128k is assumed when neither says. When the system prompt and the tools
+fill most of the context themselves, nothing is compacted: a summary could
+free nothing and would only lose the conversation.
 
 ### Rewind
 
@@ -369,7 +373,15 @@ transport do not yet. Servers connect in the background and their tools join
 the agent as `mcp__server__tool` once ready. A tool the server marks
 read-only runs like `read_file`; every other one asks unless you approved it
 or bypass is on. `/mcp` shows each server's state, tools or error, and
-reconnects one with enter. A one-shot `sqwrt "prompt"` waits up to 30 s for
+reconnects one with enter.
+
+Some servers bring hundreds of tools with long definitions, and every
+request carries the tools it offers. When the servers' tools would take
+more than a tenth of the model's window, or 25k tokens, they are held back:
+`tool_search` lists their names by server, and the model loads the ones it
+needs by name (`select:mcp__server__tool`) or by a few words. A loaded
+tool goes with every request from then on, and stays loaded when the
+session is resumed. A one-shot `sqwrt "prompt"` waits up to 30 s for
 servers before it starts.
 
 A project's `.mcp.json` is code from the repository, so its servers stay

@@ -86,7 +86,7 @@ impl App {
             super::super::side::tokens(used)
         );
         // The same limit the session compacts at, for a reply of the usual size.
-        let window = self.store.load_config().ok().and_then(|c| c.context_window(model_ref));
+        let window = agent::window(&self.store, model_ref);
         if window.is_some_and(|w| used > w / 5 * 4) {
             note.push_str(" It is more than the new model's context holds, so it will be compacted first.");
         }

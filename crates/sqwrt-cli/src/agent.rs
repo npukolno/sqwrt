@@ -84,7 +84,7 @@ impl ModelResolver for StoreResolver {
     }
 
     fn context_window(&self, model_ref: &str) -> Option<u64> {
-        self.store.load_config().ok()?.context_window(model_ref)
+        window(&self.store, model_ref)
     }
 
     fn effort(&self, model_ref: &str) -> Option<sqwrt_llm::Effort> {
@@ -92,8 +92,49 @@ impl ModelResolver for StoreResolver {
     }
 
     fn vision(&self, model_ref: &str) -> Option<bool> {
-        self.store.load_config().ok()?.vision(model_ref)
+        let config = self.store.load_config().ok()?;
+        config.vision(model_ref).or_else(|| match config.chain(model_ref) {
+            Some(_) => None,
+            None => guess(&self.store, model_ref).vision,
+        })
     }
+}
+
+/// The context window of `model_ref`: what its provider's list said, else
+/// what models.dev says of the same model elsewhere. A chain's is the
+/// smallest of its models'.
+pub fn window(store: &Store, model_ref: &str) -> Option<u64> {
+    let config = store.load_config().ok()?;
+    match config.chain(model_ref) {
+        Some(chain) => chain.iter().filter_map(|m| window(store, m)).min(),
+        None => config.context_window(model_ref).or_else(|| guess(store, model_ref).context),
+    }
+}
+
+/// What models.dev says of the model `model_ref` names, by its id alone:
+/// for a provider whose list says nothing and that the catalogue does not
+/// know. The copy in `$SQWRT_HOME` is read once a run.
+fn guess(store: &Store, model_ref: &str) -> sqwrt_providers::metadata::Guess {
+    use sqwrt_providers::metadata::Index;
+    static READ: Mutex<Option<(PathBuf, Arc<Index>)>> = Mutex::new(None);
+    let Ok(config) = store.load_config() else { return Default::default() };
+    let Ok((provider, model)) = config.resolve(model_ref) else { return Default::default() };
+    if sqwrt_providers::metadata::local(&provider.base_url) {
+        return Default::default();
+    }
+    let index = {
+        let mut read = READ.lock().unwrap();
+        match &*read {
+            Some((dir, index)) if dir == store.dir() => index.clone(),
+            _ => {
+                let catalogue = std::fs::read(store.dir().join("models.dev.json")).ok().and_then(|b| serde_json::from_slice(&b).ok());
+                let index = Arc::new(catalogue.map(|c| Index::new(&c)).unwrap_or_default());
+                *read = Some((store.dir().to_owned(), index.clone()));
+                index
+            }
+        }
+    };
+    index.guess(model)
 }
 
 /// Where sessions started in `cwd` are saved.

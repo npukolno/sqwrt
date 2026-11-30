@@ -360,7 +360,9 @@ async fn compacts_before_the_window_fills_and_carries_on() {
         ],
         None,
     );
+    // A window this small has no room for tool definitions.
     a.context_window = Some(1000);
+    a.tools = ToolRegistry::new();
     let (tx, mut rx) = unbounded_channel();
     let s = a.spawn(tx, None);
     next(&mut rx).await;
@@ -1395,4 +1397,106 @@ async fn a_name_that_fails_leaves_the_turn_alone() {
     s.ops.send(Op::UserInput { text: "still there?".into(), images: vec![] }).unwrap();
     let events = [events, until_turn_end(&mut rx).await].concat();
     assert!(!events.iter().any(|e| matches!(e, EventKind::Titled { .. } | EventKind::Error { .. })), "{events:?}");
+}
+
+/// An MCP server's tool, as long as `size` characters make it.
+struct Served {
+    name: String,
+    about: String,
+}
+
+impl sqwrt_tools::Tool for Served {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn description(&self) -> &str {
+        &self.about
+    }
+
+    fn input_schema(&self) -> serde_json::Value {
+        json!({ "type": "object", "properties": {} })
+    }
+
+    fn risk(&self) -> sqwrt_tools::Risk {
+        sqwrt_tools::Risk::ReadOnly
+    }
+
+    fn run<'a>(&'a self, _: serde_json::Value, _: &'a ToolContext) -> BoxFuture<'a, sqwrt_tools::ToolOutput> {
+        Box::pin(async move { sqwrt_tools::ToolOutput::ok(format!("{} ran", self.name)) })
+    }
+}
+
+struct Server(Vec<Arc<dyn sqwrt_tools::Tool>>);
+
+impl sqwrt_tools::ToolSource for Server {
+    fn tools(&self) -> Vec<Arc<dyn sqwrt_tools::Tool>> {
+        self.0.clone()
+    }
+}
+
+#[tokio::test]
+async fn mcp_tools_that_would_crowd_the_context_wait_to_be_loaded() {
+    let served = |name: &str, about: &str, size: usize| -> Arc<dyn sqwrt_tools::Tool> {
+        Arc::new(Served { name: format!("mcp__rev__{name}"), about: format!("{about} {}", "x".repeat(size)) })
+    };
+    let (mut a, requests) = agent(
+        vec![
+            vec![tool_use("s", "tool_search", json!({ "query": "compare captures" })), done(StopReason::ToolUse)],
+            vec![tool_use("c", "mcp__rev__compare_captures", json!({})), done(StopReason::ToolUse)],
+            vec![text("compared"), done(StopReason::EndTurn)],
+        ],
+        None,
+    );
+    // A tenth of the window is 20k tokens, 80k characters; the server's take 150k.
+    a.context_window = Some(200_000);
+    a.tools.add_source(Arc::new(Server(vec![
+        served("compare_captures", "Compare two captures of a web page.", 100_000),
+        served("decompile", "Decompile a binary.", 50_000),
+    ])));
+    let (tx, mut rx) = unbounded_channel();
+    let s = a.spawn(tx, None);
+    next(&mut rx).await;
+    s.ops.send(Op::UserInput { text: "compare them".into(), images: vec![] }).unwrap();
+    let events = until_turn_end(&mut rx).await;
+    assert_eq!(events.last(), Some(&EventKind::TurnComplete), "{events:?}");
+    assert!(!events.contains(&EventKind::Compacting));
+
+    let reqs = requests.lock().unwrap();
+    let names = |r: &Request| r.tools.iter().map(|t| t.name.clone()).collect::<Vec<_>>();
+    let first = &reqs[0];
+    assert!(!names(first).iter().any(|n| n.starts_with("mcp__")), "held back: {:?}", names(first));
+    let search = first.tools.iter().find(|t| t.name == "tool_search").expect("offered instead");
+    assert!(search.description.contains("- rev: compare_captures, decompile"), "{}", search.description);
+    assert!(first.tools.iter().map(|t| t.description.len()).sum::<usize>() < 20_000);
+    let ContentBlock::ToolResult { content, is_error: false, .. } = &reqs[1].messages.last().unwrap().content[0] else { panic!() };
+    assert!(content.contains("- mcp__rev__compare_captures: Compare two captures"), "{content}");
+    assert!(!content.contains("decompile"), "only what matched the words best: {content}");
+    // Loaded, it goes out from the next request on; the rest stays back.
+    let second = names(&reqs[1]);
+    assert!(second.contains(&"mcp__rev__compare_captures".to_owned()) && !second.contains(&"mcp__rev__decompile".to_owned()), "{second:?}");
+    let ContentBlock::ToolResult { content, .. } = &reqs[2].messages.last().unwrap().content[0] else { panic!() };
+    assert_eq!(content, "mcp__rev__compare_captures ran");
+}
+
+#[tokio::test]
+async fn a_conversation_the_tools_alone_overfill_is_not_compacted_away() {
+    let (mut a, requests) = agent(
+        vec![
+            vec![text("hi"), StreamEvent::Usage(Tokens { input: 279_000, output: 20, ..Default::default() }), done(StopReason::EndTurn)],
+            vec![text("still here"), done(StopReason::EndTurn)],
+        ],
+        None,
+    );
+    a.context_window = Some(128_000);
+    a.system = Some("s".repeat(400_000));
+    let (tx, mut rx) = unbounded_channel();
+    let s = a.spawn(tx, None);
+    next(&mut rx).await;
+    for prompt in ["привет", "а модель ты какая"] {
+        s.ops.send(Op::UserInput { text: prompt.into(), images: vec![] }).unwrap();
+        let events = until_turn_end(&mut rx).await;
+        assert!(!events.contains(&EventKind::Compacting), "{events:?}");
+    }
+    assert_eq!(requests.lock().unwrap()[1].messages.len(), 3, "the conversation is still there");
 }

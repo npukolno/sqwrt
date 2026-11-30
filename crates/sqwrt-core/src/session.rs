@@ -125,6 +125,10 @@ const EMPTY_NUDGE: &str = "Your last reply was empty. Carry on from where you we
 /// that the server failed; one try per entry.
 const RETRY_DELAYS: [u64; 3] = [1, 2, 4];
 
+/// The most tokens the tools of MCP servers may take of a request, and of
+/// its window at most a tenth; past that they are held back until loaded.
+const TOOL_TOKENS: u64 = 25_000;
+
 /// How many times Stop hooks may send the model back to work in one turn.
 const MAX_STOP_CONTINUES: usize = 8;
 
@@ -167,6 +171,11 @@ impl Agent {
     ) -> SessionHandle {
         let (ops_tx, ops_rx) = unbounded_channel();
         let approved_tools = std::mem::take(&mut self.approved);
+        // What the conversation called before stays loaded.
+        self.tools.load(history.iter().flat_map(|m| &m.content).filter_map(|b| match b {
+            ContentBlock::ToolUse { name, .. } => Some(name.as_str()),
+            _ => None,
+        }));
         let session = Session {
             id,
             agent: self,
@@ -514,12 +523,33 @@ impl Session {
     fn context_used(&self) -> u64 {
         match self.usage {
             Some((tokens, len)) if len <= self.history.len() => tokens + compact::estimate(&self.history[len..]),
-            _ => {
-                let fixed = self.agent.system.as_ref().map_or(0, |s| s.len() / 4)
-                    + self.agent.tools.specs().iter().map(|t| (t.description.len() + t.input_schema.to_string().len()) / 4).sum::<usize>();
-                fixed as u64 + compact::estimate(&self.history)
-            }
+            _ => self.overhead() + compact::estimate(&self.history),
         }
+    }
+
+    /// About what every request takes before the conversation: the system
+    /// prompt and the tools.
+    fn overhead(&self) -> u64 {
+        let tools: usize = self.tools().iter().map(|t| (t.description.len() + t.input_schema.to_string().len()) / 4).sum();
+        (self.agent.system.as_ref().map_or(0, |s| s.len() / 4) + tools) as u64
+    }
+
+    /// The context size past which to compact.
+    fn limit(&self) -> u64 {
+        compact::limit(self.window(), self.max_tokens() as u64)
+    }
+
+    /// Whether a summary can make room: not when the system prompt and the
+    /// tools fill most of the context themselves, where summarizing the
+    /// conversation would only lose it, again at every request.
+    fn worth_compacting(&self) -> bool {
+        self.history.len() > 1 && self.overhead() < self.limit() / 2
+    }
+
+    /// The tools a request offers: the MCP servers' held back when they
+    /// would take more than their share of the window.
+    fn tools(&self) -> Vec<sqwrt_llm::ToolSpec> {
+        self.agent.tools.offer((self.window() / 10).min(TOOL_TOKENS) as usize * 4)
     }
 
     fn report_usage(&self) {
@@ -688,7 +718,7 @@ impl Session {
         // Tries of the current request that broke off or failed on the server.
         let mut failures = 0;
         loop {
-            if self.context_used() > compact::limit(self.window(), self.max_tokens() as u64) && self.history.len() > 1 {
+            if self.context_used() > self.limit() && self.worth_compacting() {
                 self.compact(None, true, ops).await?;
             }
             let request = Request {
@@ -702,7 +732,7 @@ impl Session {
                     Some(false) => without_pictures(&self.history),
                     _ => self.history.clone(),
                 },
-                tools: self.agent.tools.specs(),
+                tools: self.tools(),
                 max_tokens: self.max_tokens(),
                 effort: self.agent.effort,
                 cache_key: Some(self.id.to_string()),
@@ -747,7 +777,7 @@ impl Session {
                         Some(Ok(StreamEvent::Usage(tokens))) => usage = Some(tokens),
                         Some(Ok(StreamEvent::Limits(limits))) => self.emit(EventKind::Limits(limits)),
                         Some(Ok(StreamEvent::Account(account))) => self.account_used(account),
-                        Some(Err(e)) if compact::is_overflow(&e) && !overflowed && text.is_empty() && calls.is_empty() && self.history.len() > 1 => {
+                        Some(Err(e)) if compact::is_overflow(&e) && !overflowed && text.is_empty() && calls.is_empty() && self.worth_compacting() => {
                             (overflowed, retry) = (true, true);
                             break;
                         }

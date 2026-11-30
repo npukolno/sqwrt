@@ -2,10 +2,12 @@
 //! behind the same [`Tool`] trait, so the core treats them uniformly.
 
 pub mod builtin;
+mod held;
 mod sandbox;
 mod shells;
 mod web;
 
+pub use held::{TOOL_SEARCH, ToolSearch};
 pub use sandbox::Sandbox;
 pub use shells::{Exit, Group, Listed, Shells};
 pub use sqwrt_llm::Image;
@@ -163,6 +165,8 @@ pub struct ToolRegistry {
     /// When set, only these tools are offered: exact names, or a prefix
     /// ending in `*` such as `mcp__github__*`.
     only: Option<HashSet<String>>,
+    /// The tools of the sources that were held back and then loaded.
+    loaded: held::Loaded,
 }
 
 impl ToolRegistry {
@@ -212,6 +216,9 @@ impl ToolRegistry {
     }
 
     pub fn get(&self, name: &str) -> Option<Arc<dyn Tool>> {
+        if name == TOOL_SEARCH && !self.tools.contains_key(name) {
+            return Some(Arc::new(ToolSearch { held: self.sourced(), loaded: self.loaded.clone() }));
+        }
         if !self.allowed(name) {
             return None;
         }
@@ -226,16 +233,44 @@ impl ToolRegistry {
         out
     }
 
-    pub fn specs(&self) -> Vec<ToolSpec> {
-        self.all()
-            .iter()
-            .map(|t| ToolSpec {
-                name: t.name().to_owned(),
-                description: t.description().to_owned(),
-                input_schema: t.input_schema(),
-            })
-            .collect()
+    /// What the sources offer right now, without the fixed tools.
+    fn sourced(&self) -> Vec<Arc<dyn Tool>> {
+        let out = self.sources.iter().flat_map(|s| s.tools());
+        out.filter(|t| !self.tools.contains_key(t.name()) && self.allowed(t.name())).collect()
     }
+
+    pub fn specs(&self) -> Vec<ToolSpec> {
+        self.all().iter().map(|t| spec(t.as_ref())).collect()
+    }
+
+    /// The tools for a request that may give their definitions `budget`
+    /// characters of the context: all of them when they fit; else the
+    /// sources' tools are held back, but for those loaded, and
+    /// [`TOOL_SEARCH`] names them instead.
+    pub fn offer(&self, budget: usize) -> Vec<ToolSpec> {
+        let mut out: Vec<ToolSpec> = self.tools.values().filter(|t| self.allowed(t.name())).map(|t| spec(t.as_ref())).collect();
+        let sourced: Vec<ToolSpec> = self.sourced().iter().map(|t| spec(t.as_ref())).collect();
+        if sourced.iter().map(held::size).sum::<usize>() <= budget {
+            out.extend(sourced);
+            return out;
+        }
+        let loaded = self.loaded.lock().unwrap();
+        let (shown, held): (Vec<&ToolSpec>, Vec<&ToolSpec>) = sourced.iter().partition(|t| loaded.contains(&t.name));
+        out.extend(shown.into_iter().cloned());
+        if !held.is_empty() {
+            out.push(held::spec(&held));
+        }
+        out
+    }
+
+    /// Count these tools as loaded, as when a resumed conversation used them.
+    pub fn load<'a>(&self, names: impl IntoIterator<Item = &'a str>) {
+        self.loaded.lock().unwrap().extend(names.into_iter().map(str::to_owned));
+    }
+}
+
+fn spec(t: &dyn Tool) -> ToolSpec {
+    ToolSpec { name: t.name().to_owned(), description: t.description().to_owned(), input_schema: t.input_schema() }
 }
 
 /// Cut `s` to at most `max` bytes on a char boundary, noting how much was dropped.
