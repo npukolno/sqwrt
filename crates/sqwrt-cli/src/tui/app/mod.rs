@@ -439,6 +439,8 @@ pub struct App {
     pub width: u16,
     /// When the current session began, for its title until the first prompt.
     pub started: SystemTime,
+    /// The name the model gave the current session, once it has.
+    named: Option<String>,
 }
 
 impl App {
@@ -525,6 +527,7 @@ impl App {
             outline: Outline::default(),
             width: 0,
             started: SystemTime::now(),
+            named: None,
         };
 
         app.look_around();
@@ -626,12 +629,14 @@ impl App {
         self.children.values().filter(|task| !self.task_card(task).0).count()
     }
 
-    /// The session's title: its first prompt, once there is one.
+    /// The session's title, once there is a prompt: the name the model
+    /// gave it, and its first prompt until then.
     pub fn title(&self) -> Option<&str> {
-        self.entries.iter().find_map(|e| match &e.kind {
+        let first = self.entries.iter().find_map(|e| match &e.kind {
             EntryKind::User(text) => text.lines().find(|l| !l.trim().is_empty()).map(str::trim),
             _ => None,
-        })
+        })?;
+        Some(self.named.as_deref().unwrap_or(first))
     }
 
     /// What a new session starts by showing: where the folder is in git

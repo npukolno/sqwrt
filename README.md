@@ -38,7 +38,8 @@ status line.
 ## Side panel
 
 Terminals 120 columns wide or more get a panel right of the transcript, as in
-opencode: the session's title (its first prompt), the context used against
+opencode: the session's title (the model names it after the first prompt,
+which stands in until then), the context used against
 the window (the model, effort and plan are on the status line), the MCP
 servers with their state (click one to open it in `/mcp`, click the header
 to fold the list), and the
@@ -571,6 +572,10 @@ State lives in `$SQWRT_HOME` (default `~/.config/sqwrt`): `config.toml` and
 `credentials.toml` (mode 0600). Sessions are saved like Claude Code does it:
 one JSONL file per session in `projects/<launch dir>/`, a line per message as
 it happens, so `/resume` lists the sessions of the folder you started in.
+A session is listed by the title the model gave it: the first prompt goes
+out a second time beside the turn, in a small request that asks only for a
+name, and the answer is a line of the same file. When that request fails the
+session goes by its first prompt.
 
 ## Glossary
 

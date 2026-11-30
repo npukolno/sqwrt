@@ -1746,6 +1746,49 @@ async fn a_new_session_starts_with_where_things_stand() {
 }
 
 #[tokio::test]
+async fn the_name_the_model_gives_a_session_stands_for_its_first_prompt() {
+    use sqwrt_core::Journal;
+    use sqwrt_protocol::{Event as CoreEvent, EventKind, SessionId};
+
+    let store = store(&[("or", &["default"], &["claude"])]);
+    let mut config = store.load_config().unwrap();
+    config.default_model = Some("or/claude".into());
+    store.save_config(&config).unwrap();
+    let saved = crate::agent::sessions(&store, &std::env::current_dir().unwrap());
+    let old = SessionId::new();
+    saved.record(old, &sqwrt_llm::Message::user_text("why is the build red?"));
+    saved.titled(old, "Red build on main");
+    let mut app = app(store);
+    let main = app.session_id().unwrap();
+
+    // What was last worked on here goes by its name.
+    let s = screen(&mut app);
+    assert!(s.contains("last here") && s.contains("Red build on main") && !s.contains("why is the build red?"), "{s}");
+
+    // Until the model has named it, a session goes by its first prompt.
+    typed(&mut app, "мышка не работает когда втыкаю её в usb");
+    key(&mut app, KeyCode::Enter);
+    assert!(screen_sized(&mut app, 140, 40).contains("│ мышка не работает когда"));
+    app.on_event(CoreEvent { session: old, kind: EventKind::Titled { title: "Not this one".into() } });
+    app.on_event(CoreEvent { session: main, kind: EventKind::Titled { title: "Мышка не подключается по USB".into() } });
+    let s = screen_sized(&mut app, 140, 40);
+    println!("{s}");
+    assert!(s.contains("│ Мышка не подключается по USB") && !s.contains("│ мышка не работает") && !s.contains("Not this one"), "{s}");
+    assert!(s.contains("› мышка не работает когда втыкаю её в usb"), "the prompt itself stays as typed");
+    assert_eq!(app.window_title(), "◌ Мышка не подключается по USB · sqwrt");
+
+    // A new session has no name yet; a resumed one comes back with its own.
+    typed(&mut app, "/new");
+    key(&mut app, KeyCode::Enter);
+    assert!(screen_sized(&mut app, 140, 40).contains("│ new session"));
+    let (x, y) = hit_spot(&app, Hit::Recent(0));
+    click(&mut app, x, y);
+    let s = screen_sized(&mut app, 140, 40);
+    assert!(s.contains("│ Red build on main") && s.contains("› why is the build red?"), "{s}");
+    assert_eq!(app.window_title(), "Red build on main · sqwrt");
+}
+
+#[tokio::test]
 async fn an_at_names_a_file_and_a_bang_runs_a_command() {
     let dir = std::env::temp_dir().join(format!("sqwrt-tui-mention-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);

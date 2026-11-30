@@ -27,6 +27,8 @@ enum Record {
     Compact { at: u64, messages: Vec<Message> },
     /// The conversation went back; only its first `len` messages remain.
     Rewind { at: u64, len: usize },
+    /// The model named the conversation; the latest name holds.
+    Title { at: u64, title: String },
 }
 
 /// The sessions of one launch directory.
@@ -38,7 +40,7 @@ pub struct Sessions {
 /// What the resume list shows for a session.
 pub struct Summary {
     pub id: SessionId,
-    /// The first thing the user asked.
+    /// The name the model gave it, else the first thing the user asked.
     pub title: String,
     /// Prompts the user typed.
     pub prompts: usize,
@@ -64,13 +66,18 @@ impl Sessions {
                 let id = path.file_stem()?.to_str()?.parse().ok().map(SessionId)?;
                 let modified = e.metadata().ok()?.modified().ok()?;
                 // Titles and counts come from everything ever typed, compacted or not.
+                let mut named = None;
                 let history: Vec<Message> = records(&path).ok()?.into_iter().filter_map(|r| match r {
                     Record::Message { message, .. } => Some(message),
+                    Record::Title { title, .. } => {
+                        named = Some(title);
+                        None
+                    }
                     Record::Compact { .. } | Record::Rewind { .. } => None,
                 }).collect();
                 let mut prompts = history.iter().filter_map(prompt);
-                let title = prompts.next()?.lines().next().unwrap_or_default().trim().to_owned();
-                Some(Summary { id, title, prompts: 1 + prompts.count(), modified })
+                let first = prompts.next()?.lines().next().unwrap_or_default().trim().to_owned();
+                Some(Summary { id, title: named.unwrap_or(first), prompts: 1 + prompts.count(), modified })
             })
             .collect();
         out.sort_by_key(|s| std::cmp::Reverse(s.modified));
@@ -90,6 +97,14 @@ impl Sessions {
             }
         }
         Ok(messages)
+    }
+
+    /// The name the model gave a session, when it gave one.
+    pub fn title(&self, id: SessionId) -> Option<String> {
+        records(&self.path(id)).ok()?.into_iter().rev().find_map(|r| match r {
+            Record::Title { title, .. } => Some(title),
+            _ => None,
+        })
     }
 
     fn images(&self) -> PathBuf {
@@ -141,6 +156,10 @@ impl Journal for Sessions {
     fn rewound(&self, session: SessionId, len: usize) {
         let _ = self.append(session, &Record::Rewind { at: now(), len });
     }
+
+    fn titled(&self, session: SessionId, title: &str) {
+        let _ = self.append(session, &Record::Title { at: now(), title: title.to_owned() });
+    }
 }
 
 fn now() -> u64 {
@@ -180,6 +199,7 @@ fn read(path: &Path) -> Result<Vec<Message>> {
             Record::Message { message, .. } => out.push(message),
             Record::Compact { messages, .. } => out = messages,
             Record::Rewind { len, .. } => out.truncate(len),
+            Record::Title { .. } => {}
         }
     }
     Ok(out)
@@ -263,6 +283,14 @@ mod tests {
         here.rewound(id, 1);
         here.record(id, &Message::user_text("instead"));
         assert_eq!(here.load(id).unwrap(), [Message::user_text("summary"), Message::user_text("instead")]);
+
+        // Once the model named it, the list shows the name; a later name replaces it.
+        assert_eq!(here.title(id), None);
+        here.titled(id, "Login returns 500");
+        assert_eq!((here.list()[0].title.as_str(), here.list()[0].prompts), ("Login returns 500", 4));
+        here.titled(id, "Login bug");
+        assert_eq!((here.title(id).as_deref(), here.list()[0].title.as_str()), (Some("Login bug"), "Login bug"));
+        assert_eq!(here.load(id).unwrap().len(), 2, "a name is no part of the conversation");
         let _ = fs::remove_dir_all(&home);
         assert_eq!(encode(Path::new("/home/me/my project")), "-home-me-my-project");
     }

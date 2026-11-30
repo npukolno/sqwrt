@@ -158,6 +158,7 @@ async fn drive(
             | EventKind::Rewound { .. }
             | EventKind::ToolImages { .. }
             | EventKind::Thinking { .. }
+            | EventKind::Titled { .. }
             | EventKind::Tokens { .. } => {}
         }
     }

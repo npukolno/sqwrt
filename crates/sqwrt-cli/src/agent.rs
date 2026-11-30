@@ -125,6 +125,10 @@ impl Journal for Journals {
     fn rewound(&self, session: SessionId, len: usize) {
         self.0.iter().for_each(|j| j.rewound(session, len));
     }
+
+    fn titled(&self, session: SessionId, title: &str) {
+        self.0.iter().for_each(|j| j.titled(session, title));
+    }
 }
 
 /// Where other tools keep the MCP servers the user gave them: the home
@@ -182,6 +186,7 @@ pub fn build(resolver: Arc<StoreResolver>, shared: &Shared, model_ref: &str, cwd
     ])));
     agent.checkpoints = Shadow::for_dir(resolver.store.dir(), &cwd).map(|s| Arc::new(s) as Arc<dyn sqwrt_core::Checkpoints>);
     agent.resolver = Some(resolver.clone());
+    agent.titles = true;
 
     let defs = crate::agents::discover(resolver.store.dir(), &cwd);
     // Every model of every provider, as the store has them now.
@@ -285,6 +290,7 @@ fn assemble(
         approved: Default::default(),
         checkpoints: None,
         vision: None,
+        titles: false,
     }
 }
 

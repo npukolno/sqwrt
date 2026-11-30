@@ -281,6 +281,7 @@ mod tests {
             approved: Default::default(),
             checkpoints: Some(std::sync::Arc::new(Shadow::for_dir(&home, &repo).unwrap())),
             vision: None,
+            titles: false,
         };
         let (tx, mut events) = tokio::sync::mpsc::unbounded_channel();
         let session = agent.spawn(tx, None);

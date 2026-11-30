@@ -372,6 +372,7 @@ impl App {
                 self.limits = None;
                 self.refresh_plan();
             }
+            EventKind::Titled { title } => self.named = Some(title),
             EventKind::HookNote { event, text, is_error } => {
                 let level = if is_error { Level::Error } else { Level::Info };
                 self.notice(format!("{event} hook: {text}"), level);
@@ -405,6 +406,10 @@ impl App {
                         }
                     }
                     self.marks.retain(|m| m.id < id);
+                    // Back before the first prompt, the next one names it anew.
+                    if self.title().is_none() {
+                        self.named = None;
+                    }
                 }
                 // One way back from a rewind is enough.
                 self.marks.retain(|m| m.entry.is_some());

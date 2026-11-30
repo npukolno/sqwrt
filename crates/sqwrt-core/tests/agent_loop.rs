@@ -99,6 +99,7 @@ fn agent(
         approved: Default::default(),
         checkpoints: None,
         vision: None,
+        titles: false,
     };
     (agent, requests)
 }
@@ -1296,4 +1297,102 @@ async fn a_script_can_do_no_more_than_the_model_could() {
     // And one that will not stop calling is stopped.
     let ((output, is_error), _) = script("while true do tools.glob{ pattern = 'no-such-file' } end", Mode::Bypass).await;
     assert!(is_error && output.contains("may make 200 tool calls"), "{output}");
+}
+
+/// Names a conversation when asked to, and answers every other request.
+struct Namer(Arc<Mutex<Vec<Request>>>);
+
+impl Provider for Namer {
+    fn name(&self) -> &str {
+        "namer"
+    }
+
+    fn stream(&self, request: Request) -> BoxStream<'static, Result<StreamEvent, LlmError>> {
+        // The request for a name is the one that offers no tools.
+        let naming = request.tools.is_empty();
+        self.0.lock().unwrap().push(request);
+        let reply = if naming { "\"Login returns 500.\"\n" } else { "on it" };
+        let usage = StreamEvent::Usage(Tokens { input: 40, output: 5, ..Default::default() });
+        stream::iter([Ok(text(reply)), Ok(usage), Ok(done(StopReason::EndTurn))]).boxed()
+    }
+}
+
+/// Keeps the names a session was given.
+#[derive(Default)]
+struct Names(Mutex<Vec<(SessionId, String)>>);
+
+impl Journal for Names {
+    fn record(&self, _: SessionId, _: &Message) {}
+
+    fn titled(&self, session: SessionId, title: &str) {
+        self.0.lock().unwrap().push((session, title.to_owned()));
+    }
+}
+
+#[tokio::test]
+async fn the_model_names_the_session_after_its_first_prompt() {
+    let names = Arc::new(Names::default());
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let (mut a, _) = agent(vec![], Some(names.clone()));
+    a.provider = Arc::new(Namer(requests.clone()));
+    a.system = Some("You are an agent.".into());
+    a.titles = true;
+    let (tx, mut rx) = unbounded_channel();
+    let s = a.spawn(tx, None);
+    let turn = async |rx: &mut UnboundedReceiver<Event>, prompt: &str| {
+        s.ops.send(Op::UserInput { text: prompt.into(), images: vec![] }).unwrap();
+        until_turn_end(rx).await
+    };
+
+    // The name comes beside the turn, whichever ends first.
+    let mut events = turn(&mut rx, "the login 500s since yesterday, fix it").await;
+    while !events.iter().any(|e| matches!(e, EventKind::Titled { .. })) {
+        events.push(next(&mut rx).await);
+    }
+    assert!(events.contains(&EventKind::Titled { title: "Login returns 500".into() }), "{events:?}");
+    assert!(events.contains(&EventKind::TextDelta { text: "on it".into() }), "the turn went on as ever: {events:?}");
+    assert_eq!(*names.0.lock().unwrap(), [(s.id, "Login returns 500".to_owned())], "and it is written down");
+    {
+        let seen = requests.lock().unwrap();
+        let naming = seen.iter().find(|r| r.tools.is_empty()).unwrap();
+        assert_eq!(naming.messages.len(), 1);
+        assert!(texts(&naming.messages[0]).contains("<message>\nthe login 500s since yesterday, fix it\n</message>"));
+        assert!(naming.system.as_deref().is_some_and(|s| s != "You are an agent."), "asked as a namer, not as the agent");
+        assert_eq!((naming.effort, naming.cache_key.as_deref()), (None, None));
+    }
+
+    // Only the first prompt names it.
+    turn(&mut rx, "and the logout?").await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(requests.lock().unwrap().iter().filter(|r| r.tools.is_empty()).count(), 1);
+    assert_eq!(names.0.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_name_that_fails_leaves_the_turn_alone() {
+    /// Refuses to name anything.
+    struct Mute;
+    impl Provider for Mute {
+        fn name(&self) -> &str {
+            "mute"
+        }
+
+        fn stream(&self, request: Request) -> BoxStream<'static, Result<StreamEvent, LlmError>> {
+            if request.tools.is_empty() {
+                return stream::iter([Ok(text("Half a na")), Err(LlmError::Transport("gone".into()))]).boxed();
+            }
+            stream::iter([Ok(text("on it")), Ok(done(StopReason::EndTurn))]).boxed()
+        }
+    }
+    let (mut a, _) = agent(vec![], None);
+    a.provider = Arc::new(Mute);
+    a.titles = true;
+    let (tx, mut rx) = unbounded_channel();
+    let s = a.spawn(tx, None);
+    s.ops.send(Op::UserInput { text: "hello".into(), images: vec![] }).unwrap();
+    let events = until_turn_end(&mut rx).await;
+    assert_eq!(events.last(), Some(&EventKind::TurnComplete), "{events:?}");
+    s.ops.send(Op::UserInput { text: "still there?".into(), images: vec![] }).unwrap();
+    let events = [events, until_turn_end(&mut rx).await].concat();
+    assert!(!events.iter().any(|e| matches!(e, EventKind::Titled { .. } | EventKind::Error { .. })), "{events:?}");
 }

@@ -10,6 +10,7 @@ mod policy;
 mod risk;
 mod session;
 mod subagent;
+mod title;
 
 pub use hooks::{HookEvent, HookOutcome, Hooks, Permission};
 pub use policy::{Decision, Policy, Verdict};

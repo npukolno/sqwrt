@@ -142,7 +142,7 @@ pub fn draw(f: &mut Frame, app: &App, area: Rect, with_mascot: bool, hits: &mut 
     }
 }
 
-/// The first prompt, or "new session" and when it began.
+/// The session's title, or "new session" and when it began.
 fn title(b: &mut Body, app: &App, w: usize) {
     let Some(text) = app.title() else {
         b.line(Line::from(Span::styled("new session", theme::bold(TEXT))));

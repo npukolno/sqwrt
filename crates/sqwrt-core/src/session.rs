@@ -13,6 +13,7 @@ use tokio::task::JoinHandle;
 use crate::compact;
 use crate::hooks::{HookEvent, HookOutcome, Hooks, Permission};
 use crate::policy::{Policy, Verdict};
+use crate::title;
 
 /// What the id of a call made by a running tool starts with, so that
 /// those who listen can tell it from the model's own calls.
@@ -53,6 +54,9 @@ pub trait Journal: Send + Sync {
 
     /// The conversation went back: only its first `len` messages remain.
     fn rewound(&self, _session: SessionId, _len: usize) {}
+
+    /// The model named the conversation.
+    fn titled(&self, _session: SessionId, _title: &str) {}
 }
 
 /// Keeps the project's files as they were at each prompt, so that
@@ -104,6 +108,9 @@ pub struct Agent {
     /// Whether the model takes pictures. Only a known no keeps them from
     /// it; the API would refuse the whole conversation for one.
     pub vision: Option<bool>,
+    /// Whether the model names the conversation after its first prompt,
+    /// which costs a small request beside the first turn.
+    pub titles: bool,
 }
 
 /// Told to the model with its next prompt when the files went back but
@@ -315,6 +322,9 @@ impl Session {
                 Op::Approval { .. } | Op::Interrupt => continue,
             };
 
+            // The prompt a conversation starts with names it, as it was
+            // typed: before the hooks add to it.
+            let typed = (self.agent.titles && self.parent.is_none() && self.history.is_empty()).then(|| text.clone());
             let text = match self.prompt_hook(text, &mut ops).await {
                 Ok(Some(text)) => text,
                 Ok(None) => continue,
@@ -327,12 +337,43 @@ impl Session {
             if self.parent.is_none() {
                 self.checkpoint().await;
             }
+            if let Some(typed) = typed {
+                self.name(&typed);
+            }
             self.push(Message::user(text, images));
             match self.turn(&mut ops).await {
                 Ok(()) => self.emit(EventKind::TurnComplete),
                 Err(e) => self.abort(e),
             }
         }
+    }
+
+    /// Have the model name the conversation `prompt` starts. The request
+    /// goes beside the turn, which neither waits for it nor minds it
+    /// failing: the session is then known by its first prompt, as before.
+    fn name(&self, prompt: &str) {
+        let mut stream = self.agent.provider.stream(title::request(&self.agent.model, prompt, self.agent.max_tokens));
+        let (session, events, journal) = (self.id, self.events.clone(), self.agent.journal.clone());
+        tokio::spawn(async move {
+            let mut reply = String::new();
+            loop {
+                match stream.next().await {
+                    None | Some(Ok(StreamEvent::Done { .. })) => break,
+                    Some(Ok(StreamEvent::TextDelta(delta))) => reply.push_str(&delta),
+                    Some(Ok(StreamEvent::Usage(t))) => {
+                        let kind = EventKind::Tokens { input: t.input, output: t.output, cache_read: t.cache_read, cache_write: t.cache_write };
+                        let _ = events.send(Event { session, kind });
+                    }
+                    Some(Ok(_)) => {}
+                    Some(Err(_)) => return,
+                }
+            }
+            let Some(title) = title::clean(&reply) else { return };
+            if let Some(j) = &journal {
+                j.titled(session, &title);
+            }
+            let _ = events.send(Event { session, kind: EventKind::Titled { title } });
+        });
     }
 
     /// Mark the point before a prompt, saving the project's files with it.

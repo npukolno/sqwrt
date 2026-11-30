@@ -219,6 +219,10 @@ pub enum EventKind {
     Compacted {
         summary: String,
     },
+    /// The model named the conversation after its first prompt.
+    Titled {
+        title: String,
+    },
     /// A hook said something for the user, or failed.
     HookNote {
         event: String,

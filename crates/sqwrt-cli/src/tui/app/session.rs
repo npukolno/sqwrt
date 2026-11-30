@@ -25,6 +25,7 @@ impl App {
     pub(super) fn new_session(&mut self) {
         self.session = None; // dropping the handle ends the old session
         self.started = SystemTime::now();
+        self.named = None;
         self.entries.truncate(1);
         self.marks.clear();
         self.marks_from = 1;
@@ -104,7 +105,8 @@ impl App {
             self.nudge("pick a model first — /model");
             return self.open_models();
         };
-        let history = match agent::sessions(&self.store, &self.cwd).load(id) {
+        let sessions = agent::sessions(&self.store, &self.cwd);
+        let history = match sessions.load(id) {
             Ok(h) => h,
             Err(e) => return self.toast(format!("{e:#}"), Level::Error),
         };
@@ -116,6 +118,7 @@ impl App {
         self.effort = agent.effort;
         self.shells = Some(agent.ctx.shells.clone());
         self.session = Some(agent.resume(self.events_tx.clone(), id, history.clone()));
+        self.named = sessions.title(id);
         self.entries.truncate(1);
         self.context = None;
         self.spent = Tokens::default();
