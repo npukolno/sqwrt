@@ -39,9 +39,10 @@ struct Cli {
     #[arg(long, global = true)]
     yolo: bool,
 
-    /// Let the agent look at the desktop and use the pointer and keyboard
-    /// (Hyprland). Looking and acting ask like other tools; `sqwrt stop`
-    /// interrupts it from anywhere.
+    /// Fail unless the agent can look at the desktop and use the pointer
+    /// and keyboard. It can whenever sqwrt runs under Hyprland; looking and
+    /// acting ask like other tools, and `sqwrt stop` interrupts it from
+    /// anywhere.
     #[arg(long, global = true)]
     computer: bool,
 }
@@ -272,8 +273,11 @@ pub(crate) async fn asked_to_stop() {
 async fn cli() -> anyhow::Result<()> {
     let cli = Cli::parse();
     let store = Store::open()?;
-    if cli.computer {
-        agent::enable_desktop(sqwrt_desktop::detect().map_err(|e| anyhow::anyhow!("--computer: {e}"))?);
+    // The desktop tools come wherever sqwrt knows how to operate the desktop.
+    match sqwrt_desktop::detect() {
+        Ok(desktop) => agent::enable_desktop(desktop),
+        Err(e) if cli.computer => anyhow::bail!("--computer: {e}"),
+        Err(_) => {}
     }
 
     match cli.command {

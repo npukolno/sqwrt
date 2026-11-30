@@ -104,7 +104,7 @@ Russian layout on: ctrl+л is ctrl+k, `а` in a list is `f`, `н` answers yes.
 | pgup · pgdn          | scroll; the prompt being answered stays pinned to the top |
 | ctrl+o · click       | expand tool output, what the model thought, and errors that came as a page of JSON |
 | ctrl+b               | side panel                   |
-| drag                 | select transcript text and copy it |
+| drag                 | select transcript text; it goes to the clipboard at once |
 | ctrl+v · drop a file | attach a screenshot or image  |
 | y · a · n            | approve / always / deny a tool |
 | shift+tab            | cycle the permission mode    |
@@ -220,11 +220,12 @@ Saved sessions keep pictures as files in `images/` beside them.
 
 ### Computer use
 
-`sqwrt --computer` gives the agent two more tools: `screenshot` to look at
+Under Hyprland the agent has two more tools: `screenshot` to look at
 your desktop and `desktop` to use the pointer and keyboard on it (click,
 type, keys, scroll, focus a window). It sees a picture scaled to 1280
 pixels on its longer side, with the pointer and the windows listed, and
 every action answers with a new picture. Subagents do not get these tools.
+`sqwrt --computer` refuses to start where they cannot be had.
 
 Looking asks once in default mode and is free in auto and plan mode;
 acting asks in every mode until you allow it for the session, and never
@@ -647,7 +648,7 @@ to the same bus as their parent.
 - [x] spores: skills (`SKILL.md`, Claude-compatible)
 - [x] hooks (Claude-compatible, project hooks need trust)
 - [x] trail: files and dead ends per folder, reinforced by use, fading with time
-- [x] computer use on Hyprland (`--computer`, `sqwrt stop`)
+- [x] computer use on Hyprland (`sqwrt stop`)
 - [x] code mode: `script`, Lua that calls the tools
 - [x] `sqwrt skill` and `sqwrt mcp`: find and install skills (git, skills.sh) and servers (the MCP registry)
 - [ ] computer use elsewhere: X11, other Wayland compositors, accessibility tree

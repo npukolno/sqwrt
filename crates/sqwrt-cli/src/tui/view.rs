@@ -8,7 +8,7 @@ use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Margin, Rect};
 use ratatui::style::Modifier;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType, Paragraph};
+use ratatui::widgets::{Block, BorderType, Clear, Paragraph};
 use serde_json::Value;
 use unicode_width::UnicodeWidthStr;
 
@@ -77,9 +77,28 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     let input_has_cursor = app.overlay.is_none() && !matches!(panel, Some(Panel::Approval { .. } | Panel::Find { .. }));
     draw_input(f, app, input, input_has_cursor, &mut hits);
     draw_status(f, app, status, tiny, &mut hits);
+    // Over the transcript whatever goes on in it; a popup stays on top.
+    draw_toast(f, app, Rect { height: input.y.saturating_sub(column.y), ..column });
     let popup = popup::draw(f, app, f.area(), &mut hits);
     app.hits = hits;
     app.popup = popup;
+}
+
+/// The toast, in a box at the bottom right of `area`, which it ends at.
+fn draw_toast(f: &mut Frame, app: &App, area: Rect) {
+    let Some(toast) = &app.toast else { return };
+    let color = if toast.level == Level::Error { ERR } else { MUTED };
+    let room = area.width.saturating_sub(4) as usize;
+    let lines = wrap(Line::from(Span::styled(toast.text.clone(), theme::fg(if toast.level == Level::Error { ERR } else { TEXT }))), room, 0);
+    let width = lines.iter().map(Line::width).max().unwrap_or(0) as u16 + 4;
+    let height = lines.len() as u16 + 2;
+    if room == 0 || area.height < height {
+        return;
+    }
+    let r = Rect { x: area.right() - width, y: area.bottom() - height, width, height };
+    let block = Block::bordered().border_type(BorderType::Rounded).border_style(theme::fg(color));
+    f.render_widget(Clear, r);
+    f.render_widget(Paragraph::new(lines).block(block.padding(ratatui::widgets::Padding::horizontal(1))), r);
 }
 
 fn panel(app: &App) -> Option<Panel<'_>> {
@@ -639,11 +658,8 @@ fn draw_status(f: &mut Frame, app: &App, area: Rect, tiny: bool, hits: &mut Hits
             let queued = if app.turns_pending > 1 { format!(" · {} queued", app.turns_pending - 1) } else { String::new() };
             vec![spin, Span::raw("thinking"), dim(format!(" {elapsed}s{queued} · esc to stop"))]
         }
-        Mood::Idle | Mood::Happy | Mood::Sad => match &app.toast {
-            Some(t) => vec![Span::styled(t.text.clone(), theme::fg(if t.level == Level::Error { ERR } else { MUTED }))],
-            None if app.mode == Mode::Default => vec![dim("/help · shift+tab mode".into())],
-            None => vec![dim("shift+tab to cycle".into())],
-        },
+        Mood::Idle | Mood::Happy | Mood::Sad if app.mode == Mode::Default => vec![dim("/help · shift+tab mode".into())],
+        Mood::Idle | Mood::Happy | Mood::Sad => vec![dim("shift+tab to cycle".into())],
     };
     // Small Sqwrtik, then the mode's badge, lead the line; both are clickable.
     let mut lead: Vec<Span> = Vec::new();

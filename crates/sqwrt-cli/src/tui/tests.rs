@@ -331,7 +331,7 @@ async fn shift_tab_cycles_permission_modes() {
     key(&mut app, KeyCode::BackTab);
     let s = screen(&mut app);
     println!("{s}");
-    assert!(s.contains("⏵ auto  auto · runs what looks safe"));
+    assert!(s.contains("⏵ auto") && s.contains("│ auto · runs what looks safe"), "the badge, and a toast says what it does");
 
     // The badge is a button too.
     let (x, y) = hit_spot(&app, Hit::Mode);
@@ -1131,7 +1131,11 @@ async fn dragging_over_the_transcript_selects_and_copies() {
     assert!(app.selection.unwrap().covers(x + 3, y), "the drag is highlighted");
     mouse(&mut app, MouseEventKind::Up(MouseButton::Left), x + 5, y + 1);
     assert_eq!(app.copied.as_deref(), Some("first line\nsecond"));
-    assert!(screen(&mut app).contains("copied 17 characters"));
+    let s = screen(&mut app);
+    println!("{s}");
+    let rows: Vec<&str> = s.lines().collect();
+    let at = rows.iter().position(|r| r.contains("│ copied selection to clipboard │")).expect("a toast says so");
+    assert!(rows[at].trim_end().ends_with('│') && rows[at + 2].contains("╭"), "at the right, over the prompt:\n{s}");
 
     // A press and release in place is still a click, and clears the selection.
     click(&mut app, x, y);

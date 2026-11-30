@@ -97,8 +97,7 @@ impl App {
                         if !cfg!(test) {
                             copy(&text);
                         }
-                        let n = text.chars().count();
-                        self.toast(format!("copied {n} character{}", if n == 1 { "" } else { "s" }), Level::Info);
+                        self.toast("copied selection to clipboard", Level::Info);
                         self.copied = Some(text);
                     }
                 }
