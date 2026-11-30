@@ -388,8 +388,7 @@ impl App {
                     _ => None,
                 });
                 if let Some((entry, shown)) = prompt {
-                    // Without the lines that name its attachments.
-                    let text = shown.lines().filter(|l| !l.starts_with(IMAGE_MARK)).collect::<Vec<_>>().join("\n");
+                    let text = crate::tui::input::without_images(&shown);
                     self.marks.push(Mark { id, entry: Some(entry), text, files, saved });
                 }
             }

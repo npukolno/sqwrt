@@ -25,6 +25,6 @@
  │                                                                                      │
  │                                                                                      │
  │ [Image #1]                                                                           │
- │ › what is on this picture?                                                           │
+ │ › [Image #1] what is on this picture?                                                │
  ╰──────────────────────────────────────────────────────────────────────────────────────╯
   /help · shift+tab mode                                                       or/claude

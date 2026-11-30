@@ -725,8 +725,7 @@ impl App {
     }
 }
 
-/// How an attached picture shows in the transcript and on the prompt.
-pub const IMAGE_MARK: &str = "[Image #";
+pub use super::input::IMAGE_MARK;
 
 /// What the `n`th picture of a prompt is called: `[Image #1]`.
 pub fn image_label(n: usize) -> String {

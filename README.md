@@ -199,11 +199,13 @@ can go back only to prompts typed since the resume.
 
 Paste a screenshot with ctrl+v (sqwrt reads the clipboard through
 `wl-paste` or `xclip`), or drop image files on the terminal: their paths
-arrive as a paste and are attached instead of typed. Attached pictures show
-above the prompt as thumbnails, named `[Image #1]`, `[Image #2]` and so
-on, and go with it; backspace on an empty prompt
-takes the last one off. PNG, JPEG, GIF and WebP up to 5 MB, sent inline in
-every protocol.
+arrive as a paste and are attached instead of typed. An attached picture's
+name, `[Image #1]`, `[Image #2]` and so on, is typed into the prompt where
+the cursor is, and its thumbnail shows above it. The name is one piece:
+the cursor steps over it, and backspace or delete takes it out whole, which
+takes the picture off. What is sent is numbered anew in the order the
+prompt names the pictures. PNG, JPEG, GIF and WebP up to 5 MB, sent inline
+in every protocol.
 
 Pictures are drawn with the terminal's own graphics where it has them
 (kitty, sixel, iTerm2) and with half blocks elsewhere. What a tool handed

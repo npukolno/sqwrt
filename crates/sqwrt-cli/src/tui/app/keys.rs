@@ -140,14 +140,14 @@ impl App {
             Some(Action::Quit) if self.input.is_empty() => self.quit = true,
             Some(Action::ScrollUp) => self.scroll += 10,
             Some(Action::ScrollDown) => self.scroll = self.scroll.saturating_sub(10),
-            _ if key.code == KeyCode::Backspace && self.input.is_empty() && !self.attachments.is_empty() => {
-                let (name, _) = self.attachments.pop().expect("checked");
-                self.toast(format!("removed {name}"), Level::Info);
-            }
             // A tab is not typed into the prompt.
             _ if key.code == KeyCode::Tab => {}
             _ => {
                 if self.input.handle(key) {
+                    // ↑ and ↓ only look through the history.
+                    if !matches!(key.code, KeyCode::Up | KeyCode::Down) {
+                        self.drop_unnamed();
+                    }
                     self.command_choice = 0;
                     if self.input.mention().is_some() {
                         self.list_files();
@@ -319,12 +319,10 @@ impl App {
         if self.session.is_none() {
             return self.nudge(if self.has_providers { "pick a model first — /model" } else { "add a provider first — /providers" });
         }
+        // The pictures go as the prompt names them, numbered as it does.
         let attached = std::mem::take(&mut self.attachments);
-        let mut display = display;
-        for (name, _) in &attached {
-            display.push_str(&format!("\n{name}"));
-        }
-        let images = attached.into_iter().map(|(_, i)| i).collect();
+        let (_, display) = super::attach::named_images(&display, &attached);
+        let (images, text) = super::attach::named_images(&text, &attached);
         // What the user ran meanwhile goes first, so the prompt can speak of it.
         let text = std::mem::take(&mut self.asides).into_iter().chain([text]).collect::<Vec<_>>().join("\n\n");
         self.push(EntryKind::User(display));

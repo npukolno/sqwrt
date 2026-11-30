@@ -144,6 +144,8 @@ impl App {
 fn replay(history: &[Message]) -> Vec<EntryKind> {
     let mut out: Vec<EntryKind> = Vec::new();
     for m in history {
+        // Pictures of this message so far, to number the next one.
+        let mut pictures = 0;
         for block in &m.content {
             match (m.role, block) {
                 (Role::User, ContentBlock::Text { text }) => out.push(EntryKind::User(text.clone())),
@@ -178,14 +180,17 @@ fn replay(history: &[Message]) -> Vec<EntryKind> {
                         images.push(image.clone());
                     }
                 }
-                (_, ContentBlock::Image(_)) => match out.last_mut() {
-                    // Numbered among the pictures of its prompt.
-                    Some(EntryKind::User(text)) => {
-                        let n = text.lines().filter(|l| l.starts_with(IMAGE_MARK)).count() + 1;
-                        text.push_str(&format!("\n{}", image_label(n)));
+                (_, ContentBlock::Image(_)) => {
+                    pictures += 1;
+                    let label = image_label(pictures);
+                    match out.last_mut() {
+                        // Named where the prompt named it; a prompt of before
+                        // that did not gets the name on a line of its own.
+                        Some(EntryKind::User(text)) if crate::tui::input::images_in(text).contains(&label.as_str()) => {}
+                        Some(EntryKind::User(text)) => text.push_str(&format!("\n{label}")),
+                        _ => out.push(EntryKind::User(label)),
                     }
-                    _ => out.push(EntryKind::User(image_label(1))),
-                },
+                }
                 (_, ContentBlock::ToolResult { tool_use_id, content, is_error }) => {
                     let card = out.iter_mut().rev().find_map(|e| match e {
                         EntryKind::Tool { call_id, state, output, .. } if call_id == tool_use_id => Some((state, output)),

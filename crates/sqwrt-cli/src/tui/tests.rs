@@ -2075,10 +2075,10 @@ async fn a_dropped_screenshot_is_attached_and_goes_with_the_prompt() {
     let url = format!("file://{}", png.display().to_string().replace(' ', "%20"));
     app.on_terminal(Event::Paste(url));
     assert_eq!(app.attachments.len(), 1);
-    assert!(app.input.is_empty(), "the path is not typed in");
+    assert_eq!(app.input.text(), "[Image #1] ", "not the path but the picture's name is typed in");
     let s = screen(&mut app);
     println!("{s}");
-    assert!(s.contains("[Image #1]") && s.contains("attached my shot.png as [Image #1]"));
+    assert!(s.contains("attached my shot.png as [Image #1]"));
 
     // Not an image: the paste is text after all.
     let notes = store.dir().join("notes.txt");
@@ -2087,14 +2087,27 @@ async fn a_dropped_screenshot_is_attached_and_goes_with_the_prompt() {
     assert_eq!(app.attachments.len(), 1);
     assert!(app.input.text().ends_with("notes.txt"));
     app.input.clear();
-
-    // Backspace on an empty prompt takes it off again; a new one goes with the prompt.
+    key(&mut app, KeyCode::Char('x'));
+    assert!(app.attachments.is_empty(), "its name went with the text, and the picture with its name");
     key(&mut app, KeyCode::Backspace);
-    assert!(app.attachments.is_empty());
+
+    // Two in the middle of a prompt; backspace over the first's name takes
+    // that one off, and the other goes as the first.
+    typed(&mut app, "compare");
     app.on_terminal(Event::Paste(format!("'{}'", png.display())));
-    typed(&mut app, "what is on it?");
+    typed(&mut app, "with");
+    app.on_terminal(Event::Paste(png.display().to_string()));
+    typed(&mut app, "please");
+    assert_eq!(app.input.text(), "compare [Image #1] with [Image #2] please");
+    assert_eq!(app.attachments.len(), 2);
+    key(&mut app, KeyCode::Home);
+    (0.."compare ".len() + 1).for_each(|_| key(&mut app, KeyCode::Right));
+    key(&mut app, KeyCode::Backspace);
+    assert_eq!(app.input.text(), "compare  with [Image #2] please");
+    assert_eq!(app.attachments.iter().map(|(l, _)| l.as_str()).collect::<Vec<_>>(), ["[Image #2]"]);
+    assert!(app.toast.as_ref().is_some_and(|t| t.text == "picture taken off"));
     key(&mut app, KeyCode::Enter);
     assert!(app.attachments.is_empty());
     let s = screen(&mut app);
-    assert!(s.contains("what is on it?") && s.contains("[Image #1]"), "{s}");
+    assert!(s.contains("› compare  with [Image #1] please"), "numbered as it goes: {s}");
 }

@@ -20,6 +20,51 @@ pub struct Input {
     history_file: Option<PathBuf>,
 }
 
+/// How an attached picture is named in the prompt and the transcript:
+/// `[Image #1]`. In the prompt the name is one piece: backspace takes it
+/// out whole, which takes the picture off, and the cursor steps over it.
+pub const IMAGE_MARK: &str = "[Image #";
+
+/// The length of the picture's name `s` starts with, if it starts with one.
+pub fn image_at(s: &str) -> Option<usize> {
+    let digits = s.strip_prefix(IMAGE_MARK)?;
+    let n = digits.bytes().take_while(u8::is_ascii_digit).count();
+    (n > 0 && digits[n..].starts_with(']')).then_some(IMAGE_MARK.len() + n + 1)
+}
+
+/// Where the picture's name `s` ends with begins, if it ends with one.
+fn image_before(s: &str) -> Option<usize> {
+    let start = s.rfind(IMAGE_MARK)?;
+    (image_at(&s[start..]) == Some(s.len() - start)).then_some(start)
+}
+
+/// Every picture's name in `s`, in order.
+pub fn images_in(s: &str) -> Vec<&str> {
+    s.match_indices(IMAGE_MARK).filter_map(|(i, _)| image_at(&s[i..]).map(|n| &s[i..i + n])).collect()
+}
+
+/// `s` without the names of its pictures, which do not come back with it
+/// when it is put back in the prompt: a line that was only names goes.
+pub fn without_images(s: &str) -> String {
+    let mut lines = Vec::new();
+    for line in s.lines() {
+        let names = images_in(line);
+        if names.is_empty() {
+            lines.push(line.to_owned());
+            continue;
+        }
+        let mut rest = line.to_owned();
+        for name in names {
+            rest = rest.replacen(name, "", 1);
+        }
+        let rest = rest.split_whitespace().collect::<Vec<_>>().join(" ");
+        if !rest.is_empty() {
+            lines.push(rest);
+        }
+    }
+    lines.join("\n").trim().to_owned()
+}
+
 /// Lines of history kept; the file is trimmed back to this when it doubles.
 const HISTORY_MAX: usize = 1000;
 
@@ -52,6 +97,11 @@ impl Input {
 
     pub fn text(&self) -> &str {
         &self.text
+    }
+
+    /// Where the cursor is, in bytes.
+    pub fn cursor(&self) -> usize {
+        self.cursor
     }
 
     pub fn is_empty(&self) -> bool {
@@ -150,20 +200,20 @@ impl Input {
                 self.insert_str(c.encode_utf8(&mut buf));
             }
             KeyCode::Backspace => {
-                if let Some(prev) = self.prev_boundary(self.cursor) {
+                if let Some(prev) = self.step_left() {
                     self.text.drain(prev..self.cursor);
                     self.cursor = prev;
                 }
             }
             KeyCode::Delete => {
-                if let Some(next) = self.next_boundary(self.cursor) {
+                if let Some(next) = self.step_right() {
                     self.text.drain(self.cursor..next);
                 }
             }
             KeyCode::Left if ctrl || alt => self.cursor = self.word_left(),
             KeyCode::Right if ctrl || alt => self.cursor = self.word_right(),
-            KeyCode::Left => self.cursor = self.prev_boundary(self.cursor).unwrap_or(self.cursor),
-            KeyCode::Right => self.cursor = self.next_boundary(self.cursor).unwrap_or(self.cursor),
+            KeyCode::Left => self.cursor = self.step_left().unwrap_or(self.cursor),
+            KeyCode::Right => self.cursor = self.step_right().unwrap_or(self.cursor),
             KeyCode::Home => self.cursor = self.line_start(),
             KeyCode::End => self.cursor = self.line_end(),
             KeyCode::Up => self.up(),
@@ -235,6 +285,16 @@ impl Input {
         self.text[..i].char_indices().next_back().map(|(j, _)| j)
     }
 
+    /// Where one step left of the cursor is: over a picture's name whole.
+    fn step_left(&self) -> Option<usize> {
+        image_before(&self.text[..self.cursor]).or_else(|| self.prev_boundary(self.cursor))
+    }
+
+    /// Where one step right of the cursor is: over a picture's name whole.
+    fn step_right(&self) -> Option<usize> {
+        image_at(&self.text[self.cursor..]).map(|n| self.cursor + n).or_else(|| self.next_boundary(self.cursor))
+    }
+
     fn next_boundary(&self, i: usize) -> Option<usize> {
         self.text[i..].chars().next().map(|c| i + c.len_utf8())
     }
@@ -303,6 +363,29 @@ mod tests {
 
     fn key(code: KeyCode) -> KeyEvent {
         KeyEvent::new(code, KeyModifiers::NONE)
+    }
+
+    #[test]
+    fn a_pictures_name_is_one_piece() {
+        let mut input = Input::default();
+        input.set("look [Image #12] and [Image #] here");
+        assert_eq!(images_in(input.text()), ["[Image #12]"], "a name needs its number");
+        // Left steps over it whole, backspace takes it out whole.
+        input.cursor = "look [Image #12]".len();
+        input.handle(key(KeyCode::Left));
+        assert_eq!(input.cursor, "look ".len());
+        input.handle(key(KeyCode::Right));
+        input.handle(key(KeyCode::Backspace));
+        assert_eq!(input.text(), "look  and [Image #] here");
+        input.handle(key(KeyCode::Backspace));
+        assert_eq!(input.text(), "look and [Image #] here", "and then a character at a time");
+        input.set("[Image #1] x");
+        input.cursor = 0;
+        input.handle(key(KeyCode::Delete));
+        assert_eq!(input.text(), " x");
+
+        assert_eq!(without_images("what is [Image #1] on [Image #2]?\n[Image #3]\nthanks"), "what is on ?\nthanks");
+        assert_eq!(without_images("  plain   text "), "plain   text");
     }
 
     #[test]

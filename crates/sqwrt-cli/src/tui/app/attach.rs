@@ -33,20 +33,63 @@ impl App {
         true
     }
 
-    /// Add a picture to the prompt, numbered among those waiting; `file`
-    /// is the name of the file it was, when it was one.
+    /// Add a picture to the prompt, its name typed in where the cursor is
+    /// and numbered after those waiting; `file` is the name of the file it
+    /// was, when it was one.
     pub(super) fn attach(&mut self, file: Option<String>, bytes: &[u8]) {
-        let label = image_label(self.attachments.len() + 1);
+        let number = |label: &str| label[IMAGE_MARK.len()..label.len() - 1].parse::<usize>().unwrap_or(0);
+        let label = image_label(self.attachments.iter().map(|(l, _)| number(l)).max().unwrap_or(0) + 1);
         match Image::from_bytes(bytes) {
             Ok(image) => {
                 let kb = bytes.len().div_ceil(1024);
                 let what = file.map_or(label.clone(), |f| format!("{f} as {label}"));
-                self.toast(format!("attached {what} · {kb} KB · backspace on an empty prompt removes it"), Level::Info);
+                self.toast(format!("attached {what} · {kb} KB · backspace over its name takes it off"), Level::Info);
+                let before = self.input.text()[..self.input.cursor()].chars().next_back();
+                let gap = if before.is_some_and(|c| !c.is_whitespace()) { " " } else { "" };
+                self.input.insert_str(&format!("{gap}{label} "));
                 self.attachments.push((label, image));
             }
             Err(e) => self.toast(format!("{}: {e}", file.unwrap_or(label)), Level::Error),
         }
     }
+
+    /// Take off the pictures whose names are no longer in the prompt.
+    pub(super) fn drop_unnamed(&mut self) {
+        let named = super::super::input::images_in(self.input.text());
+        let before = self.attachments.len();
+        self.attachments.retain(|(label, _)| named.contains(&label.as_str()));
+        if self.attachments.len() < before {
+            self.toast(if before - self.attachments.len() == 1 { "picture taken off".into() } else { "pictures taken off".to_owned() }, Level::Info);
+        }
+    }
+}
+
+/// The pictures of `attached` that `text` names, in the order it first
+/// names them, and the text with them numbered from 1 in that order.
+pub(super) fn named_images(text: &str, attached: &[(String, Image)]) -> (Vec<Image>, String) {
+    let mut seen: Vec<&str> = Vec::new();
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find(IMAGE_MARK) {
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        let len = super::super::input::image_at(rest).unwrap_or(IMAGE_MARK.len());
+        let label = &rest[..len];
+        match attached.iter().any(|(l, _)| l == label) {
+            true => {
+                let n = seen.iter().position(|s| *s == label).unwrap_or_else(|| {
+                    seen.push(label);
+                    seen.len() - 1
+                });
+                out.push_str(&image_label(n + 1));
+            }
+            false => out.push_str(label),
+        }
+        rest = &rest[len..];
+    }
+    out.push_str(rest);
+    let images = seen.iter().filter_map(|s| attached.iter().find(|(l, _)| l == s).map(|(_, i)| i.clone())).collect();
+    (images, out)
 }
 
 /// A path from a paste: as typed, quoted, `~/`, or a `file://` URL as file
