@@ -223,7 +223,7 @@ pub fn risk_notice(provider: &str) -> Option<&'static str> {
              sqwrt signs in on its own and never touches the tokens kiro-cli or the IDE keep, so your \
              own Kiro stays signed in.",
         ),
-        other => oauth::service(other).map(|s| s.risk),
+        other => oauth::service(other).and_then(|s| s.risk),
     }
 }
 

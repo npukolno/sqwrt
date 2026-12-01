@@ -8,6 +8,7 @@ mod anthropic;
 mod catalog;
 mod chain;
 pub mod chatgpt;
+pub mod devin;
 mod discover;
 pub mod metadata;
 pub mod google;
@@ -43,6 +44,9 @@ pub enum Protocol {
     /// The Kiro Runtime Service: JSON in, an AWS binary event stream out.
     /// What a signed-in Kiro subscription speaks.
     Kiro,
+    /// The Agent Client Protocol on stdio, to the Devin CLI's own agent:
+    /// what a signed-in Devin account speaks.
+    Acp,
 }
 
 impl std::fmt::Display for Protocol {
@@ -53,6 +57,7 @@ impl std::fmt::Display for Protocol {
             Protocol::Responses => "openai-responses",
             Protocol::Google => "google-code-assist",
             Protocol::Kiro => "kiro-runtime",
+            Protocol::Acp => "devin-acp",
         })
     }
 }
@@ -67,7 +72,8 @@ impl std::str::FromStr for Protocol {
             "responses" | "openai-responses" => Ok(Protocol::Responses),
             "google" | "google-code-assist" => Ok(Protocol::Google),
             "kiro" | "kiro-runtime" => Ok(Protocol::Kiro),
-            other => Err(format!("unknown protocol `{other}` (expected openai, responses, anthropic, google or kiro)")),
+            "acp" | "devin-acp" => Ok(Protocol::Acp),
+            other => Err(format!("unknown protocol `{other}` (expected openai, responses, anthropic, google, kiro or acp)")),
         }
     }
 }
@@ -82,6 +88,8 @@ pub fn efforts(protocol: Protocol, model: &str) -> &'static [sqwrt_llm::Effort] 
     match protocol {
         Protocol::Google => google::efforts(model),
         Protocol::Kiro => kiro::efforts(model),
+        // The effort is part of the model's id.
+        Protocol::Acp => &[],
         Protocol::OpenAi | Protocol::Anthropic | Protocol::Responses => &sqwrt_llm::Effort::ALL,
     }
 }
@@ -89,8 +97,8 @@ pub fn efforts(protocol: Protocol, model: &str) -> &'static [sqwrt_llm::Effort] 
 /// Attach auth for `protocol`. An empty key (local servers) sends no auth.
 fn authorize(rb: reqwest::RequestBuilder, protocol: Protocol, key: &str) -> reqwest::RequestBuilder {
     match protocol {
-        Protocol::OpenAi | Protocol::Responses | Protocol::Google | Protocol::Kiro if key.is_empty() => rb,
-        Protocol::OpenAi | Protocol::Responses | Protocol::Google | Protocol::Kiro => rb.bearer_auth(key),
+        Protocol::OpenAi | Protocol::Responses | Protocol::Google | Protocol::Kiro | Protocol::Acp if key.is_empty() => rb,
+        Protocol::OpenAi | Protocol::Responses | Protocol::Google | Protocol::Kiro | Protocol::Acp => rb.bearer_auth(key),
         Protocol::Anthropic => {
             let rb = rb.header("anthropic-version", ANTHROPIC_VERSION);
             if key.is_empty() { rb } else { rb.header("x-api-key", key) }

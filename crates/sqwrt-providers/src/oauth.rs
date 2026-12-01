@@ -41,6 +41,7 @@ pub enum Kind {
     Claude,
     CodeBuddy,
     CodeBuddyCn,
+    Devin,
 }
 
 #[derive(Debug)]
@@ -58,7 +59,7 @@ pub struct Service {
     /// Shown once, after the first account signs in.
     pub first_time: &'static str,
     /// What signing in risks, shown before the first sign-in.
-    pub risk: &'static str,
+    pub risk: Option<&'static str>,
     pub kind: Kind,
 }
 
@@ -73,12 +74,12 @@ pub const SERVICES: &[Service] = &[
         usage_url: "https://claude.ai/settings/usage",
         first_time: "You're using your Claude plan through the OAuth client of Claude Code: requests count against the \
                      plan's limits. Usage is at https://claude.ai/settings/usage",
-        risk: "Anthropic's terms allow a Claude plan only in Anthropic's own apps and Claude Code, and sqwrt is neither: \
+        risk: Some("Anthropic's terms allow a Claude plan only in Anthropic's own apps and Claude Code, and sqwrt is neither: \
                it signs in as Claude Code and says it is Claude Code in every request so the API answers.\n\
                Anthropic looks for exactly this and has refused, limited and banned accounts for it, paid plans \
                included. There is no appeal through sqwrt, and a ban takes the whole Claude account with it: its \
                chats, projects and subscription.\n\
-               Going ahead is entirely at your own risk. Use an account you can afford to lose.",
+               Going ahead is entirely at your own risk. Use an account you can afford to lose."),
         kind: Kind::Claude,
     },
     Service {
@@ -90,11 +91,11 @@ pub const SERVICES: &[Service] = &[
         usage_url: "https://github.com/settings/copilot/features",
         first_time: "You're using your GitHub Copilot plan through the Copilot CLI's OAuth app: requests count as premium \
                      requests of the plan. Usage is at https://github.com/settings/copilot/features",
-        risk: "GitHub Copilot's API is for GitHub's own clients: sqwrt signs in with the Copilot CLI's OAuth app and sends \
+        risk: Some("GitHub Copilot's API is for GitHub's own clients: sqwrt signs in with the Copilot CLI's OAuth app and sends \
                the headers that client sends.\n\
                GitHub's terms do not allow other clients, and it has suspended Copilot for accounts that used them \
                heavily. A suspension can reach the GitHub account itself.\n\
-               Keep the use moderate, or use an account you can afford to lose.",
+               Keep the use moderate, or use an account you can afford to lose."),
         kind: Kind::Copilot,
     },
     Service {
@@ -106,10 +107,10 @@ pub const SERVICES: &[Service] = &[
         usage_url: "https://www.kimi.com/code",
         first_time: "You're using your Kimi Code membership through the Kimi Code CLI's sign-in: requests count against \
                      the membership's limits. Usage is at https://www.kimi.com/code",
-        risk: "Kimi Code's membership is meant for coding tools, but sqwrt signs in with the Kimi Code CLI's own client and \
+        risk: Some("Kimi Code's membership is meant for coding tools, but sqwrt signs in with the Kimi Code CLI's own client and \
                sends its device headers, so to Moonshot it looks like that CLI.\n\
                Moonshot can refuse clients that are not its own, and then this provider stops working; an account can \
-               also be limited.",
+               also be limited."),
         kind: Kind::Kimi,
     },
     Service {
@@ -121,10 +122,10 @@ pub const SERVICES: &[Service] = &[
         usage_url: "https://grok.com/?_s=usage",
         first_time: "You're using your SuperGrok plan through the Grok Build CLI's sign-in and the endpoint that CLI talks \
                      to: requests count against the plan.",
-        risk: "The Grok Build endpoint is not a published API: sqwrt signs in with the Grok CLI's client and says it is that \
+        risk: Some("The Grok Build endpoint is not a published API: sqwrt signs in with the Grok CLI's client and says it is that \
                CLI in every request.\n\
                xAI can change the endpoint or refuse clients that are not its own, and then this provider stops working; \
-               an account can also be limited or suspended.",
+               an account can also be limited or suspended."),
         kind: Kind::GrokBuild,
     },
     Service {
@@ -136,8 +137,8 @@ pub const SERVICES: &[Service] = &[
         usage_url: "https://console.x.ai",
         first_time: "You're using the xAI API with your Grok account's sign-in, through the Grok CLI's OAuth client. \
                      Your subscription's or team's limits apply; see https://console.x.ai",
-        risk: "sqwrt signs in to the xAI API with the Grok CLI's OAuth client, not one of its own.\n\
-               xAI can refuse that, and then this provider stops working; an account can also be limited.",
+        risk: Some("sqwrt signs in to the xAI API with the Grok CLI's OAuth client, not one of its own.\n\
+               xAI can refuse that, and then this provider stops working; an account can also be limited."),
         kind: Kind::XaiApi,
     },
     Service {
@@ -149,8 +150,8 @@ pub const SERVICES: &[Service] = &[
         usage_url: "https://app.cline.bot/dashboard",
         first_time: "You're using your Cline account: requests spend its credits or ClinePass. Usage is at \
                      https://app.cline.bot/dashboard",
-        risk: "sqwrt signs in to Cline the way the Cline extension does and sends Cline's client headers.\n\
-               Cline can refuse other clients, and then this provider stops working; an account can also be limited.",
+        risk: Some("sqwrt signs in to Cline the way the Cline extension does and sends Cline's client headers.\n\
+               Cline can refuse other clients, and then this provider stops working; an account can also be limited."),
         kind: Kind::Cline,
     },
     Service {
@@ -161,8 +162,8 @@ pub const SERVICES: &[Service] = &[
         base: "https://api.kilo.ai/api/openrouter",
         usage_url: "https://app.kilo.ai/profile",
         first_time: "You're using your Kilo account: requests spend its credits. Usage is at https://app.kilo.ai/profile",
-        risk: "sqwrt signs in with Kilo's device sign-in for editors. Kilo can refuse clients it does not know, and then \
-               this provider stops working.",
+        risk: Some("sqwrt signs in with Kilo's device sign-in for editors. Kilo can refuse clients it does not know, and then \
+               this provider stops working."),
         kind: Kind::Kilo,
     },
     Service {
@@ -173,8 +174,8 @@ pub const SERVICES: &[Service] = &[
         base: "https://api.getmegabrain.com/api/openrouter",
         usage_url: "https://getmegabrain.com",
         first_time: "You're using your MegaBrain account: requests spend its credits.",
-        risk: "sqwrt signs in with MegaBrain's device sign-in for editors. MegaBrain can refuse clients it does not know, \
-               and then this provider stops working.",
+        risk: Some("sqwrt signs in with MegaBrain's device sign-in for editors. MegaBrain can refuse clients it does not know, \
+               and then this provider stops working."),
         kind: Kind::MegaBrain,
     },
     Service {
@@ -186,10 +187,10 @@ pub const SERVICES: &[Service] = &[
         usage_url: "https://www.meta.ai",
         first_time: "You're using your Muse Code subscription through the Muse Code CLI's sign-in: requests count against \
                      the subscription.",
-        risk: "Muse Code's subscription key is meant for Meta's own Muse Code client: sqwrt signs in with that client's \
+        risk: Some("Muse Code's subscription key is meant for Meta's own Muse Code client: sqwrt signs in with that client's \
                OAuth app and says it is that client in every request.\n\
                Meta refuses requests it does not attribute to its client, and can suspend the subscription or the Meta \
-               account.",
+               account."),
         kind: Kind::Muse,
     },
     Service {
@@ -201,9 +202,9 @@ pub const SERVICES: &[Service] = &[
         usage_url: "https://www.codebuddy.ai",
         first_time: "You're using your CodeBuddy account through the CodeBuddy CLI's sign-in: requests count against its \
                      plan.",
-        risk: "CodeBuddy's chat endpoint is the one its CLI talks to, not a published API: sqwrt signs in the way the CLI \
+        risk: Some("CodeBuddy's chat endpoint is the one its CLI talks to, not a published API: sqwrt signs in the way the CLI \
                does and sends its headers.\n\
-               Tencent can refuse other clients, and then this provider stops working; an account can also be locked.",
+               Tencent can refuse other clients, and then this provider stops working; an account can also be locked."),
         kind: Kind::CodeBuddy,
     },
     Service {
@@ -215,10 +216,24 @@ pub const SERVICES: &[Service] = &[
         usage_url: "https://copilot.tencent.com",
         first_time: "You're using your CodeBuddy CN account through the CodeBuddy CLI's sign-in: requests count against \
                      its plan.",
-        risk: "CodeBuddy's chat endpoint is the one its CLI talks to, not a published API: sqwrt signs in the way the CLI \
+        risk: Some("CodeBuddy's chat endpoint is the one its CLI talks to, not a published API: sqwrt signs in the way the CLI \
                does and sends its headers.\n\
-               Tencent can refuse other clients, and then this provider stops working; an account can also be locked.",
+               Tencent can refuse other clients, and then this provider stops working; an account can also be locked."),
         kind: Kind::CodeBuddyCn,
+    },
+    Service {
+        id: "devin",
+        name: "Devin",
+        title: "Devin · CLI agent",
+        protocol: Protocol::Acp,
+        base: crate::devin::BASE,
+        usage_url: "https://app.devin.ai",
+        first_time: "You're using your Devin account through the Devin CLI's own agent, which sqwrt runs as its model: \
+                     requests count against the account's plan. Pick a Claude or GPT model; SWE models call tools \
+                     natively and answer nothing here.",
+        // The Devin CLI is Cognition's own client, signed in its own way.
+        risk: None,
+        kind: Kind::Devin,
     },
 ];
 
@@ -278,6 +293,13 @@ const CODEBUDDY_VERSION: &str = "2.175.0";
 const CODEBUDDY_CN_VERSION: &str = "2.108.1";
 /// What CodeBuddy answers while the user has not finished signing in.
 const CODEBUDDY_PENDING: i64 = 11217;
+
+/// The Devin CLI's own browser sign-in: it registered this loopback address, so the port is fixed.
+const DEVIN_AUTHORIZE: &str = "https://app.devin.ai/auth/cli/continue";
+const DEVIN_TOKEN: &str = "https://api.devin.ai/auth/cli/token";
+const DEVIN_PORT: u16 = 59653;
+/// What the Devin CLI puts in front of the session token it is given.
+const DEVIN_TOKEN_PREFIX: &str = "devin-session-token$";
 
 const DEVICE_GRANT: &str = "urn:ietf:params:oauth:grant-type:device_code";
 const CALLBACK: &str = "/callback";
@@ -571,7 +593,7 @@ pub(crate) fn request_headers(
             }
             h
         }
-        Kind::XaiApi => Vec::new(),
+        Kind::XaiApi | Kind::Devin => Vec::new(),
         Kind::Copilot => {
             let id = || uuid::Uuid::new_v4().to_string();
             // A turn that answers a tool call is the agent's, not the user's,
@@ -769,6 +791,25 @@ impl Login {
                     r = encode(&redirect_uri)
                 );
                 Step::Browser { url, listener: Some(listener), redirect_uri, state: String::new(), verifier: String::new() }
+            }
+            Kind::Devin => {
+                let listener = TcpListener::bind(("127.0.0.1", DEVIN_PORT))
+                    .await
+                    .with_context(|| format!("port {DEVIN_PORT} is taken: is `devin auth login` running?"))?;
+                let redirect_uri = format!("http://127.0.0.1:{DEVIN_PORT}{CALLBACK}");
+                // The Devin CLI sends a 96-byte verifier.
+                let (state, verifier) = (random(32), random(96));
+                let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
+                let params = [
+                    ("redirect_uri", redirect_uri.as_str()),
+                    ("state", &state),
+                    ("prompt", "select_account"),
+                    ("code_challenge", &challenge),
+                    ("code_challenge_method", "S256"),
+                ];
+                let query: Vec<String> = params.iter().map(|(k, v)| format!("{k}={}", encode(v))).collect();
+                let url = format!("{}?{}", at(DEVIN_AUTHORIZE), query.join("&"));
+                Step::Browser { url, listener: Some(listener), redirect_uri, state, verifier }
             }
             Kind::Claude => {
                 let (state, verifier) = (random(32), random(48));
@@ -968,7 +1009,7 @@ impl Login {
                     Some(other) => bail!("CodeBuddy: {} ({other})", v["msg"].as_str().unwrap_or("the sign-in failed")),
                 };
             }
-            Kind::Cline | Kind::Claude => unreachable!("browser sign-ins are not polled"),
+            Kind::Cline | Kind::Claude | Kind::Devin => unreachable!("browser sign-ins are not polled"),
         };
         let Ok(resp) = rb.header("accept", "application/json").send().await else { return Ok(Poll::Pending) };
         let status = resp.status();
@@ -995,6 +1036,19 @@ impl Login {
         t.extra = self.extra.clone();
         match (service.kind, cb.0, &self.step) {
             (Kind::Cline, Answer::Code { code, .. }, Step::Browser { redirect_uri, .. }) => cline_tokens(http, &mut t, &code, redirect_uri).await?,
+            (Kind::Devin, Answer::Code { code, .. }, Step::Browser { verifier, .. }) => {
+                let body = json!({ "code": code, "code_verifier": verifier });
+                let v = answer(http.post(at(DEVIN_TOKEN)).json(&body)).await.context("exchanging Devin's code")?;
+                let token = v["token"].as_str().filter(|t| !t.trim().is_empty()).context("Devin answered without a token")?;
+                let token = token.trim();
+                t.access_token =
+                    if token.starts_with(DEVIN_TOKEN_PREFIX) { token.to_owned() } else { format!("{DEVIN_TOKEN_PREFIX}{token}") };
+                let (email, plan) = crate::devin::whoami(&t.access_token).await?;
+                t.email = email;
+                if !plan.is_empty() {
+                    t.plan = format!("Devin · {plan}");
+                }
+            }
             (Kind::Claude, Answer::Code { code, state }, Step::Browser { verifier, state: ours, .. }) => {
                 let body = json!({
                     "code": code,
@@ -1050,7 +1104,7 @@ impl Login {
                         }
                         t.email = named(&claims(&t.access_token)).unwrap_or_else(|| "CodeBuddy account".into());
                     }
-                    Kind::Cline | Kind::Claude => unreachable!("browser sign-ins"),
+                    Kind::Cline | Kind::Claude | Kind::Devin => unreachable!("browser sign-ins"),
                 }
             }
             _ => bail!("the answer does not belong to this sign-in"),
@@ -1325,7 +1379,7 @@ pub async fn refresh(http: &reqwest::Client, t: &OAuthToken) -> Result<OAuthToke
             next.renewed(&json!({ "access_token": data["accessToken"], "refresh_token": data["refreshToken"], "expires_in": data["expiresIn"] }), 86400);
         }
         // Their token lasts until it is revoked; then only a new sign-in helps.
-        Kind::Kilo | Kind::MegaBrain => return Err(TokenError::SignInAgain("the sign-in is no longer accepted".into())),
+        Kind::Kilo | Kind::MegaBrain | Kind::Devin => return Err(TokenError::SignInAgain("the sign-in is no longer accepted".into())),
     }
     Ok(next)
 }
@@ -1343,6 +1397,9 @@ pub(crate) async fn models(http: &reqwest::Client, base: &str, t: &OAuthToken, k
     let kind = t.kind().ok_or_else(|| LlmError::Transport(format!("`{}` is not a known sign-in", t.service)))?;
     if matches!(kind, Kind::CodeBuddy | Kind::CodeBuddyCn) {
         return Ok(listed(kind));
+    }
+    if kind == Kind::Devin {
+        return crate::devin::models(key).await;
     }
     let base = t.base(base);
     let url = match kind {
@@ -1443,8 +1500,8 @@ mod tests {
         ids.dedup();
         assert_eq!(ids.len(), SERVICES.len());
         for s in SERVICES {
-            assert!(s.base.starts_with("https://") && !s.base.ends_with('/'), "{}", s.id);
-            assert!(!s.risk.is_empty() && !s.first_time.is_empty(), "{}", s.id);
+            assert!((s.base.starts_with("https://") || s.kind == Kind::Devin) && !s.base.ends_with('/'), "{}", s.id);
+            assert!(!s.first_time.is_empty() && s.risk.is_none_or(|r| !r.is_empty()), "{}", s.id);
             assert_eq!(kind_of(s.id), Some(s.kind));
         }
     }

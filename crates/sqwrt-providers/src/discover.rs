@@ -64,10 +64,13 @@ pub async fn list_models(
     if protocol == Protocol::Kiro {
         return Err(LlmError::Transport("kiro lists its models per signed-in account".into()));
     }
+    if protocol == Protocol::Acp {
+        return crate::devin::models(key).await;
+    }
     let url = match protocol {
         Protocol::OpenAi | Protocol::Responses => format!("{base_url}/models"),
         Protocol::Anthropic => format!("{base_url}/models?limit=1000"),
-        Protocol::Google | Protocol::Kiro => unreachable!("handled above"),
+        Protocol::Google | Protocol::Kiro | Protocol::Acp => unreachable!("handled above"),
     };
     let resp = authorize(client.get(url), protocol, key)
         .send()

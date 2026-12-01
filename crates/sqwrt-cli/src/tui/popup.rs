@@ -205,6 +205,7 @@ fn short_protocol(p: Protocol) -> &'static str {
         Protocol::Responses => "responses",
         Protocol::Google => "google",
         Protocol::Kiro => "kiro",
+        Protocol::Acp => "acp",
     }
 }
 

@@ -21,6 +21,7 @@ use reqwest::header::RETRY_AFTER;
 use sqwrt_llm::{ContentBlock, LlmError, Provider, ReasoningFormat, Request, StreamEvent};
 
 use crate::chatgpt::{self, PlanToken, TokenError};
+use crate::devin;
 use crate::google::{self, GoogleToken};
 use crate::kiro::{self, KiroToken};
 use crate::oauth::{self, OAuthToken};
@@ -362,6 +363,7 @@ impl Inner {
                 };
                 ("v1internal:streamGenerateContent?alt=sse", google::body(req, &project))
             }
+            Protocol::Acp => unreachable!("a Devin account answers through the Devin CLI"),
             Protocol::Kiro => {
                 let profile = match &secret {
                     Secret::Kiro(t) => t.profile_arn.clone(),
@@ -494,6 +496,48 @@ impl Inner {
     }
 }
 
+impl Inner {
+    /// A Devin account answers through the Devin CLI, not over HTTP: the
+    /// first account that is not signed out takes the request.
+    fn acp(self: Arc<Self>, request: Request) -> BoxStream<'static, Result<StreamEvent, LlmError>> {
+        Box::pin(try_stream! {
+            let mut chosen = None;
+            let mut last = None;
+            for i in self.order() {
+                let account = &self.accounts[i];
+                if let Health::Disabled(why) = &*account.health.lock().unwrap() {
+                    last = Some(LlmError::Api { status: 401, body: format!("[{}] {why}", account.label) });
+                    continue;
+                }
+                match self.credential(account).await {
+                    Ok(key) => {
+                        chosen = Some((i, key));
+                        break;
+                    }
+                    Err(e) => last = Some(e),
+                }
+            }
+            let Some((i, key)) = chosen else {
+                Err(last.unwrap_or_else(|| LlmError::Transport(format!("`{}` has no accounts", self.id))))?;
+                unreachable!("an error was returned");
+            };
+            let account = &self.accounts[i];
+            yield StreamEvent::Account(account.label.clone());
+            let mut events = devin::stream(key, request);
+            while let Some(ev) = events.next().await {
+                match ev {
+                    Ok(ev) => yield ev,
+                    Err(LlmError::Api { status: 401, body }) => {
+                        *account.health.lock().unwrap() = Health::Disabled(body.clone());
+                        Err(LlmError::Api { status: 401, body: format!("[{}] {body}", account.label) })?;
+                    }
+                    Err(e) => Err(e)?,
+                }
+            }
+        })
+    }
+}
+
 impl Account {
     fn cool_for(&self, d: Duration) {
         *self.health.lock().unwrap() = Health::CoolingUntil(Instant::now() + d);
@@ -523,6 +567,9 @@ impl Provider for Pool {
 
     fn stream(&self, request: Request) -> BoxStream<'static, Result<StreamEvent, LlmError>> {
         let inner = self.inner.clone();
+        if inner.protocol == Protocol::Acp {
+            return inner.acp(request);
+        }
         Box::pin(try_stream! {
             let (resp, account) = inner.send(&request).await?;
             let issuer = format!("{}/{account}", inner.id);
@@ -536,6 +583,7 @@ impl Provider for Pool {
                 Protocol::Responses => responses::parse(resp, request.model.clone()),
                 Protocol::Google => google::parse(resp),
                 Protocol::Kiro => kiro::parse(resp, request.model.clone()),
+                Protocol::Acp => unreachable!("answered above"),
             };
             while let Some(ev) = events.next().await {
                 match ev? {

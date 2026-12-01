@@ -189,8 +189,9 @@ enum ProviderCmd {
     /// `antigravity` (Google, through the Gemini CLI client), `kiro` (the way
     /// kiro-cli signs in), or `claude`, `copilot`, `kimi`, `grok`, `xai-plan`,
     /// `cline`, `kilo`, `megabrain`, `muse`, `codebuddy`, `codebuddy-cn` (the
-    /// way each vendor's own CLI signs in). Run again to add more accounts;
-    /// they rotate when one hits its limit.
+    /// way each vendor's own CLI signs in), or `devin` (a Devin account,
+    /// answered by the Devin CLI's agent over ACP). Run again to add more
+    /// accounts; they rotate when one hits its limit.
     Login {
         provider: String,
         /// Sign this existing account in again instead of adding one.

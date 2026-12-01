@@ -52,3 +52,9 @@ the sign-in, renewal, headers and model list, and one `Secret::OAuth` token
 for all of them. A new one also gets a `signed_in(&SERVICES[i])` line in
 `catalog.rs`. `tests/oauth_plan.rs` plays every vendor from one fake server
 (`oauth::use_server_for_tests`).
+
+Devin signs in there too, but answers through the Devin CLI: `devin.rs`
+runs `devin acp` (the summarizer agent, in a home of its own) per request
+and turns `<tool>{…}</tool>` envelopes in its answer into tool calls.
+`tests/devin_acp.rs` stands a shell script in for the CLI
+(`devin::use_binary_for_tests`).

@@ -9,13 +9,13 @@
   │    Kiro subscription        sign in with Kiro        │
   │    Claude Pro / Max plan    sign in with Claude      │
   │    GitHub Copilot plan      sign in with GitHub      │
+  │    Devin · CLI agent        sign in with Devin       │
   │    OpenAI                   api key                  │
   │    Anthropic                api key                  │
   │    Google Gemini            api key                  │
   │    xAI Grok                 api key                  │
   │    OpenRouter               api key                  │
   │    DeepSeek                 api key                  │
-  │    Mistral                  api key                  │
   │                                                      │
   │  type to search · enter pick · esc back              │
  ╭│                                                      │╮

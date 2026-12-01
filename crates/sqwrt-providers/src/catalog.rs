@@ -70,6 +70,7 @@ pub const CATALOG: &[Preset] = &[
     },
     signed_in(&SERVICES[0]),
     signed_in(&SERVICES[1]),
+    signed_in(&SERVICES[11]),
     cloud("openai", "OpenAI", "https://api.openai.com/v1", "https://platform.openai.com/api-keys"),
     Preset {
         id: "anthropic",
@@ -130,7 +131,8 @@ mod tests {
         ids.sort();
         ids.dedup();
         assert_eq!(ids.len(), CATALOG.len());
-        assert!(CATALOG.iter().all(|p| !p.id.contains('/') && p.url.starts_with("http")));
+        // Only the Devin CLI answers somewhere other than a web address.
+        assert!(CATALOG.iter().all(|p| !p.id.contains('/') && (p.url.starts_with("http") || p.protocol == Protocol::Acp)));
         assert!(!CATALOG.iter().find(|p| p.id == "openai").unwrap().local());
         let chatgpt = CATALOG.iter().find(|p| p.sign_in).unwrap();
         assert!(!chatgpt.local() && chatgpt.protocol == Protocol::Responses);
