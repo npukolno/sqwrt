@@ -223,6 +223,15 @@ async fn providers() {
     key(&mut app, KeyCode::Tab);
     typed(&mut app, "secret");
     check("providers-add", &mut app);
+
+    // A device sign-in shows the code the page asks for.
+    let mut app = bare("providers-device");
+    command(&mut app, "/providers");
+    let Some(super::Overlay::Providers(d)) = &mut app.overlay else { panic!("no providers dialog") };
+    d.go(super::super::dialog::View::SignIn(super::super::dialog::SignIn::new("kimi", None)));
+    let url = "https://www.kimi.com/code/authorize_device?user_code=WXYZ-9876";
+    app.on_bg(super::super::app::Bg::SignInUrl { url: url.into(), code: Some("WXYZ-9876".into()), polls: true, paste_only: false });
+    check("providers-device-sign-in", &mut app);
 }
 
 #[tokio::test]

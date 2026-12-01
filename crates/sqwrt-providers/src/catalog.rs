@@ -4,9 +4,12 @@
 //!
 //! Subscriptions are here only where a sign-in is possible: ChatGPT plans
 //! through Sign in with ChatGPT, Google accounts through the Gemini CLI's
-//! OAuth client, and coding plans that hand out keys for third-party tools.
+//! OAuth client, Kiro and the coding subscriptions of [`crate::oauth`] the
+//! way their own clients sign in, and coding plans that hand out keys for
+//! third-party tools.
 
 use crate::Protocol;
+use crate::oauth::{SERVICES, Service};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Preset {
@@ -31,6 +34,10 @@ const fn cloud(id: &'static str, name: &'static str, url: &'static str, key_url:
     Preset { id, name, url, protocol: Protocol::OpenAi, key_url: Some(key_url), sign_in: false }
 }
 
+const fn signed_in(s: &'static Service) -> Preset {
+    Preset { id: s.id, name: s.title, url: s.base, protocol: s.protocol, key_url: None, sign_in: true }
+}
+
 /// Most used first.
 pub const CATALOG: &[Preset] = &[
     Preset {
@@ -51,6 +58,18 @@ pub const CATALOG: &[Preset] = &[
         key_url: None,
         sign_in: true,
     },
+    // A Kiro subscription through the same runtime the Kiro IDE and
+    // kiro-cli talk to, signed in the way they sign in.
+    Preset {
+        id: "kiro",
+        name: "Kiro subscription",
+        url: crate::kiro::BASE,
+        protocol: Protocol::Kiro,
+        key_url: None,
+        sign_in: true,
+    },
+    signed_in(&SERVICES[0]),
+    signed_in(&SERVICES[1]),
     cloud("openai", "OpenAI", "https://api.openai.com/v1", "https://platform.openai.com/api-keys"),
     Preset {
         id: "anthropic",
@@ -76,6 +95,16 @@ pub const CATALOG: &[Preset] = &[
     cloud("zai", "Z.ai GLM", "https://api.z.ai/api/paas/v4", "https://z.ai/manage-apikey/apikey-list"),
     // Coding plans: a subscription whose keys are meant for coding tools.
     cloud("zai-coding", "Z.ai GLM Coding Plan", "https://api.z.ai/api/coding/paas/v4", "https://z.ai/manage-apikey/apikey-list"),
+    // Subscriptions signed in the way their vendors' own CLIs sign in.
+    signed_in(&SERVICES[2]),
+    signed_in(&SERVICES[3]),
+    signed_in(&SERVICES[4]),
+    signed_in(&SERVICES[5]),
+    signed_in(&SERVICES[6]),
+    signed_in(&SERVICES[7]),
+    signed_in(&SERVICES[8]),
+    signed_in(&SERVICES[9]),
+    signed_in(&SERVICES[10]),
     cloud("kimi-code", "Kimi Code membership", "https://api.kimi.ai/coding/v1", "the Kimi Code console, see https://www.kimi.com/code/docs/en/"),
     cloud(
         "qwen",
@@ -105,5 +134,8 @@ mod tests {
         assert!(!CATALOG.iter().find(|p| p.id == "openai").unwrap().local());
         let chatgpt = CATALOG.iter().find(|p| p.sign_in).unwrap();
         assert!(!chatgpt.local() && chatgpt.protocol == Protocol::Responses);
+        for s in SERVICES {
+            assert!(CATALOG.iter().any(|p| p.id == s.id && p.sign_in), "{} is in the catalog", s.id);
+        }
     }
 }

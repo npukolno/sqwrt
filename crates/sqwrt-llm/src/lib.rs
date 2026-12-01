@@ -149,6 +149,9 @@ pub enum ReasoningFormat {
     Responses,
     /// Chat completions' `reasoning_content` (or OpenRouter's `reasoning`).
     ChatCompletions,
+    /// Kiro's `reasoningContent`: thinking text with a signature that only
+    /// the Kiro Runtime Service verifies.
+    Kiro,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

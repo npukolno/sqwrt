@@ -62,10 +62,15 @@ impl App {
                     Err(e) => d.error = Some(format!("{e:#}")),
                 }
             }
-            Bg::SignInUrl { url } => {
+            Bg::SignInUrl { url, code, polls, paste_only } => {
                 if let View::SignIn(s) = &mut d.view {
                     s.opened = crate::signin::open_browser(&url);
                     s.url = Some(url);
+                    s.code = code;
+                    s.polls = polls;
+                    if paste_only {
+                        s.paste.fields[0].placeholder = "the code the page shows".into();
+                    }
                 }
             }
             Bg::SignInBadPaste { error } => d.error = Some(error),
@@ -110,18 +115,12 @@ impl App {
 
     /// Has the user already read this provider's sign-in notice?
     pub(in crate::tui) fn risk_accepted(&self, provider: &str) -> bool {
-        dialog::risk_notice(provider).is_none()
-            || self.store.load_config().is_ok_and(|c| c.acknowledged.iter().any(|p| p == provider))
+        crate::signin::risk_accepted(&self.store, provider)
     }
 
     /// Remember that the notice was read, so it is shown once.
     pub(in crate::tui) fn accept_risk(&mut self, provider: &str) {
-        let Ok(mut config) = self.store.load_config() else { return };
-        if config.acknowledged.iter().any(|p| p == provider) {
-            return;
-        }
-        config.acknowledged.push(provider.to_owned());
-        if let Err(e) = self.store.save_config(&config) {
+        if let Err(e) = crate::signin::accept_risk(&self.store, provider) {
             self.toast(format!("could not remember the notice: {e:#}"), Level::Error);
         }
     }
@@ -148,7 +147,12 @@ impl App {
         let task = tokio::spawn(async move {
             let run = async {
                 let login = crate::signin::Pending::start(&who, store.dir(), previous.as_ref()).await?;
-                let _ = tx.send(Bg::SignInUrl { url: login.url().to_owned() });
+                let _ = tx.send(Bg::SignInUrl {
+                    url: login.url().to_owned(),
+                    code: login.user_code().map(str::to_owned),
+                    polls: login.polls(),
+                    paste_only: login.wants_paste(),
+                });
                 let callback = loop {
                     tokio::select! {
                         cb = login.callback() => break cb?,
@@ -302,7 +306,9 @@ impl App {
             let label = label.unwrap_or(first);
             let plan = match self.store.load_credentials().ok()?.get(provider, &label)? {
                 sqwrt_providers::Secret::Google(t) => t.plan().to_owned(),
+                sqwrt_providers::Secret::Kiro(t) => t.plan(),
                 sqwrt_providers::Secret::ChatGpt(t) => t.plan(),
+                sqwrt_providers::Secret::OAuth(t) => t.plan(),
                 sqwrt_providers::Secret::ApiKey { .. } => return None,
             };
             Some(format!("{plan} ({label})"))
@@ -398,6 +404,14 @@ impl App {
         }
         if let View::SignIn(s) = &mut d.view {
             match key.code {
+                // A device sign-in finishes by itself: nothing to type.
+                KeyCode::Char('y') if ctrl && s.polls => {
+                    if let Some(url) = s.url.clone() {
+                        copy(&url);
+                        self.toast("link copied", Level::Info);
+                    }
+                }
+                _ if s.polls => {}
                 KeyCode::Enter => {
                     let url = s.paste.value(0);
                     if !url.is_empty()

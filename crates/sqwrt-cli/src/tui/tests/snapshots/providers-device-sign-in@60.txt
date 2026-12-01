@@ -1,0 +1,24 @@
+
+      ▄██▄       ▄█▀▀▀▀ ▄█▀▀█▄ ██   ██ ██▀▀█▄ ▀▀██▀▀
+    ▄██████▄      ▀▀▀█▄ ██  ██ ██ █ ██ ██▀██    ██
+  ╭ providers › Kimi ─────────────────────────────── esc ╮
+  │                                                      │
+  │  Continue with Kimi to use your plan in sqwrt.       │
+  │  Requests then use your plan; its limits apply.      │
+  │                                                      │
+  │  ⣾ Could not open a browser · waiting for you to si  │
+  │    ctrl+y copies the link · it also opens in anothe  │
+  │                                                      │
+  │  The page asks for this code:  WXYZ-9876             │
+  │                                                      │
+  │  Sign in on any device; this finishes by itself.     │
+  │                                                      │
+  │  esc cancels                                         │
+  │                                                      │
+  │  https://www.kimi.com/code/authorize_device?user_co  │
+  │  de=WXYZ-9876                                        │
+  │                                                      │
+ ╭╰──────────────────────────────────────────────────────╯╮
+ │ › ask anything  ·  / for commands                      │
+ ╰────────────────────────────────────────────────────────╯
+  /help · shift+tab mode                          no model

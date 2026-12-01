@@ -3343,6 +3343,7 @@ dependencies = [
  "anyhow",
  "async-stream",
  "base64 0.22.1",
+ "crc32fast",
  "dirs",
  "eventsource-stream",
  "futures",

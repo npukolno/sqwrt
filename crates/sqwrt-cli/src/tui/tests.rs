@@ -957,6 +957,61 @@ async fn chatgpt_accounts_show_as_signed_in_with_an_active_one() {
     assert!(screen(&mut app).contains("accounts · the first one is used"));
 }
 
+/// Open a sign-in to `provider` whose flow has started with `url`, without
+/// reaching the vendor.
+fn signing_in(app: &mut App, provider: &str, url: &str, code: Option<&str>, polls: bool, paste_only: bool) {
+    use super::app::Bg;
+    use super::dialog::{SignIn, View};
+    typed(app, "/providers");
+    key(app, KeyCode::Enter);
+    let Some(Overlay::Providers(d)) = &mut app.overlay else { panic!("no providers dialog") };
+    d.go(View::SignIn(SignIn::new(provider, None)));
+    app.on_bg(Bg::SignInUrl { url: url.into(), code: code.map(str::to_owned), polls, paste_only });
+}
+
+#[tokio::test]
+async fn a_device_sign_in_shows_its_code_and_finishes_by_itself() {
+    let mut copilot = app(store(&[]));
+    signing_in(&mut copilot, "copilot", "https://github.com/login/device", Some("ABCD-1234"), true, false);
+    let s = screen(&mut copilot);
+    println!("{s}");
+    assert!(s.contains("providers › GitHub") && s.contains("Continue with GitHub to use your plan"));
+    assert!(s.contains("ABCD-1234") && s.contains("finishes by itself") && s.contains("https://github.com/login/device"));
+    assert!(!s.contains("paste"), "nothing to paste in a device sign-in:\n{s}");
+    // Typing goes nowhere; there is no field.
+    typed(&mut copilot, "x");
+    key(&mut copilot, KeyCode::Enter);
+    assert_eq!(screen(&mut copilot), s);
+
+    // Claude's page shows a code to paste instead.
+    let mut claude = app(store(&[]));
+    signing_in(&mut claude, "claude", "https://claude.ai/oauth/authorize?x", None, false, true);
+    let s = screen(&mut claude);
+    assert!(s.contains("providers › Claude") && s.contains("the code the page shows"), "{s}");
+}
+
+#[tokio::test]
+async fn signing_in_to_claude_warns_about_a_ban_first() {
+    let store = store(&[]);
+    let mut app = app(store.clone());
+    typed(&mut app, "/providers");
+    key(&mut app, KeyCode::Enter);
+    typed(&mut app, "claude");
+    key(&mut app, KeyCode::Enter);
+    let s = screen(&mut app);
+    println!("{s}");
+    assert!(s.contains("!!! ACCOUNT BAN RISK !!!"), "the notice comes before the browser:\n{s}");
+    assert!(s.contains("own risk") && s.contains("continue") && s.contains("cancel"));
+
+    // Cancelling remembers nothing; continuing remembers it once.
+    key(&mut app, KeyCode::Right);
+    key(&mut app, KeyCode::Enter);
+    assert!(!app.risk_accepted("claude"));
+    app.accept_risk("claude");
+    assert!(app.risk_accepted("claude"));
+    assert_eq!(store.load_config().unwrap().acknowledged, ["claude"]);
+}
+
 #[tokio::test]
 async fn adding_an_antigravity_account_warns_about_a_ban_first() {
     let store = store(&[]);

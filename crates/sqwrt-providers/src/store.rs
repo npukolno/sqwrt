@@ -221,6 +221,14 @@ pub enum Secret {
     /// pays through Cloud Code Assist.
     #[serde(rename = "google")]
     Google(crate::google::GoogleToken),
+    /// A Kiro account signed in the way kiro-cli does; its subscription
+    /// pays through the Kiro Runtime Service.
+    #[serde(rename = "kiro")]
+    Kiro(crate::kiro::KiroToken),
+    /// An account of a coding subscription signed in through its vendor's
+    /// own client: Kimi Code, Grok, Copilot, Cline, Claude and the rest.
+    #[serde(rename = "oauth")]
+    OAuth(crate::oauth::OAuthToken),
 }
 
 impl std::fmt::Debug for Secret {
@@ -229,6 +237,8 @@ impl std::fmt::Debug for Secret {
             Secret::ApiKey { .. } => f.write_str("ApiKey(***)"),
             Secret::ChatGpt(t) => write!(f, "ChatGpt({})", t.email),
             Secret::Google(t) => write!(f, "Google({})", t.email),
+            Secret::Kiro(t) => write!(f, "Kiro({})", t.email),
+            Secret::OAuth(t) => write!(f, "OAuth({}, {})", t.service, t.email),
         }
     }
 }

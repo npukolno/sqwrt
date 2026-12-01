@@ -11,6 +11,8 @@ pub mod chatgpt;
 mod discover;
 pub mod metadata;
 pub mod google;
+pub mod kiro;
+pub mod oauth;
 mod openai;
 mod pool;
 mod responses;
@@ -38,6 +40,9 @@ pub enum Protocol {
     /// Gemini's `contents`/`parts`, wrapped for Google's Cloud Code Assist
     /// backend: what signed-in Gemini CLI and Antigravity accounts speak.
     Google,
+    /// The Kiro Runtime Service: JSON in, an AWS binary event stream out.
+    /// What a signed-in Kiro subscription speaks.
+    Kiro,
 }
 
 impl std::fmt::Display for Protocol {
@@ -47,6 +52,7 @@ impl std::fmt::Display for Protocol {
             Protocol::Anthropic => "anthropic",
             Protocol::Responses => "openai-responses",
             Protocol::Google => "google-code-assist",
+            Protocol::Kiro => "kiro-runtime",
         })
     }
 }
@@ -60,7 +66,8 @@ impl std::str::FromStr for Protocol {
             "anthropic" => Ok(Protocol::Anthropic),
             "responses" | "openai-responses" => Ok(Protocol::Responses),
             "google" | "google-code-assist" => Ok(Protocol::Google),
-            other => Err(format!("unknown protocol `{other}` (expected openai, responses, anthropic or google)")),
+            "kiro" | "kiro-runtime" => Ok(Protocol::Kiro),
+            other => Err(format!("unknown protocol `{other}` (expected openai, responses, anthropic, google or kiro)")),
         }
     }
 }
@@ -74,6 +81,7 @@ const ANTHROPIC_VERSION: &str = "2023-06-01";
 pub fn efforts(protocol: Protocol, model: &str) -> &'static [sqwrt_llm::Effort] {
     match protocol {
         Protocol::Google => google::efforts(model),
+        Protocol::Kiro => kiro::efforts(model),
         Protocol::OpenAi | Protocol::Anthropic | Protocol::Responses => &sqwrt_llm::Effort::ALL,
     }
 }
@@ -81,8 +89,8 @@ pub fn efforts(protocol: Protocol, model: &str) -> &'static [sqwrt_llm::Effort] 
 /// Attach auth for `protocol`. An empty key (local servers) sends no auth.
 fn authorize(rb: reqwest::RequestBuilder, protocol: Protocol, key: &str) -> reqwest::RequestBuilder {
     match protocol {
-        Protocol::OpenAi | Protocol::Responses | Protocol::Google if key.is_empty() => rb,
-        Protocol::OpenAi | Protocol::Responses | Protocol::Google => rb.bearer_auth(key),
+        Protocol::OpenAi | Protocol::Responses | Protocol::Google | Protocol::Kiro if key.is_empty() => rb,
+        Protocol::OpenAi | Protocol::Responses | Protocol::Google | Protocol::Kiro => rb.bearer_auth(key),
         Protocol::Anthropic => {
             let rb = rb.header("anthropic-version", ANTHROPIC_VERSION);
             if key.is_empty() { rb } else { rb.header("x-api-key", key) }
@@ -123,6 +131,34 @@ pub(crate) async fn sse(body: &str) -> reqwest::Response {
             }
         }
         sock.write_all(reply.as_bytes()).await.unwrap();
+        sock.shutdown().await.ok();
+    });
+    reqwest::get(format!("http://{addr}/")).await.unwrap()
+}
+
+/// A response whose body is `body`, served once from a local server, for
+/// the parsers of streams that are not server-sent events.
+#[cfg(test)]
+pub(crate) async fn bytes(body: &[u8]) -> reqwest::Response {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let mut reply =
+        format!("HTTP/1.1 200 OK\r\ncontent-type: application/vnd.amazon.eventstream\r\ncontent-length: {}\r\n\r\n", body.len())
+            .into_bytes();
+    reply.extend_from_slice(body);
+    tokio::spawn(async move {
+        let (mut sock, _) = listener.accept().await.unwrap();
+        let mut seen = Vec::new();
+        let mut buf = [0u8; 1024];
+        while !seen.windows(4).any(|w| w == b"\r\n\r\n") {
+            match sock.read(&mut buf).await {
+                Ok(0) | Err(_) => break,
+                Ok(n) => seen.extend_from_slice(&buf[..n]),
+            }
+        }
+        sock.write_all(&reply).await.unwrap();
         sock.shutdown().await.ok();
     });
     reqwest::get(format!("http://{addr}/")).await.unwrap()

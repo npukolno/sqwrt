@@ -204,6 +204,7 @@ fn short_protocol(p: Protocol) -> &'static str {
         Protocol::Anthropic => "anthropic",
         Protocol::Responses => "responses",
         Protocol::Google => "google",
+        Protocol::Kiro => "kiro",
     }
 }
 
@@ -423,18 +424,12 @@ fn title(d: &Providers) -> Vec<Span<'static>> {
 
 /// How a sign-in provider is named in the UI.
 fn sign_in_as(provider: &str) -> &'static str {
-    match provider {
-        "chatgpt" => "ChatGPT",
-        _ => "Google",
-    }
+    crate::signin::name(provider)
 }
 
 /// Where a sign-in provider's plan limits are shown.
 fn usage_url(provider: &str) -> &'static str {
-    match provider {
-        "chatgpt" => sqwrt_providers::chatgpt::USAGE_URL,
-        _ => sqwrt_providers::google::USAGE_URL,
-    }
+    crate::signin::usage_url(provider)
 }
 
 fn providers(d: &Providers, tick: usize, inner_w: usize) -> Body {
@@ -529,15 +524,11 @@ fn catalog(b: &mut Body, d: &Providers, query: &str) {
         let sel = i == d.selected;
         let line = match presets.get(i) {
             Some(p) => {
-                let how = if p.sign_in {
-                    match p.id {
-                        "chatgpt" => "Continue with ChatGPT",
-                        _ => "sign in with Google",
-                    }
-                } else if p.local() {
-                    "local, no key"
-                } else {
-                    "api key"
+                let how = match p.id {
+                    "chatgpt" => "Continue with ChatGPT".to_owned(),
+                    id if p.sign_in => format!("sign in with {}", crate::signin::name(id)),
+                    _ if p.local() => "local, no key".to_owned(),
+                    _ => "api key".to_owned(),
                 };
                 Line::from(vec![marker(sel), item(format!("{:<w$}  ", p.name), sel), dim(how)])
             }
@@ -670,9 +661,20 @@ fn sign_in(b: &mut Body, d: &Providers, s: &dialog::SignIn, tick: usize, inner_w
         }
     }
     b.blank();
-    fields(b, &s.paste);
-    b.blank();
-    footer(b, d, tick, "enter uses a pasted address · esc cancels");
+    if s.polls {
+        // A device sign-in: the page asks for the code, and sqwrt notices by itself.
+        if let Some(code) = &s.code {
+            b.line(Line::from(vec![dim("The page asks for this code:  "), Span::styled(code.clone(), theme::bold(ACCENT))]));
+            b.blank();
+        }
+        b.line(Line::from(dim("Sign in on any device; this finishes by itself.")));
+        b.blank();
+        footer(b, d, tick, "esc cancels");
+    } else {
+        fields(b, &s.paste);
+        b.blank();
+        footer(b, d, tick, "enter uses a pasted address · esc cancels");
+    }
     // Last, so a short terminal clips the tail of a long link rather than the
     // controls. It is here whole so it can be selected by hand when neither
     // the clipboard nor the default browser cooperates.

@@ -1,0 +1,30 @@
+
+      ▄██▄       ▄█▀▀▀▀ ▄█▀▀█▄ ██   ██ ██▀▀█▄ ▀▀██▀▀
+    ▄██████▄      ▀▀▀█▄ ██  ██ ██ █ ██ ██▀██    ██
+    ▀██████▀     ▄▄▄▄█▀ ▀█▄▀█▄ ▀██▀██▀ ██  ██   ██    vX.Y.Z
+
+  no provider yet — /providers · /tmp/sqwrt-snapshots/providers-device/project
+  /help f╭ providers › Kimi ─────────────────────────────────────────────── esc ╮
+         │                                                                      │
+         │  Continue with Kimi to use your plan in sqwrt.                       │
+         │  Requests then use your plan; its limits apply.                      │
+         │                                                                      │
+         │  ⣾ Could not open a browser · waiting for you to sign in             │
+         │    ctrl+y copies the link · it also opens in another browser         │
+         │                                                                      │
+         │  The page asks for this code:  WXYZ-9876                             │
+         │                                                                      │
+         │  Sign in on any device; this finishes by itself.                     │
+         │                                                                      │
+         │  esc cancels                                                         │
+         │                                                                      │
+         │  https://www.kimi.com/code/authorize_device?user_code=WXYZ-9876      │
+         │                                                                      │
+         ╰──────────────────────────────────────────────────────────────────────╯
+
+
+
+ ╭──────────────────────────────────────────────────────────────────────────────────────╮
+ │ › ask anything  ·  / for commands                                                    │
+ ╰──────────────────────────────────────────────────────────────────────────────────────╯
+  /help · shift+tab mode                                                        no model

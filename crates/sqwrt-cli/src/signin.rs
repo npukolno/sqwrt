@@ -3,11 +3,14 @@
 //! by its email; the first account is the active one, and the rest are there
 //! to rotate into when a limit is hit.
 
+use std::io::IsTerminal;
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
 use sqwrt_providers::chatgpt::{self, Login as ChatGptLogin};
 use sqwrt_providers::google::{self, Login as GoogleLogin};
+use sqwrt_providers::kiro::{self, Login as KiroLogin};
+use sqwrt_providers::oauth::{self, Login as OAuthLogin};
 use sqwrt_providers::{Pool, Protocol, ProviderConfig, Secret, Store, Strategy};
 use tokio::io::AsyncBufReadExt;
 
@@ -15,24 +18,54 @@ use crate::providers::client;
 
 pub const CHATGPT: &str = "chatgpt";
 pub const ANTIGRAVITY: &str = "antigravity";
+pub const KIRO: &str = "kiro";
+
+/// Providers with a sign-in of their own; the rest are in [`oauth::SERVICES`].
+const OWN: &[&str] = &[CHATGPT, ANTIGRAVITY, KIRO];
 
 /// Providers whose accounts are signed in rather than keyed.
-pub const SIGN_INS: &[&str] = &[CHATGPT, ANTIGRAVITY];
+pub fn sign_ins() -> Vec<&'static str> {
+    OWN.iter().copied().chain(oauth::SERVICES.iter().map(|s| s.id)).collect()
+}
 
 pub fn signs_in(id: &str) -> bool {
-    SIGN_INS.contains(&id)
+    OWN.contains(&id) || oauth::service(id).is_some()
+}
+
+/// How a sign-in provider is named: "Continue with {name}".
+pub fn name(provider: &str) -> &'static str {
+    match provider {
+        CHATGPT => "ChatGPT",
+        KIRO => "Kiro",
+        ANTIGRAVITY => "Google",
+        other => oauth::service(other).map_or("the provider", |s| s.name),
+    }
+}
+
+/// Where a sign-in provider's plan limits are shown.
+pub fn usage_url(provider: &str) -> &'static str {
+    match provider {
+        CHATGPT => chatgpt::USAGE_URL,
+        KIRO => kiro::USAGE_URL,
+        ANTIGRAVITY => google::USAGE_URL,
+        other => oauth::service(other).map_or("", |s| s.usage_url),
+    }
 }
 
 /// What the browser brought back.
 pub enum Callback {
     ChatGpt(chatgpt::Callback),
     Google(google::Callback),
+    Kiro(kiro::Callback),
+    OAuth(oauth::Callback),
 }
 
 /// A sign-in waiting for the browser, of whichever kind the provider uses.
 pub enum Pending {
     ChatGpt(ChatGptLogin),
     Google(GoogleLogin),
+    Kiro(KiroLogin),
+    OAuth(OAuthLogin),
 }
 
 impl Pending {
@@ -53,6 +86,24 @@ impl Pending {
                 };
                 Ok(Pending::Google(GoogleLogin::start(prev).await?))
             }
+            (KIRO, prev) => {
+                let prev = match prev {
+                    Some(Secret::Kiro(t)) => Some(t),
+                    _ => None,
+                };
+                // Kiro's sign-in talks to AWS and to the organisation's own
+                // provider between the browser's two visits, so it needs a
+                // client of its own from the start.
+                Ok(Pending::Kiro(KiroLogin::start(&client(), prev).await?))
+            }
+            (id, prev) if oauth::service(id).is_some() => {
+                let prev = match prev {
+                    Some(Secret::OAuth(t)) => Some(t),
+                    _ => None,
+                };
+                // Most of these poll the vendor while the user signs in.
+                Ok(Pending::OAuth(OAuthLogin::start(&client(), id, prev).await?))
+            }
             (other, _) => bail!("no sign-in for `{other}` — add it with `sqwrt provider add`"),
         }
     }
@@ -62,7 +113,30 @@ impl Pending {
         match self {
             Pending::ChatGpt(l) => l.url(),
             Pending::Google(l) => l.url(),
+            Pending::Kiro(l) => l.url(),
+            Pending::OAuth(l) => l.url(),
         }
+    }
+
+    /// The code to confirm or type on that page, for a device sign-in.
+    pub fn user_code(&self) -> Option<&str> {
+        match self {
+            Pending::OAuth(l) => l.user_code(),
+            _ => None,
+        }
+    }
+
+    /// Whether the sign-in finishes by itself, with nothing to paste.
+    pub fn polls(&self) -> bool {
+        match self {
+            Pending::OAuth(l) => l.polls(),
+            _ => false,
+        }
+    }
+
+    /// Whether only a paste finishes it: the page shows a code instead of coming back.
+    pub fn wants_paste(&self) -> bool {
+        matches!(self, Pending::OAuth(l) if l.wants_paste())
     }
 
     /// Wait for the browser to come back to the loopback address.
@@ -70,6 +144,8 @@ impl Pending {
         Ok(match self {
             Pending::ChatGpt(l) => Callback::ChatGpt(l.callback().await?),
             Pending::Google(l) => Callback::Google(l.callback().await?),
+            Pending::Kiro(l) => Callback::Kiro(l.callback().await?),
+            Pending::OAuth(l) => Callback::OAuth(l.callback().await?),
         })
     }
 
@@ -78,6 +154,8 @@ impl Pending {
         Ok(match self {
             Pending::ChatGpt(l) => Callback::ChatGpt(l.pasted(url)?),
             Pending::Google(l) => Callback::Google(l.pasted(url)?),
+            Pending::Kiro(l) => Callback::Kiro(l.pasted(url)?),
+            Pending::OAuth(l) => Callback::OAuth(l.pasted(url)?),
         })
     }
 
@@ -86,6 +164,8 @@ impl Pending {
         match (self, cb) {
             (Pending::ChatGpt(l), Callback::ChatGpt(cb)) => Ok(Secret::ChatGpt(l.finish(http, cb).await?)),
             (Pending::Google(l), Callback::Google(cb)) => Ok(Secret::Google(l.finish(http, cb).await?)),
+            (Pending::Kiro(l), Callback::Kiro(cb)) => Ok(Secret::Kiro(l.finish(http, cb).await?)),
+            (Pending::OAuth(l), Callback::OAuth(cb)) => Ok(Secret::OAuth(l.finish(http, cb).await?)),
             _ => bail!("the answer does not belong to this sign-in"),
         }
     }
@@ -108,16 +188,85 @@ pub fn first_time(provider: &str) -> &'static str {
             "You're using your ChatGPT plan: requests in sqwrt with the chatgpt provider count against it. \
              Manage usage and sqwrt's limit at https://chatgpt.com/settings/usage"
         }
-        _ => {
+        KIRO => {
+            "You're using your Kiro subscription through the same runtime the Kiro IDE and kiro-cli talk to. \
+             Its credits pay for every request, and AWS's limits and terms apply; what is left is at \
+             https://app.kiro.dev/account"
+        }
+        ANTIGRAVITY => {
             "You're using your Google account through the Gemini CLI's OAuth client and the Cloud Code Assist \
              backend, the way the Gemini CLI and Antigravity do. Google's limits and terms apply; limits are at \
              https://aistudio.google.com/usage"
         }
+        other => oauth::service(other).map_or("", |s| s.first_time),
     }
+}
+
+/// What a provider's sign-in can cost, when it is worth saying first.
+pub fn risk_notice(provider: &str) -> Option<&'static str> {
+    match provider {
+        "antigravity" => Some(
+            "Google's terms allow automated access to its models only through clients Google \
+             approved, and sqwrt is not one of them: it presents itself as the Antigravity client \
+             so the backend answers at all.\n\
+             Accounts caught using a third-party harness have been limited, and some banned \
+             outright. There is no appeal through sqwrt, and a ban takes the whole Google account \
+             with it.\n\
+             Use a throwaway account if you go ahead.",
+        ),
+        "kiro" => Some(
+            "Kiro's backend is not a published API: sqwrt signs in through Kiro's own portal and then \
+             talks to the runtime the Kiro IDE and kiro-cli talk to.\n\
+             Your subscription's credits pay for every request, and AWS's terms for it apply. AWS can \
+             change the endpoint or refuse clients that are not its own, and then this provider stops \
+             working; an account can also be suspended.\n\
+             sqwrt signs in on its own and never touches the tokens kiro-cli or the IDE keep, so your \
+             own Kiro stays signed in.",
+        ),
+        other => oauth::service(other).map(|s| s.risk),
+    }
+}
+
+/// Whether the user has read and accepted `provider`'s sign-in notice, or it has none.
+pub fn risk_accepted(store: &Store, provider: &str) -> bool {
+    risk_notice(provider).is_none() || store.load_config().is_ok_and(|c| c.acknowledged.iter().any(|p| p == provider))
+}
+
+/// Remember that the notice was accepted, so it is shown once.
+pub fn accept_risk(store: &Store, provider: &str) -> Result<()> {
+    let mut config = store.load_config()?;
+    if !config.acknowledged.iter().any(|p| p == provider) {
+        config.acknowledged.push(provider.to_owned());
+        store.save_config(&config)?;
+    }
+    Ok(())
+}
+
+/// Show the notice and ask, the first time. With no terminal there is nobody
+/// to ask, and `--yes` has to have said so.
+fn clear_risk(store: &Store, provider: &str, yes: bool) -> Result<()> {
+    let Some(notice) = risk_notice(provider).filter(|_| !risk_accepted(store, provider)) else { return Ok(()) };
+    eprintln!("!!! ACCOUNT BAN RISK !!!\n");
+    for para in notice.lines() {
+        eprintln!("{para}\n");
+    }
+    let go = yes || {
+        if !std::io::stdin().is_terminal() {
+            bail!("nobody to ask: pass --yes to accept the risk and sign in");
+        }
+        dialoguer::Confirm::new().with_prompt("Sign in anyway, at your own risk?").default(false).interact()?
+    };
+    if !go {
+        bail!("not signed in");
+    }
+    accept_risk(store, provider)
 }
 
 /// Open `url` in the system browser; false when that did not work.
 pub fn open_browser(url: &str) -> bool {
+    if cfg!(test) {
+        return false;
+    }
     let program = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
     std::process::Command::new(program)
         .arg(url)
@@ -137,7 +286,9 @@ pub fn saved(store: &Store, provider: &str, label: &str) -> Option<Secret> {
 fn defaults(provider: &str) -> (Protocol, &'static str) {
     match provider {
         CHATGPT => (Protocol::Responses, chatgpt::RESOURCE),
-        _ => (Protocol::Google, google::BASE),
+        KIRO => (Protocol::Kiro, kiro::BASE),
+        ANTIGRAVITY => (Protocol::Google, google::BASE),
+        other => oauth::service(other).map_or((Protocol::OpenAi, ""), |s| (s.protocol, s.base)),
     }
 }
 
@@ -145,6 +296,8 @@ fn email(secret: &Secret) -> String {
     match secret {
         Secret::ChatGpt(t) => t.email.clone(),
         Secret::Google(t) => t.email.clone(),
+        Secret::Kiro(t) => t.email.clone(),
+        Secret::OAuth(t) => t.email.clone(),
         Secret::ApiKey { .. } => "account".into(),
     }
 }
@@ -189,6 +342,10 @@ pub async fn save(store: &Store, provider: &str, secret: Secret) -> Result<Signe
     let same = |l: &String| match (creds.get(provider, l), &secret) {
         (Some(Secret::ChatGpt(a)), Secret::ChatGpt(b)) => a.subject == b.subject && a.client_id == b.client_id,
         (Some(Secret::Google(a)), Secret::Google(b)) => a.email == b.email,
+        // Two Kiro sign-ins of one email can bill against different
+        // profiles, and then they are separate accounts.
+        (Some(Secret::Kiro(a)), Secret::Kiro(b)) => a.email == b.email && a.profile_arn == b.profile_arn,
+        (Some(Secret::OAuth(a)), Secret::OAuth(b)) => a.service == b.service && a.email == b.email,
         _ => false,
     };
     let label = match p.accounts.iter().find(|l| same(l)) {
@@ -229,6 +386,8 @@ pub async fn sign_out(store: &Store, provider: &str, label: &str) -> Result<bool
     let revoked = match saved(store, provider, label) {
         Some(Secret::ChatGpt(t)) => chatgpt::revoke(&client(), &t).await.is_ok(),
         Some(Secret::Google(t)) => google::revoke(&client(), &t).await.is_ok(),
+        Some(Secret::Kiro(t)) => kiro::revoke(&client(), &t).await.is_ok(),
+        Some(Secret::OAuth(t)) => oauth::revoke(&client(), &t).await.is_ok(),
         _ => false,
     };
     crate::providers::account_remove(store, provider, label)?;
@@ -238,23 +397,35 @@ pub async fn sign_out(store: &Store, provider: &str, label: &str) -> Result<bool
     Ok(revoked)
 }
 
-/// `sqwrt provider login <provider> [--again LABEL]`.
-pub async fn login_command(store: &Store, provider: &str, again: Option<String>) -> Result<()> {
+/// `sqwrt provider login <provider> [--again LABEL] [--yes]`.
+pub async fn login_command(store: &Store, provider: &str, again: Option<String>, yes: bool) -> Result<()> {
+    clear_risk(store, provider, yes)?;
     let previous = match &again {
         Some(label) => Some(saved(store, provider, label).with_context(|| format!("no `{provider}` account `{label}`"))?),
         None => None,
     };
     let login = Pending::start(provider, store.dir(), previous.as_ref()).await?;
     let opened = open_browser(login.url());
-    let name = match provider {
-        CHATGPT => "ChatGPT",
-        _ => "Google",
-    };
-    eprintln!(
-        "{} Continue with {name} in the browser:\n\n  {}\n\nOn another machine? Sign in there, then paste the address the browser ended up on here.",
-        if opened { "Opened the browser." } else { "Open this link to" },
-        login.url()
-    );
+    let name = name(provider);
+    let lead = if opened { "Opened the browser." } else { "Open this link to" };
+    match login.user_code() {
+        Some(code) => eprintln!(
+            "{lead} Continue with {name} in the browser:\n\n  {}\n\nThe page asks for this code: {code}\nOn another machine? Open the link there; sqwrt finishes by itself.",
+            login.url()
+        ),
+        None if login.polls() => eprintln!(
+            "{lead} Continue with {name} in the browser:\n\n  {}\n\nOn another machine? Open the link there; sqwrt finishes by itself.",
+            login.url()
+        ),
+        None if login.wants_paste() => eprintln!(
+            "{lead} Continue with {name} in the browser:\n\n  {}\n\nThe page then shows a code: paste it here.",
+            login.url()
+        ),
+        None => eprintln!(
+            "{lead} Continue with {name} in the browser:\n\n  {}\n\nOn another machine? Sign in there, then paste the address the browser ended up on here.",
+            login.url()
+        ),
+    }
     let mut stdin = tokio::io::BufReader::new(tokio::io::stdin()).lines();
     let mut stdin_open = true;
     let callback = loop {
@@ -279,4 +450,21 @@ pub async fn login_command(store: &Store, provider: &str, again: Option<String>)
         eprintln!("Pick a model with `sqwrt models {provider}` and `sqwrt use {provider}/<model>`.");
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_notice_is_accepted_once_and_only_where_there_is_one() {
+        let store = Store::at(std::env::temp_dir().join(format!("sqwrt-signin-risk-{}", std::process::id())));
+        assert!(risk_accepted(&store, CHATGPT), "no notice, nothing to accept");
+        assert!(!risk_accepted(&store, "claude") && risk_notice("claude").unwrap().contains("own risk"));
+        clear_risk(&store, "claude", true).unwrap();
+        clear_risk(&store, "claude", false).unwrap();
+        assert!(risk_accepted(&store, "claude"));
+        assert_eq!(store.load_config().unwrap().acknowledged, ["claude"]);
+        let _ = std::fs::remove_dir_all(store.dir());
+    }
 }

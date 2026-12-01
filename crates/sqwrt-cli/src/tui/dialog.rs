@@ -93,21 +93,7 @@ pub struct Risk {
     pub selected: usize,
 }
 
-/// What a provider's sign-in can cost, when it is worth saying first.
-pub fn risk_notice(provider: &str) -> Option<&'static str> {
-    match provider {
-        "antigravity" => Some(
-            "Google's terms allow automated access to its models only through clients Google \
-             approved, and sqwrt is not one of them: it presents itself as the Antigravity client \
-             so the backend answers at all.\n\
-             Accounts caught using a third-party harness have been limited, and some banned \
-             outright. There is no appeal through sqwrt, and a ban takes the whole Google account \
-             with it.\n\
-             Use a throwaway account if you go ahead.",
-        ),
-        _ => None,
-    }
-}
+pub use crate::signin::risk_notice;
 
 /// A sign-in waiting for the browser.
 pub struct SignIn {
@@ -118,6 +104,10 @@ pub struct SignIn {
     /// The browser link, once the flow has started.
     pub url: Option<String>,
     pub opened: bool,
+    /// The code the page asks for, for a device sign-in.
+    pub code: Option<String>,
+    /// It finishes by itself once the user is through on the page.
+    pub polls: bool,
     /// For a browser on another machine: the address it ended up on.
     pub paste: Form,
 }
@@ -129,6 +119,8 @@ impl SignIn {
             again,
             url: None,
             opened: false,
+            code: None,
+            polls: false,
             paste: Form { fields: vec![Field::new("paste", "the address the browser ends up on, if it is elsewhere", false)], focus: 0 },
         }
     }
@@ -198,6 +190,8 @@ impl Providers {
                     Some(Secret::ChatGpt(t)) if t.plan_enabled() => format!("{} · ChatGPT plan", t.email),
                     Some(Secret::ChatGpt(t)) => format!("{} · plan use not allowed", t.email),
                     Some(Secret::Google(t)) => format!("{} · {}", t.email, t.plan()),
+                    Some(Secret::Kiro(t)) => format!("{} · {}", t.email, t.plan()),
+                    Some(Secret::OAuth(t)) => format!("{} · {}", t.email, t.plan()),
                     None => "no key".into(),
                 };
                 ((p, a), masked)

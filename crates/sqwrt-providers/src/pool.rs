@@ -5,7 +5,7 @@
 //! provider is just a pool of one.
 //!
 //! Every kind of account rotates: API keys past rate limits, and signed-in
-//! ChatGPT and Google accounts past their plan's limits, which is what makes
+//! accounts past their plan's limits, which is what makes
 //! several accounts worth adding. Outages and dead sign-ins move on too.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -22,6 +22,8 @@ use sqwrt_llm::{ContentBlock, LlmError, Provider, ReasoningFormat, Request, Stre
 
 use crate::chatgpt::{self, PlanToken, TokenError};
 use crate::google::{self, GoogleToken};
+use crate::kiro::{self, KiroToken};
+use crate::oauth::{self, OAuthToken};
 use crate::{
     Credentials, ModelInfo, Protocol, ProviderConfig, Secret, Store, Strategy, anthropic, authorize, list_models, openai,
     responses,
@@ -123,7 +125,30 @@ impl Pool {
                     continue;
                 }
             };
-            let project = match account.secret.lock().unwrap().clone() {
+            let secret = account.secret.lock().unwrap().clone();
+            // A Kiro account's list is its own: which models its plan
+            // allows, from the region its profile lives in.
+            if let Secret::Kiro(mut token) = secret.clone() {
+                token.access_token = key;
+                match kiro::models(&inner.client, &token).await {
+                    Ok(m) => return Ok(m),
+                    Err(e) => {
+                        last = Some(e);
+                        continue;
+                    }
+                }
+            }
+            // These say themselves where their list is and how to ask.
+            if let Secret::OAuth(token) = &secret {
+                match oauth::models(&inner.client, &inner.base_url, token, &key).await {
+                    Ok(m) => return Ok(m),
+                    Err(e) => {
+                        last = Some(e);
+                        continue;
+                    }
+                }
+            }
+            let project = match secret {
                 Secret::Google(t) => t.project,
                 _ => String::new(),
             };
@@ -157,6 +182,10 @@ impl Inner {
                 Ok(t.access_token)
             }
             Secret::Google(_) => self.renew(account, false).await,
+            Secret::Kiro(t) if !t.expires_soon() => Ok(t.access_token),
+            Secret::Kiro(_) => self.renew(account, false).await,
+            Secret::OAuth(t) if !t.expires_soon() => Ok(t.bearer()),
+            Secret::OAuth(_) => self.renew(account, false).await,
         }
     }
 
@@ -168,6 +197,72 @@ impl Inner {
             Secret::ApiKey { key } => Ok(key),
             Secret::ChatGpt(current) => self.renew_chatgpt(account, current, force).await,
             Secret::Google(current) => self.renew_google(account, current, force).await,
+            Secret::Kiro(current) => self.renew_kiro(account, current, force).await,
+            Secret::OAuth(current) => self.renew_oauth(account, current, force).await,
+        }
+    }
+
+    async fn renew_oauth(&self, account: &Account, current: OAuthToken, force: bool) -> Result<String, LlmError> {
+        if !force && !current.expires_soon() {
+            return Ok(current.bearer());
+        }
+        // Another sqwrt process may have renewed it already; a rotating
+        // refresh token of ours is then spent.
+        if let Some(store) = &self.store
+            && let Ok(creds) = store.load_credentials()
+            && let Some(Secret::OAuth(saved)) = creds.get(&self.id, &account.label)
+            && (saved.refresh_token != current.refresh_token || saved.api_key != current.api_key)
+            && !saved.expires_soon()
+        {
+            let token = saved.bearer();
+            *account.secret.lock().unwrap() = Secret::OAuth(saved.clone());
+            return Ok(token);
+        }
+        match oauth::refresh(&self.client, &current).await {
+            Ok(next) => {
+                self.save(&account.label, Secret::OAuth(next.clone()));
+                let token = next.bearer();
+                *account.secret.lock().unwrap() = Secret::OAuth(next);
+                Ok(token)
+            }
+            Err(e @ oauth::TokenError::SignInAgain(_)) => {
+                let why = format!("{} {e}", current.email);
+                *account.health.lock().unwrap() = Health::Disabled(why.clone());
+                Err(LlmError::Api { status: 401, body: why })
+            }
+            Err(oauth::TokenError::Temporary(why)) => Err(LlmError::Transport(format!("renewing {}: {why}", current.email))),
+        }
+    }
+
+    async fn renew_kiro(&self, account: &Account, current: KiroToken, force: bool) -> Result<String, LlmError> {
+        if !force && !current.expires_soon() {
+            return Ok(current.access_token);
+        }
+        // Another sqwrt process may have renewed it already; these tokens
+        // rotate, so its refresh token replaced ours.
+        if let Some(store) = &self.store
+            && let Ok(creds) = store.load_credentials()
+            && let Some(Secret::Kiro(saved)) = creds.get(&self.id, &account.label)
+            && saved.refresh_token != current.refresh_token
+            && !saved.expires_soon()
+        {
+            let token = saved.access_token.clone();
+            *account.secret.lock().unwrap() = Secret::Kiro(saved.clone());
+            return Ok(token);
+        }
+        match kiro::refresh(&self.client, &current).await {
+            Ok(next) => {
+                self.save(&account.label, Secret::Kiro(next.clone()));
+                let token = next.access_token.clone();
+                *account.secret.lock().unwrap() = Secret::Kiro(next);
+                Ok(token)
+            }
+            Err(e @ kiro::TokenError::SignInAgain(_)) => {
+                let why = format!("{} {e}", current.email);
+                *account.health.lock().unwrap() = Health::Disabled(why.clone());
+                Err(LlmError::Api { status: 401, body: why })
+            }
+            Err(kiro::TokenError::Temporary(why)) => Err(LlmError::Transport(format!("renewing {}: {why}", current.email))),
         }
     }
 
@@ -252,6 +347,13 @@ impl Inner {
         let req = &issued_to(req, &format!("{}/{}", self.id, account.label));
         let secret = account.secret.lock().unwrap().clone();
         let plan = matches!(secret, Secret::ChatGpt(_));
+        // A Kiro account answers in the region its own profile lives in,
+        // not at one base URL for the whole provider.
+        let base = match &secret {
+            Secret::Kiro(t) => t.runtime(),
+            Secret::OAuth(t) if !t.base_url.is_empty() => t.base_url.clone(),
+            _ => self.base_url.clone(),
+        };
         let (path, body) = match self.protocol {
             Protocol::Google => {
                 let project = match &secret {
@@ -260,13 +362,32 @@ impl Inner {
                 };
                 ("v1internal:streamGenerateContent?alt=sse", google::body(req, &project))
             }
+            Protocol::Kiro => {
+                let profile = match &secret {
+                    Secret::Kiro(t) => t.profile_arn.clone(),
+                    _ => String::new(),
+                };
+                ("generateAssistantResponse", kiro::body(req, &profile))
+            }
             _ if plan => ("responses", responses::body(req, true)),
             Protocol::OpenAi => ("chat/completions", openai::body(req)),
             Protocol::Anthropic => ("messages", anthropic::body(req)),
             Protocol::Responses => ("responses", responses::body(req, false)),
         };
-        let rb = self.client.post(format!("{}/{path}", self.base_url)).json(&body);
-        let rb = if self.protocol == Protocol::Google { google::fingerprint(rb) } else { rb };
+        let (path, body) = match &secret {
+            Secret::OAuth(t) => {
+                let mut body = body;
+                (oauth::prepare(t, path, &mut body), body)
+            }
+            _ => (path, body),
+        };
+        let rb = self.client.post(format!("{base}/{path}")).json(&body);
+        let rb = match &secret {
+            Secret::OAuth(t) => return oauth::request_headers(rb, t, key, Some(req)),
+            Secret::Kiro(t) => kiro::chat_headers(rb, t),
+            _ if self.protocol == Protocol::Google => google::fingerprint(rb),
+            _ => rb,
+        };
         authorize(rb, if plan { Protocol::Responses } else { self.protocol }, key)
     }
 
@@ -311,7 +432,8 @@ impl Inner {
 
     async fn attempt(&self, account: &Account, req: &Request) -> Result<reqwest::Response, Next> {
         // A signed-in account gets one forced renewal before its token counts as dead.
-        let signed_in = matches!(*account.secret.lock().unwrap(), Secret::ChatGpt(_) | Secret::Google(_));
+        let signed_in =
+            matches!(*account.secret.lock().unwrap(), Secret::ChatGpt(_) | Secret::Google(_) | Secret::Kiro(_) | Secret::OAuth(_));
         let mut key = self.credential(account).await.map_err(Next::Rotate)?;
         let mut renewed = false;
         loop {
@@ -343,7 +465,7 @@ impl Inner {
             let code = chatgpt::error_code(&body);
             let explained = match code.as_deref().and_then(chatgpt::explain) {
                 Some(e) if signed_in => Some(e),
-                _ => google::explain(&body),
+                _ => google::explain(&body).or_else(|| kiro::explain(&body)),
             };
             let text = match explained {
                 Some(explained) => format!("[{}] {explained}", account.label),
@@ -413,6 +535,7 @@ impl Provider for Pool {
                 Protocol::Anthropic => anthropic::parse(resp, request.model.clone()),
                 Protocol::Responses => responses::parse(resp, request.model.clone()),
                 Protocol::Google => google::parse(resp),
+                Protocol::Kiro => kiro::parse(resp, request.model.clone()),
             };
             while let Some(ev) = events.next().await {
                 match ev? {

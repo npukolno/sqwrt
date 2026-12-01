@@ -94,7 +94,7 @@ pub enum Bg {
     /// A list that had gone stale was fetched anew, unasked.
     Listed { provider: String, models: Vec<ModelInfo> },
     /// The sign-in's browser link is ready.
-    SignInUrl { url: String },
+    SignInUrl { url: String, code: Option<String>, polls: bool, paste_only: bool },
     /// A pasted address that did not work; the sign-in goes on.
     SignInBadPaste { error: String },
     SignedIn { result: Result<crate::signin::SignedIn, String> },

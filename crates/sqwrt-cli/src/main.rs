@@ -185,14 +185,20 @@ enum ProviderCmd {
         #[arg(long)]
         protocol: Option<Protocol>,
     },
-    /// Sign in with a subscription account: `chatgpt` (Sign in with ChatGPT)
-    /// or `antigravity` (Google, through the Gemini CLI client). Run again to
-    /// add more accounts; they rotate when one hits its limit.
+    /// Sign in with a subscription account: `chatgpt` (Sign in with ChatGPT),
+    /// `antigravity` (Google, through the Gemini CLI client), `kiro` (the way
+    /// kiro-cli signs in), or `claude`, `copilot`, `kimi`, `grok`, `xai-plan`,
+    /// `cline`, `kilo`, `megabrain`, `muse`, `codebuddy`, `codebuddy-cn` (the
+    /// way each vendor's own CLI signs in). Run again to add more accounts;
+    /// they rotate when one hits its limit.
     Login {
         provider: String,
         /// Sign this existing account in again instead of adding one.
         #[arg(long)]
         again: Option<String>,
+        /// Accept the provider's ban-risk notice without asking.
+        #[arg(short, long)]
+        yes: bool,
     },
     /// Sign a subscription account out and forget it.
     Logout { provider: String, label: String },
@@ -317,14 +323,14 @@ async fn cli() -> anyhow::Result<()> {
         },
         Some(Command::Provider(cmd)) => match cmd {
             ProviderCmd::Add { url, key, name, protocol } => providers::add(&store, url, key, name, protocol).await,
-            ProviderCmd::Login { provider, again } => {
+            ProviderCmd::Login { provider, again, yes } => {
                 if !signin::signs_in(&provider) {
                     anyhow::bail!(
                         "no sign-in for `{provider}` (available: {}). Add other providers with `sqwrt provider add`",
-                        signin::SIGN_INS.join(", ")
+                        signin::sign_ins().join(", ")
                     );
                 }
-                signin::login_command(&store, &provider, again).await
+                signin::login_command(&store, &provider, again, yes).await
             }
             ProviderCmd::Logout { provider, label } => {
                 if !signin::signs_in(&provider) {

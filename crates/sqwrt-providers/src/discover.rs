@@ -59,10 +59,15 @@ pub async fn list_models(
     if protocol == Protocol::Google {
         return crate::google::models(client, base_url, key, project).await;
     }
+    // Kiro's list is per account: it needs the whole sign-in, not a key, so
+    // the pool asks for it instead.
+    if protocol == Protocol::Kiro {
+        return Err(LlmError::Transport("kiro lists its models per signed-in account".into()));
+    }
     let url = match protocol {
         Protocol::OpenAi | Protocol::Responses => format!("{base_url}/models"),
         Protocol::Anthropic => format!("{base_url}/models?limit=1000"),
-        Protocol::Google => unreachable!("handled above"),
+        Protocol::Google | Protocol::Kiro => unreachable!("handled above"),
     };
     let resp = authorize(client.get(url), protocol, key)
         .send()
@@ -80,7 +85,7 @@ pub async fn list_models(
 /// Both protocols answer `{"data": [{"id": …}, …]}`; Anthropic adds
 /// `display_name`, OpenRouter adds `name`. ollama's native API uses `models`,
 /// and so does a ChatGPT plan, with `slug` and a `visibility` to honour.
-fn parse_models(text: &str) -> Result<Vec<ModelInfo>, LlmError> {
+pub(crate) fn parse_models(text: &str) -> Result<Vec<ModelInfo>, LlmError> {
     let v: Value = serde_json::from_str(text).map_err(|_| LlmError::Decode(format!("not JSON: {}", snippet(text))))?;
     let Some(items) = v["data"].as_array().or_else(|| v["models"].as_array()) else {
         return Err(LlmError::Decode(format!("no model list in response: {}", snippet(text))));
