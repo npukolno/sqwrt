@@ -572,7 +572,9 @@ Assistant project the account bills against; it is stored with the token and
 renewed along with it. Same pool rules as ChatGPT: sign in again for more
 accounts, they rotate when one runs into Google's quota, and the account's
 limits and terms apply. Antigravity's IDE is not needed; the request shape is
-Gemini's `contents`/`parts`, wrapped for Cloud Code Assist.
+Gemini's `contents`/`parts`, wrapped for Cloud Code Assist. The Antigravity
+app's OAuth client secret is not shipped with sqwrt: set
+`SQWRT_GOOGLE_CLIENT_SECRET` to it before signing in.
 
 **Coding plans** that hand out keys for third-party tools are in the list
 too: Z.ai GLM Coding Plan, Kimi Code membership and MiniMax M Plan keys.

@@ -89,10 +89,20 @@ fn token_url() -> String {
 
 /// The OAuth client the Antigravity app itself is registered with. Google
 /// gates the Cloud Code backend on it: a token minted by any other client is
-/// answered 403 `PERMISSION_DENIED`. Like every installed app's secret, this
-/// one is public by design and ships inside the binary.
+/// answered 403 `PERMISSION_DENIED`. Like every installed app's secret, its
+/// secret is public by design, but it is not kept here: it is read from
+/// `SQWRT_GOOGLE_CLIENT_SECRET`.
 const CLIENT_ID: &str = "1071006060591-tmhssin2h21lcre235vtolojh4g403ep.apps.googleusercontent.com";
-const CLIENT_SECRET: &str = "REDACTED";
+const CLIENT_SECRET_ENV: &str = "SQWRT_GOOGLE_CLIENT_SECRET";
+
+/// The client secret, or why there is none. A fake token server needs none.
+fn client_secret() -> Result<String, String> {
+    match std::env::var(CLIENT_SECRET_ENV) {
+        Ok(s) if !s.is_empty() => Ok(s),
+        _ if AUTH_BASE.get().is_some() => Ok(String::new()),
+        _ => Err(format!("set {CLIENT_SECRET_ENV} to the Antigravity app's OAuth client secret")),
+    }
+}
 const SCOPES: &str = "openid \
                       https://www.googleapis.com/auth/aicode \
                       https://www.googleapis.com/auth/cloud-platform \
@@ -275,10 +285,11 @@ impl Login {
 
     /// Exchange the code, find out who signed in and which project pays.
     pub async fn finish(self, http: &reqwest::Client, cb: Callback) -> Result<GoogleToken> {
+        let secret = client_secret().map_err(anyhow::Error::msg)?;
         let form = [
             ("grant_type", "authorization_code"),
             ("client_id", CLIENT_ID),
-            ("client_secret", CLIENT_SECRET),
+            ("client_secret", &secret),
             ("code", &cb.code),
             ("code_verifier", &self.verifier),
             ("redirect_uri", &self.redirect_uri),
@@ -349,10 +360,11 @@ async fn token_request(http: &reqwest::Client, form: &[(&str, &str)]) -> Result<
 
 /// A new access token for `t`. Google keeps the refresh token.
 pub async fn refresh(http: &reqwest::Client, t: &GoogleToken) -> Result<GoogleToken, TokenError> {
+    let secret = client_secret().map_err(TokenError::Temporary)?;
     let form = [
         ("grant_type", "refresh_token"),
         ("client_id", CLIENT_ID),
-        ("client_secret", CLIENT_SECRET),
+        ("client_secret", &secret),
         ("refresh_token", t.refresh_token.as_str()),
     ];
     let tokens = token_request(http, &form).await?;
