@@ -11,6 +11,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sqwrt_llm::{Message, Provider, Tokens};
 use sqwrt_protocol::{EventKind, Op, SessionId};
+use sqwrt_tools::worktree::Worktree;
 use sqwrt_tools::{Children, Risk, Tool, ToolContext, ToolOutput};
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 
@@ -72,7 +73,8 @@ impl TaskTool {
              or a change that takes many steps. It works on its own and returns one final report; only that \
              report enters your context. Give it everything it needs in `prompt`, since it does not see this \
              conversation, and say what the report should contain. Several task calls in one message run in \
-             parallel.\n\nAgents:",
+             parallel. Subagents that change files at the same time should each get `isolation: \"worktree\"`: \
+             a git worktree of its own, whose changes you are told how to bring in.\n\nAgents:",
         );
         for d in &defs {
             description.push_str(&format!("\n- {}: {}", d.name, d.description));
@@ -109,6 +111,7 @@ struct Input {
     prompt: String,
     subagent_type: Option<String>,
     model: Option<String>,
+    isolation: Option<String>,
 }
 
 /// Takes a child's op channel back out of the parent's list when the
@@ -143,7 +146,12 @@ impl Tool for TaskTool {
             "properties": {
                 "description": { "type": "string", "description": "What it is for, in 3-6 words" },
                 "prompt": { "type": "string", "description": "The full task for the subagent" },
-                "subagent_type": { "type": "string", "enum": names, "description": "Which agent; general-purpose when omitted" }
+                "subagent_type": { "type": "string", "enum": names, "description": "Which agent; general-purpose when omitted" },
+                "isolation": {
+                    "type": "string",
+                    "enum": ["worktree"],
+                    "description": "Work in a git worktree of its own, made from the files as they are now, so that its changes do not touch this folder or another subagent's: for subagents that edit files in parallel. Left out, it works here."
+                }
             },
             "required": ["description", "prompt"]
         });
@@ -212,6 +220,26 @@ impl Tool for TaskTool {
             // it spends is the session's.
             agent.journal = agent.journal.take().map(|j| Arc::new(Spending { session: link.id, journal: j }) as Arc<dyn Journal>);
 
+            let label = if input.description.is_empty() { def.name.clone() } else { input.description.clone() };
+            let mut prompt = input.prompt;
+            let worktree = match input.isolation.as_deref() {
+                Some("worktree") => match Worktree::create(&ctx.cwd, &label).await {
+                    Ok(w) => {
+                        prompt = format!(
+                            "You work in a git worktree of your own: {}. Use paths there; the folder you were started \
+                             from ({}) stays as it is, and what you change is handed over from the worktree.\n\n{prompt}",
+                            w.cwd.display(),
+                            ctx.cwd.display()
+                        );
+                        agent.ctx.cwd = w.cwd.clone();
+                        Some(w)
+                    }
+                    Err(e) => return ToolOutput::err(format!("could not make a worktree for `{label}`: {e}")),
+                },
+                Some(other) => return ToolOutput::err(format!("unknown isolation `{other}`; the one there is is `worktree`")),
+                None => None,
+            };
+
             let (tx, mut events) = unbounded_channel();
             let handle = agent.spawn_child(tx, link.id, link.call_id.clone());
             link.children.lock().unwrap().push(handle.ops.clone());
@@ -221,7 +249,7 @@ impl Tool for TaskTool {
             };
             if handle
                 .ops
-                .send(Op::UserInput { text: input.prompt, images: vec![] })
+                .send(Op::UserInput { text: prompt, images: vec![] })
                 .is_err()
             {
                 return ToolOutput::err("the subagent did not start");
@@ -250,23 +278,33 @@ impl Tool for TaskTool {
                     _ => {}
                 }
             };
-            let label = if input.description.is_empty() {
-                def.name.clone()
-            } else {
-                input.description
+            // What it changed in its worktree, and how to bring that in.
+            let handed = match worktree {
+                Some(w) => {
+                    let (shown, apply, branch) = (w.shown(&ctx.cwd), w.apply(&ctx.cwd), w.branch.clone());
+                    match w.finish().await {
+                        Ok(Some(stat)) => format!(
+                            "\n\nIts changes are in the worktree {shown} (branch {branch}), not in this folder:\n{stat}\n\
+                             To bring them in: `{apply}`. Then `git worktree remove --force {shown}` and `git branch -D {branch}`."
+                        ),
+                        Ok(None) => "\n\nIt changed nothing; its worktree is gone.".to_owned(),
+                        Err(e) => format!("\n\nIts worktree {shown} could not be looked at: {e}"),
+                    }
+                }
+                None => String::new(),
             };
             match ended {
                 Ok(()) if report.trim().is_empty() => ToolOutput::err(format!(
-                    "`{label}` finished after {calls} tool calls without a report"
+                    "`{label}` finished after {calls} tool calls without a report{handed}"
                 )),
-                Ok(()) => ToolOutput::ok(report.trim().to_owned()),
+                Ok(()) => ToolOutput::ok(format!("{}{handed}", report.trim())),
                 Err(why) => {
                     let partial = if report.trim().is_empty() {
                         String::new()
                     } else {
                         format!("\n\nIt had said:\n{}", report.trim())
                     };
-                    ToolOutput::err(format!("`{label}` stopped: {why}{partial}"))
+                    ToolOutput::err(format!("`{label}` stopped: {why}{partial}{handed}"))
                 }
             }
         })

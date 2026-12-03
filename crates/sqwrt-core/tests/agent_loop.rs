@@ -1552,3 +1552,63 @@ async fn what_a_turn_and_its_subagents_spend_is_written_down_under_the_session()
         (s.id, "scripted/test-model".to_owned(), 20),
     ], "the subagent's under the parent's id, each with its model");
 }
+
+#[tokio::test]
+async fn a_subagent_in_a_worktree_changes_it_and_not_the_folder() {
+    use sqwrt_core::{AgentDef, TaskTool};
+
+    let repo = std::env::temp_dir().join(format!("sqwrt-worktree-task-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&repo);
+    std::fs::create_dir_all(&repo).unwrap();
+    let git = |args: &[&str]| assert!(std::process::Command::new("git").arg("-C").arg(&repo).args(args).output().unwrap().status.success());
+    git(&["init", "-q"]);
+    std::fs::write(repo.join("a.txt"), "one\n").unwrap();
+    git(&["add", "-A"]);
+    git(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init"]);
+
+    let task = |id: &str| tool_use(id, "task", json!({ "description": "write b", "prompt": "write b.txt", "isolation": "worktree" }));
+    let (mut a, requests) = agent(
+        vec![
+            vec![task("t1"), done(StopReason::ToolUse)],
+            vec![task("t2"), done(StopReason::ToolUse)],
+            vec![text("done"), done(StopReason::EndTurn)],
+        ],
+        None,
+    );
+    a.ctx = ToolContext::new(repo.clone());
+    // The first writes a file; the second only looks.
+    let children = Arc::new(Mutex::new(VecDeque::from([
+        vec![
+            vec![tool_use("w", "write_file", json!({ "path": "b.txt", "content": "new\n" })), done(StopReason::ToolUse)],
+            vec![text("wrote b.txt"), done(StopReason::EndTurn)],
+        ],
+        vec![vec![text("nothing to do"), done(StopReason::EndTurn)]],
+    ])));
+    let factory: sqwrt_core::AgentFactory = Arc::new(move |_, _, _| Ok(agent(children.lock().unwrap().pop_front().unwrap(), None).0));
+    let def = AgentDef { name: "general-purpose".into(), description: "any".into(), prompt: String::new(), tools: None, model: None, source: "built-in" };
+    a.tools.register(Arc::new(TaskTool::new(vec![def], factory)));
+    a.mode = Mode::Bypass;
+    let (tx, mut rx) = unbounded_channel();
+    let s = a.spawn(tx, None);
+    next(&mut rx).await;
+    s.ops.send(Op::UserInput { text: "go".into(), images: vec![] }).unwrap();
+    loop {
+        let ev = tokio::time::timeout(Duration::from_secs(10), rx.recv()).await.expect("stuck").unwrap();
+        if ev.session == s.id && matches!(ev.kind, EventKind::TurnComplete | EventKind::TurnAborted { .. }) {
+            break;
+        }
+    }
+    let reqs = requests.lock().unwrap();
+    let result = |i: usize| match &reqs[i].messages.last().unwrap().content[0] {
+        ContentBlock::ToolResult { content, .. } => content.clone(),
+        other => panic!("{other:?}"),
+    };
+    let wrote = result(1);
+    assert!(wrote.starts_with("wrote b.txt") && wrote.contains("b.txt | 1 +") && wrote.contains("git apply"), "{wrote}");
+    assert!(!repo.join("b.txt").exists(), "the folder is untouched");
+    let looked = result(2);
+    assert!(looked.contains("changed nothing; its worktree is gone"), "{looked}");
+    let left: Vec<_> = std::fs::read_dir(repo.join(".sqwrt/worktrees")).unwrap().flatten().map(|e| e.file_name()).collect();
+    assert_eq!(left.len(), 2, "the one with changes and the .gitignore: {left:?}");
+    let _ = std::fs::remove_dir_all(&repo);
+}

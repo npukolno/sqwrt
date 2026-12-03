@@ -6,6 +6,7 @@ mod held;
 mod sandbox;
 mod shells;
 mod web;
+pub mod worktree;
 
 pub use held::{TOOL_SEARCH, ToolSearch};
 pub use sandbox::Sandbox;

@@ -336,6 +336,13 @@ task's card while it works and fold into it when done; its approvals come
 to you as usual, and the permission mode, interrupts and "always allow"
 carry over. Subagents cannot start subagents.
 
+Subagents that change files at the same time get `isolation: "worktree"`:
+each works in a git worktree of its own under `.sqwrt/worktrees/` (kept out
+of the project's status), made from the files as they are, uncommitted
+changes to tracked files included. One that changed nothing leaves no
+trace; one that did leaves its worktree and branch, and its report ends in
+a diffstat and the command that applies its changes to the folder.
+
 Two are built in: `general-purpose` and the read-only `explore`. Define
 more as Markdown files in `.sqwrt/agents/` or `$SQWRT_HOME/agents/` (Claude
 Code's `.claude/agents/` work too): frontmatter `name`, `description`,
