@@ -98,6 +98,29 @@ impl Default for Servers {
 struct File {
     #[serde(default)]
     sandbox: Settings,
+    #[serde(default)]
+    lsp: Lsp,
+}
+
+#[derive(Deserialize)]
+#[serde(default)]
+struct Lsp {
+    enabled: bool,
+}
+
+impl Default for Lsp {
+    fn default() -> Self {
+        Self { enabled: true }
+    }
+}
+
+/// Whether language servers check what the agent writes:
+/// `{"lsp": {"enabled": false}}` in settings.json turns them off.
+pub fn lsp(home: &Path) -> bool {
+    std::fs::read_to_string(home.join("settings.json"))
+        .ok()
+        .and_then(|t| serde_json::from_str::<File>(&t).ok())
+        .is_none_or(|f| f.lsp.enabled)
 }
 
 /// Why there is no sandbox, when there is none.

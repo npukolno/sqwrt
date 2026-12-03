@@ -3,6 +3,7 @@
 
 pub mod builtin;
 mod held;
+pub mod lsp;
 mod sandbox;
 mod shells;
 mod web;
@@ -51,11 +52,22 @@ pub struct ToolContext {
     /// Commands started with `background: true`; they die with the last
     /// clone, that is with the session.
     pub shells: Arc<Shells>,
+    /// The language servers that check what is written; None for none.
+    pub lsp: Option<Arc<lsp::Lsp>>,
 }
 
 impl ToolContext {
     pub fn new(cwd: impl Into<PathBuf>) -> Self {
-        Self { cwd: cwd.into(), session: None, sandbox: None, shells: Arc::default() }
+        Self { cwd: cwd.into(), session: None, sandbox: None, shells: Arc::default(), lsp: None }
+    }
+
+    /// What a language server finds wrong in `path` now that it holds
+    /// `text`, to go after a tool's result; empty for nothing.
+    pub async fn diagnostics(&self, path: &std::path::Path, text: &str, shown_as: &str) -> String {
+        match &self.lsp {
+            Some(lsp) => lsp.check(path, text, shown_as).await,
+            None => String::new(),
+        }
     }
 }
 

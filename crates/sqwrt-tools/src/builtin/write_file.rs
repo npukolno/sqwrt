@@ -53,7 +53,8 @@ impl Tool for WriteFile {
             match tokio::fs::write(&path, &input.content).await {
                 Ok(()) => {
                     let verb = if existed { "overwrote" } else { "created" };
-                    ToolOutput::ok(format!("{verb} {} ({} lines)", input.path, input.content.lines().count()))
+                    let found = ctx.diagnostics(&path, &input.content, &input.path).await;
+                    ToolOutput::ok(format!("{verb} {} ({} lines){found}", input.path, input.content.lines().count()))
                 }
                 Err(e) => ToolOutput::err(format!("{}: {e}", path.display())),
             }

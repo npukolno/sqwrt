@@ -55,10 +55,11 @@ impl Tool for Edit {
                 Err(e) => return ToolOutput::err(format!("{}: {e}", path.display())),
             };
             match apply(&text, &input.old_string, &input.new_string, input.replace_all) {
-                Ok((new, count)) => match tokio::fs::write(&path, new).await {
+                Ok((new, count)) => match tokio::fs::write(&path, &new).await {
                     Ok(()) => {
                         let s = if count == 1 { "" } else { "s" };
-                        ToolOutput::ok(format!("edited {}: {count} replacement{s}", input.path))
+                        let found = ctx.diagnostics(&path, &new, &input.path).await;
+                        ToolOutput::ok(format!("edited {}: {count} replacement{s}{found}", input.path))
                     }
                     Err(e) => ToolOutput::err(format!("{}: {e}", path.display())),
                 },

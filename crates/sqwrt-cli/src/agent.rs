@@ -203,19 +203,31 @@ pub fn sandbox(store: &Store, cwd: &std::path::Path) -> Result<Arc<Sandbox>, Off
     crate::sandbox::setup(store.dir(), cwd).map(Arc::new)
 }
 
-/// What sessions of one folder share: MCP connections, hooks, the sandbox.
+/// What sessions of one folder share: MCP connections, hooks, the
+/// sandbox, the language servers.
 #[derive(Clone)]
 pub struct Shared {
     pub mcp: Arc<Mcp>,
     pub hooks: Arc<HookRunner>,
     pub sandbox: Option<Arc<Sandbox>>,
+    pub lsp: Option<Arc<sqwrt_tools::lsp::Lsp>>,
 }
 
 impl Shared {
     pub fn new(store: &Store, cwd: &std::path::Path) -> Self {
         let sandbox = sandbox(store, cwd).ok();
-        Self { mcp: mcp(store, cwd, sandbox.as_deref()), hooks: hooks(store, cwd), sandbox }
+        Self { mcp: mcp(store, cwd, sandbox.as_deref()), hooks: hooks(store, cwd), lsp: lsp(store, sandbox.as_deref()), sandbox }
     }
+}
+
+/// The language servers that check what the agent writes, unless the
+/// settings turn them off. They build the project, so they run as confined
+/// as MCP servers; tests start none of this machine's.
+pub fn lsp(store: &Store, sandbox: Option<&Sandbox>) -> Option<Arc<sqwrt_tools::lsp::Lsp>> {
+    (!cfg!(test) && crate::sandbox::lsp(store.dir())).then(|| {
+        let confine = sandbox.and_then(|s| crate::sandbox::servers(store.dir(), s));
+        sqwrt_tools::lsp::Lsp::new(confine.map(|c| c.sandbox))
+    })
 }
 
 pub fn build(resolver: Arc<StoreResolver>, shared: &Shared, model_ref: &str, cwd: PathBuf) -> Result<Agent> {
@@ -320,6 +332,7 @@ fn assemble(
     }
     let mut ctx = ToolContext::new(cwd);
     ctx.sandbox = shared.sandbox.clone();
+    ctx.lsp = shared.lsp.clone();
     Agent {
         provider,
         model,
@@ -391,6 +404,7 @@ mod tests {
             mcp: Mcp::with_servers(vec![], vec![], &cwd),
             hooks: Arc::new(HookRunner::load(&dir.join("no-hooks"), &dir.join("no-project"))),
             sandbox: None,
+            lsp: None,
         };
 
         let agent = build(Arc::new(StoreResolver::new(store.clone())), &shared, "p/m", cwd.clone()).unwrap();

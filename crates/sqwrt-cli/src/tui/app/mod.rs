@@ -365,6 +365,8 @@ pub struct App {
     pub hooks: Arc<HookRunner>,
     /// The sandbox commands run in, or why there is none.
     pub sandbox: Result<Arc<sqwrt_tools::Sandbox>, crate::sandbox::Off>,
+    /// Language servers of this folder, shared by every session.
+    lsp: Option<Arc<sqwrt_tools::lsp::Lsp>>,
     /// Failed servers already reported, so each failure is told once.
     mcp_failed: Vec<String>,
     /// How tool calls get permission; shift+tab cycles it.
@@ -467,6 +469,7 @@ impl App {
         // Tests run without one: the probe would start the test binary.
         let sandbox = if cfg!(test) { Err(crate::sandbox::Off::Disabled) } else { agent::sandbox(&store, &cwd) };
         let mcp = agent::mcp(&store, &cwd, sandbox.as_deref().ok());
+        let lsp = agent::lsp(&store, sandbox.as_deref().ok());
         let input = Input::with_history(store.dir().join("history.jsonl"));
         let mut app = Self {
             store,
@@ -499,6 +502,7 @@ impl App {
             mcp,
             hooks,
             sandbox,
+            lsp,
             mcp_failed: Vec::new(),
             mode: if yolo { Mode::Bypass } else { Mode::Default },
             yolo,
@@ -567,7 +571,7 @@ impl App {
     }
 
     fn shared(&self) -> agent::Shared {
-        agent::Shared { mcp: self.mcp.clone(), hooks: self.hooks.clone(), sandbox: self.sandbox.clone().ok() }
+        agent::Shared { mcp: self.mcp.clone(), hooks: self.hooks.clone(), sandbox: self.sandbox.clone().ok(), lsp: self.lsp.clone() }
     }
 
     #[cfg(test)]

@@ -51,6 +51,10 @@ impl Tool for ReadFile {
                 Err(e) => return ToolOutput::err(format!("invalid input: {e}")),
             };
             let path = ctx.cwd.join(&input.path);
+            // A file read is often a file about to be edited.
+            if let Some(lsp) = &ctx.lsp {
+                lsp.warm(&path);
+            }
             let bytes = match tokio::fs::read(&path).await {
                 Ok(b) => b,
                 Err(e) => return ToolOutput::err(format!("{}: {e}", path.display())),

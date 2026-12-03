@@ -125,6 +125,16 @@ bell) once it needs an answer or is done.
 The model reads with `read_file`, `glob` and `grep`, changes files with
 `edit` and `write_file`, runs commands with `bash`, and has a few more:
 
+- After `edit` and `write_file` the file goes to the language server an
+  editor would run for it, when it is installed (rust-analyzer,
+  typescript-language-server, basedpyright or pyright or pylsp, gopls,
+  clangd), and the errors it reports come back with the result, so the
+  model fixes them before it moves on. A server starts the first time a
+  file of its language and project is read or written, runs confined like
+  an MCP server (it builds the project) and lives as long as the folder's
+  sessions; one that has said nothing within four seconds holds nothing
+  up. `{"lsp": {"enabled": false}}` in settings.json turns them off.
+
 - `bash` with `"background": true` starts a dev server, a watcher or a long
   build and returns an id such as `shell_1` at once. `bash_output` reads
   what it printed since the last look, and its exit code once it ends;
