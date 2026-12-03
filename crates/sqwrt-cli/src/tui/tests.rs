@@ -303,10 +303,10 @@ async fn usage_meters_each_signed_in_plan_and_asks_again_on_r() {
     key(&mut app, KeyCode::Enter);
     assert!(screen(&mut app).contains("asking…"));
 
-    let premium = Limit { name: "Premium requests".into(), used: 90.0, resets_at: None, note: Some("30 of 300 left".into()) };
+    let premium = Limit { name: "Premium requests".into(), used: 90.0, resets_at: None, ends: false, note: Some("30 of 300 left".into()), shared: vec![] };
     app.on_bg(Bg::Usage { provider: "openrouter".into(), answers: vec![("octo".into(), Ok(Some(Usage { plan: Some("Copilot Pro".into()), limits: vec![premium] })))] });
     let s = screen(&mut app);
-    assert!(s.contains("Copilot Pro · octo") && s.contains("90%  Premium requests") && s.contains("30 of 300 left"), "{s}");
+    assert!(s.contains("GitHub Copilot plan · octo") && s.contains("Premium requests") && s.contains("30 of 300 left") && s.contains("░   90%"), "{s}");
 
     key(&mut app, KeyCode::Char('r'));
     assert!(screen(&mut app).contains("asking…"), "r asks again");

@@ -564,7 +564,8 @@ switches. Tokens renew by themselves, also across several sqwrt processes.
 share used and when it starts over, read the way the vendor's own client
 reads it: Claude Code's `/usage` (the 5-hour session and the weekly limits),
 Copilot's premium requests, Antigravity's model quotas (models that share
-one are one bar), Kiro's credits and Kimi Code's windows. ChatGPT gives apps
+one are one bar), Kiro's credits with its trial and bonus credits until
+they end, and Kimi Code's windows. ChatGPT gives apps
 that use a plan no figures, so its row only opens
 [ChatGPT usage settings](https://chatgpt.com/settings/usage), and shows the
 rate limit the last answer's headers told when they did. `/stats` (→ in the

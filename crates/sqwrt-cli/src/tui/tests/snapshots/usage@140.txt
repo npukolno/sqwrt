@@ -1,27 +1,32 @@
                                                                                                            ╭──────────────────────────────╮
       ▄██▄       ▄█▀▀▀▀ ▄█▀▀█▄ ██   ██ ██▀▀█▄ ▀▀██▀▀                                                       │ new session                  │
-    ▄██████▄      ▀▀▀█▄ ██  ██ ██ █ ██ ██▀██    ██                                                         │ started just now             │
-    ▀██████▀     ▄▄▄▄█▀ ▀█▄▀█▄ ▀██▀██▀ ██  ██   ██    vX.Y.Z                                               │                              │
-                                                                                                           │ Context                      │
-  or/claude · /tmp/sqwrt-snapshots/usage/project                                                           │ nothing sent yet             │
-  /help for commands · ctrl+k goes anywhere                                                                │                              │
-                                  ╭ usage ────────────────────────────────────────────────────────── esc ╮ │                              │
-                                  │                                                                      │ │                              │
-                                  │  Limits 3   Activity                                                 │ │                              │
-                                  │                                                                      │ │                              │
-                                  │                                                                      │ │                              │
+    ▄██████▄      ▀▀▀█▄ ██  ██ ██ ╭ usage ────────────────────────────────────────────────────────── esc ╮ │ started just now             │
+    ▀██████▀     ▄▄▄▄█▀ ▀█▄▀█▄ ▀██│                                                                      │ │                              │
+                                  │  Limits 4   Activity                                                 │ │ Context                      │
+  or/claude · /tmp/sqwrt-snapshots│                                                                      │ │ nothing sent yet             │
+  /help for commands · ctrl+k goes│                                                                      │ │                              │
                                   │  Claude · Acme · me@x.com                                            │ │                              │
-                                  │  › ━━━━━━━─────────  42%  5-hour session       resets in 2h 13m      │ │                              │
-                                  │    ━━━━━━━━━━━━━───  81%  Weekly · all models  resets in 4d 3h       │ │                              │
-                                  │    ━───────────────  <1%  Weekly · Opus                              │ │                              │
+                                  │  › 5-hour session                                  resets in 2h 13m  │ │                              │
+                                  │    ████████████████████████▍░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░   42%  │ │                              │
+                                  │    Weekly · all models                              resets in 4d 3h  │ │                              │
+                                  │    ███████████████████████████████████████████████░░░░░░░░░░░   81%  │ │                              │
+                                  │    Weekly · Opus                                                     │ │                              │
+                                  │    ▎░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░   <1%  │ │                              │
                                   │                                                                      │ │                              │
                                   │  Google AI Pro · me@gmail.com                                        │ │                              │
-                                  │    ━━━━━━━━━━━━━━━━ 100%  Claude Opus 5  resets in 3h                │ │                              │
-                                  │    ━━━━────────────  25%  Gemini models  resets in 6d                │ │                              │
+                                  │    Claude Opus 5                                       resets in 3h  │ │                              │
+                                  │    ██████████████████████████████████████████████████████████  100%  │ │                              │
+                                  │    Gemini models                                       resets in 6d  │ │                              │
+                                  │    ██████████████▌░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░   25%  │ │                              │
+                                  │                                                                      │ │                              │
+                                  │  Kiro Free · Google · me@kiro.dev                                    │ │                              │
+                                  │    Credits                 0 of 50 credits used · resets in 28d 10h  │ │                              │
+                                  │    ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░    0%  │ │                              │
+                                  │    Bonus · kiroween26   2,814.1 of 4,000 credits used · ends in 29d  │ │                              │
+                                  │    ████████████████████████████████████████▊░░░░░░░░░░░░░░░░░   70%  │ │                              │
                                   │                                                                      │ │                              │
                                   │  ChatGPT plan · me@x.com                                             │ │                              │
-                                  │    the vendor gives apps no figures · enter opens its page           │ │                              │
-                                  │                                                                      │ │                              │
+                                  │    the vendor gives apps no figures            enter opens its page  │ │                              │
                                   │                                                                      │ │                              │
                                   │                                                                      │ │                              │
                                   │                                                                      │ │                              │
@@ -29,12 +34,7 @@
                                   │                                                                      │ │                              │
                                   │  as each vendor's own client shows it                                │ │                              │
                                   │  enter the vendor's usage page · r ask again · f filter · ← → tabs   │ │                              │
-                                  │                                                                      │ │                              │
-                                  ╰──────────────────────────────────────────────────────────────────────╯ │                              │
-                                                                                                           │                              │
-                                                                                                           │                              │
-                                                                                                           │                              │
- ╭───────────────────────────────────────────────────────────────────────────────────────────────────────╮ │                              │
- │ › ask anything  ·  / for commands                                                                     │ │                              │
+ ╭────────────────────────────────│                                                                      │ │                              │
+ │ › ask anything  ·  / for comman╰──────────────────────────────────────────────────────────────────────╯ │                              │
  ╰───────────────────────────────────────────────────────────────────────────────────────────────────────╯ ╰──────────────────────────────╯
   /help · shift+tab mode                                                                                                         or/claude

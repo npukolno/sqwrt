@@ -19,6 +19,8 @@ use super::{screen, tabs, wrap};
 const WIDTH: u16 = 72;
 /// A screen of tabs is this tall whatever its tabs hold, when it fits.
 const SCREEN_HEIGHT: u16 = 26;
+/// The usage screen's meters take two lines each, and its grid of days eight.
+const USAGE_HEIGHT: u16 = 36;
 const MODEL_ROWS: usize = 14;
 /// Form labels are padded to this many cells.
 const LABEL: usize = 7;
@@ -45,7 +47,8 @@ pub fn draw(f: &mut Frame, app: &App, area: Rect, hits: &mut Hits) -> Option<Rec
         Overlay::Palette(p) => (plain("go to"), palette(p, inner_w)),
         Overlay::Screen(s) => {
             // Border and padding, top and bottom.
-            let height = SCREEN_HEIGHT.min(area.height.saturating_sub(2)).saturating_sub(4) as usize;
+            let tall = if s.kind == screen::Kind::Usage { USAGE_HEIGHT } else { SCREEN_HEIGHT };
+            let height = tall.min(area.height.saturating_sub(2)).saturating_sub(4) as usize;
             let page = tabs::page(app, s, inner_w);
             (plain(s.kind.title()), screen::body(s, &page, &tabs::counts(app, s), inner_w, height))
         }

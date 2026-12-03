@@ -186,11 +186,18 @@ pub struct Row {
     pub cells: Vec<Cell>,
     /// Dim, at the right edge.
     pub tag: String,
+    /// More lines of the same row under it, like a meter.
+    pub under: Vec<Line<'static>>,
 }
 
 impl Row {
     pub fn new(target: Target, cells: Vec<Cell>) -> Self {
-        Self { target, lead: Vec::new(), cells, tag: String::new() }
+        Self { target, lead: Vec::new(), cells, tag: String::new(), under: Vec::new() }
+    }
+
+    pub fn under(mut self, lines: Vec<Line<'static>>) -> Self {
+        self.under = lines;
+        self
     }
 
     pub fn tag(mut self, tag: impl Into<String>) -> Self {
@@ -507,15 +514,25 @@ pub fn body(s: &Screen, page: &Page, counts: &[Option<usize>], width: usize, hei
     // Scroll no further than keeps the selected row, and the heading of a
     // section's first row, in view.
     let at = lines.iter().position(|(_, row)| *row == Some(list.selected)).unwrap_or(0);
+    // A row of more than one line is in view whole.
+    let end = lines.iter().rposition(|(_, row)| *row == Some(list.selected)).unwrap_or(at);
     let from = if at > 0 && lines[at - 1].1.is_none() { at - 1 } else { at };
     let mut top = list.top.get().min(from).min(lines.len().saturating_sub(room));
-    if at >= top + room {
-        top = at + 1 - room;
+    if end >= top + room {
+        top = (end + 1 - room).min(at);
+    }
+    // Nor does one start in the middle of a row.
+    while top > 0 && top < at && lines[top].1.is_some() && lines[top].1 == lines[top - 1].1 {
+        top += 1;
     }
     list.top.set(top);
     let shown = lines.len().min(top + room) - top;
     // Rows out of view are counted on the blank lines around the list.
-    let hidden = |part: &[(Line<'static>, Option<usize>)]| part.iter().filter(|(_, row)| row.is_some()).count();
+    let hidden = |part: &[(Line<'static>, Option<usize>)]| {
+        let mut rows: Vec<usize> = part.iter().filter_map(|(_, row)| *row).collect();
+        rows.dedup();
+        rows.len()
+    };
     let (above, below) = (hidden(&lines[..top]), hidden(&lines[top + shown..]));
     if above > 0 {
         *b.lines.last_mut().expect("the blank line") = Line::from(dim(format!("  ↑ {above} more")));
@@ -587,6 +604,7 @@ fn list_lines(page: &Page, selected: usize, width: usize) -> Vec<(Line<'static>,
                 spans.push(dim(format!("  {}", r.tag)));
             }
             out.push((Line::from(spans), Some(i)));
+            out.extend(r.under.iter().map(|l| (l.clone(), Some(i))));
             i += 1;
         }
     }

@@ -1,30 +1,30 @@
 
-      ▄██▄       ▄█▀▀▀▀ ▄█▀▀█▄ ██   ██ ██▀▀█▄ ▀▀██▀▀
-    ▄████╭ usage ────────────────────────────────────────────────────────── esc ╮
-    ▀████│                                                                      │
-         │  Limits 3   Activity                                                 │
+      ▄██╭ usage ────────────────────────────────────────────────────────── esc ╮
+    ▄████│                                                                      │
+    ▀████│  Limits 4   Activity                                                 │
+         │                                                                      │
   or/clau│                                                                      │
-  /help f│                                                                      │
-         │  Claude · Acme · me@x.com                                            │
-         │  › ━━━━━━━─────────  42%  5-hour session       resets in 2h 13m      │
-         │    ━━━━━━━━━━━━━───  81%  Weekly · all models  resets in 4d 3h       │
-         │    ━───────────────  <1%  Weekly · Opus                              │
+  /help f│  Claude · Acme · me@x.com                                            │
+         │  › 5-hour session                                  resets in 2h 13m  │
+         │    ████████████████████████▍░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░   42%  │
+         │    Weekly · all models                              resets in 4d 3h  │
+         │    ███████████████████████████████████████████████░░░░░░░░░░░   81%  │
+         │    Weekly · Opus                                                     │
+         │    ▎░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░   <1%  │
          │                                                                      │
          │  Google AI Pro · me@gmail.com                                        │
-         │    ━━━━━━━━━━━━━━━━ 100%  Claude Opus 5  resets in 3h                │
-         │    ━━━━────────────  25%  Gemini models  resets in 6d                │
+         │    Claude Opus 5                                       resets in 3h  │
+         │    ██████████████████████████████████████████████████████████  100%  │
+         │    Gemini models                                       resets in 6d  │
+         │    ██████████████▌░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░   25%  │
          │                                                                      │
-         │  ChatGPT plan · me@x.com                                             │
-         │    the vendor gives apps no figures · enter opens its page           │
-         │                                                                      │
-         │                                                                      │
-         │                                                                      │
-         │                                                                      │
+         │  Kiro Free · Google · me@kiro.dev                                    │
+         │    Credits                 0 of 50 credits used · resets in 28d 10h  │
+         │    ↓ 3 more                                                          │
          │  claude · claude.ai/settings/usage · asked just now                  │
          │                                                                      │
          │  as each vendor's own client shows it                                │
-         │  enter the vendor's usage page · r ask again · f filter · ← → tabs   │
- ╭───────│                                                                      │───────╮
- │ › ask ╰──────────────────────────────────────────────────────────────────────╯       │
- ╰──────────────────────────────────────────────────────────────────────────────────────╯
+ ╭───────│  enter the vendor's usage page · r ask again · f filter · ← → tabs   │───────╮
+ │ › ask │                                                                      │       │
+ ╰───────╰──────────────────────────────────────────────────────────────────────╯───────╯
   /help · shift+tab mode                                                       or/claude

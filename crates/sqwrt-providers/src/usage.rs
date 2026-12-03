@@ -21,15 +21,26 @@ pub struct Limit {
     pub name: String,
     /// How much of it is used, in percent.
     pub used: f64,
-    /// Unix seconds when it starts over, when the vendor says.
+    /// Unix seconds when it starts over, or for one that `ends`, when it is
+    /// gone; when the vendor says.
     pub resets_at: Option<u64>,
-    /// More about it: the amount in the vendor's units, or what shares it.
+    /// It does not start over: a bonus or a trial that runs out.
+    pub ends: bool,
+    /// The amount in the vendor's units: `120 of 300 left`.
     pub note: Option<String>,
+    /// What shares it, when it is shared: the models of one quota.
+    pub shared: Vec<String>,
 }
 
 impl Limit {
     pub(crate) fn new(name: impl Into<String>, used: f64, resets_at: Option<u64>) -> Self {
-        Self { name: name.into(), used: used.clamp(0.0, 100.0), resets_at, note: None }
+        Self { name: name.into(), used: used.clamp(0.0, 100.0), resets_at, ends: false, note: None, shared: Vec::new() }
+    }
+
+    /// One that is gone at `resets_at` rather than starting over.
+    pub(crate) fn ending(mut self) -> Self {
+        self.ends = true;
+        self
     }
 
     pub(crate) fn note(mut self, note: impl Into<String>) -> Self {

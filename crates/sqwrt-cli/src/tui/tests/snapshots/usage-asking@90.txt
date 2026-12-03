@@ -1,14 +1,16 @@
 
-      ▄██▄       ▄█▀▀▀▀ ▄█▀▀█▄ ██   ██ ██▀▀█▄ ▀▀██▀▀
-    ▄████╭ usage ────────────────────────────────────────────────────────── esc ╮
-    ▀████│                                                                      │
-         │  Limits 3   Activity                                                 │
+      ▄██╭ usage ────────────────────────────────────────────────────────── esc ╮
+    ▄████│                                                                      │
+    ▀████│  Limits 4   Activity                                                 │
+         │                                                                      │
   or/clau│                                                                      │
-  /help f│                                                                      │
-         │  Claude · Acme · me@x.com                                            │
+  /help f│  Claude · Acme · me@x.com                                            │
          │    ⣾ asking…                                                         │
          │                                                                      │
          │  Google AI Pro · me@gmail.com                                        │
+         │    ⣾ asking…                                                         │
+         │                                                                      │
+         │  Kiro Free · Google · me@kiro.dev                                    │
          │    ⣾ asking…                                                         │
          │                                                                      │
          │  ChatGPT plan · me@x.com                                             │
@@ -21,10 +23,8 @@
          │                                                                      │
          │                                                                      │
          │                                                                      │
-         │                                                                      │
          │  as each vendor's own client shows it                                │
-         │  f filter · ← → tabs · esc close                                     │
- ╭───────│                                                                      │───────╮
- │ › ask ╰──────────────────────────────────────────────────────────────────────╯       │
- ╰──────────────────────────────────────────────────────────────────────────────────────╯
+ ╭───────│  f filter · ← → tabs · esc close                                     │───────╮
+ │ › ask │                                                                      │       │
+ ╰───────╰──────────────────────────────────────────────────────────────────────╯───────╯
   /help · shift+tab mode                                                       or/claude

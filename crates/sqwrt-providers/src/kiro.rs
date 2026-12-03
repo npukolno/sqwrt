@@ -834,7 +834,10 @@ pub async fn usage(http: &reqwest::Client, t: &KiroToken) -> Result<Usage, LlmEr
 /// `{"nextDateReset": 1785542400.0, "subscriptionInfo": {"subscriptionTitle":
 /// "KIRO POWER"}, "usageBreakdownList": [{"displayNamePlural": "Credits",
 /// "currentUsageWithPrecision": 3733.89, "usageLimitWithPrecision": 10000.0,
-/// "freeTrialInfo": {…}}]}`.
+/// "freeTrialInfo": {…}, "bonuses": [{"displayName": "kiroween26",
+/// "currentUsage": 2814.1, "usageLimit": 4000.0, "expiresAt": …,
+/// "status": "ACTIVE"}]}]}`. The month's credits come first, then what
+/// trials and bonus codes add until they run out.
 fn limits(v: &Value) -> Usage {
     let reset = usage::number(&v["nextDateReset"]).map(|n| n as u64);
     let mut out = Vec::new();
@@ -846,12 +849,17 @@ fn limits(v: &Value) -> Usage {
             let note = format!("{} of {} {} used", usage::amount(used), usage::amount(of), unit.to_lowercase());
             Some(Limit::new(name, used * 100.0 / of, resets_at).note(note))
         };
+        out.extend(counted(b, unit.to_owned(), usage::number(&b["nextDateReset"]).map(|n| n as u64).or(reset)));
         let trial = &b["freeTrialInfo"];
         if trial["freeTrialStatus"].as_str() == Some("ACTIVE") {
             let ends = usage::number(&trial["freeTrialExpiry"]).map(|n| n as u64);
-            out.extend(counted(trial, format!("Free trial {}", unit.to_lowercase()), ends));
+            out.extend(counted(trial, "Free trial".to_owned(), ends).map(Limit::ending));
         }
-        out.extend(counted(b, unit.to_owned(), usage::number(&b["nextDateReset"]).map(|n| n as u64).or(reset)));
+        for bonus in b["bonuses"].as_array().into_iter().flatten().filter(|x| x["status"].as_str().is_none_or(|s| s == "ACTIVE")) {
+            let name = bonus["displayName"].as_str().or_else(|| bonus["bonusCode"].as_str()).unwrap_or("bonus");
+            let ends = usage::number(&bonus["expiresAt"]).map(|n| n as u64);
+            out.extend(counted(bonus, format!("Bonus · {name}"), ends).map(Limit::ending));
+        }
     }
     let plan = v["subscriptionInfo"]["subscriptionTitle"].as_str().filter(|p| !p.is_empty()).map(titlecase);
     Usage { plan, limits: out }
@@ -1724,11 +1732,19 @@ mod tests {
                 "displayName": "Credit", "displayNamePlural": "Credits",
                 "currentUsageWithPrecision": 3733.89, "usageLimitWithPrecision": 10000.0,
                 "freeTrialInfo": { "freeTrialStatus": "EXPIRED", "currentUsage": 50, "usageLimit": 50 },
+                "bonuses": [
+                    { "bonusCode": "kiroween26-0d6067eb9d31", "displayName": "kiroween26", "currentUsage": 2814.1, "usageLimit": 4000.0,
+                      "expiresAt": 1_798_790_400.0, "status": "ACTIVE" },
+                    { "displayName": "spent", "currentUsage": 10, "usageLimit": 10, "status": "EXPIRED" },
+                ],
             }],
         });
         let u = limits(&v);
         assert_eq!(u.plan.as_deref(), Some("Kiro Power"));
-        let read: Vec<_> = u.limits.iter().map(|l| (l.name.as_str(), (l.used * 100.0).round() / 100.0, l.resets_at, l.note.as_deref())).collect();
-        assert_eq!(read, [("Credits", 37.34, Some(1_796_083_200), Some("3,733.9 of 10,000 credits used"))], "an ended trial is no limit");
+        let read: Vec<_> = u.limits.iter().map(|l| (l.name.as_str(), (l.used * 100.0).round() / 100.0, l.resets_at, l.ends, l.note.as_deref())).collect();
+        assert_eq!(read, [
+            ("Credits", 37.34, Some(1_796_083_200), false, Some("3,733.9 of 10,000 credits used")),
+            ("Bonus · kiroween26", 70.35, Some(1_798_790_400), true, Some("2,814.1 of 4,000 credits used")),
+        ], "an ended trial or bonus is no limit");
     }
 }

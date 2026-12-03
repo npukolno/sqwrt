@@ -40,8 +40,8 @@ fn span(s: u64) -> String {
 
 /// Each signed-in account, with a meter for every limit its vendor told.
 pub fn limits(app: &App, width: usize) -> Page {
-    let bar = if width >= 60 { 16 } else { 10 };
     let now = now();
+    let narrow = width < 60;
     let current = app.model.as_deref().and_then(|m| m.split('/').next());
     let mut sections: Vec<Section> = app
         .plans
@@ -56,9 +56,20 @@ pub fn limits(app: &App, width: usize) -> Page {
                         .limits
                         .iter()
                         .enumerate()
-                        .map(|(n, l)| meter(Target::Limit(i, Some(n)), &l.name, l.used, l.resets_at.map(|at| at.saturating_sub(now)), bar))
+                        .map(|(n, l)| {
+                            let when = l.resets_at.map(|at| {
+                                let (verb, s) = (if l.ends { "ends" } else { "resets" }, at.saturating_sub(now));
+                                match (s, narrow) {
+                                    (0, _) => format!("{verb} now"),
+                                    (s, true) => format!("in {}", span(s)),
+                                    (s, false) => format!("{verb} in {}", span(s)),
+                                }
+                            });
+                            let info = [l.note.clone(), when].into_iter().flatten().collect::<Vec<_>>().join(" · ");
+                            meter(Target::Limit(i, Some(n)), &l.name, l.used, info, width)
+                        })
                         .collect();
-                    (u.plan.clone().unwrap_or_else(|| p.plan.clone()), rows, "it names no limits".to_owned())
+                    (p.plan.clone(), rows, "it names no limits".to_owned())
                 }
                 Answer::Silent => {
                     // What the last answer's headers said is all there is to go by.
@@ -67,8 +78,8 @@ pub fn limits(app: &App, width: usize) -> Page {
                         .flatten()
                         .and_then(|l| l.percent_left());
                     let row = match used {
-                        Some(left) => meter(Target::Limit(i, None), "Rate limit · last answer", 100.0 - f64::from(left), None, bar),
-                        None => Row::new(Target::Limit(i, None), vec![Cell::dim("the vendor gives apps no figures · enter opens its page")]),
+                        Some(left) => meter(Target::Limit(i, None), "Rate limit", 100.0 - f64::from(left), "as the last answer said".into(), width),
+                        None => Row::new(Target::Limit(i, None), vec![Cell::dim("the vendor gives apps no figures")]).tag("enter opens its page"),
                     };
                     (p.plan.clone(), vec![row], String::new())
                 }
@@ -83,33 +94,48 @@ pub fn limits(app: &App, width: usize) -> Page {
     Page { sections, about: "as each vendor's own client shows it", ..Default::default() }
 }
 
-/// A limit's row: how much is used as a bar and a share, and when it starts over.
-fn meter(target: Target, name: &str, used: f64, resets_in: Option<u64>, width: usize) -> Row {
+/// A limit's row: its name and what it says beside it, and under them a
+/// bar of how much is used, as wide as the list.
+fn meter(target: Target, name: &str, used: f64, info: String, width: usize) -> Row {
     let style = theme::fg(match used {
         u if u >= 90.0 => ERR,
         u if u >= 70.0 => ACCENT,
-        _ => TEXT,
+        _ => OK,
     });
-    // Anything used shows, and only all of it fills the bar.
-    let filled = ((used / 100.0 * width as f64).round() as usize).clamp(usize::from(used > 0.0), if used < 100.0 { width - 1 } else { width });
-    let lead = vec![Span::styled("━".repeat(filled), style), dim("─".repeat(width - filled)), Span::raw(" ")];
     let share = if used > 0.0 && used < 1.0 { "<1%".to_owned() } else { format!("{used:.0}%") };
-    // A narrow screen has room for when, not for saying so.
-    let says = if width >= 16 { "resets " } else { "" };
-    let resets = resets_in.map_or(String::new(), |s| if s == 0 { format!("{says}now") } else { format!("{says}in {}", span(s)) });
-    Row::new(target, vec![Cell::Text(format!("{share:>4}"), style), Cell::Name(name.to_owned()), Cell::dim(resets)]).lead(lead)
+    // The marker's room, then the bar, then the share.
+    let room = width.saturating_sub(2 + 6).max(1);
+    let mut line = vec![Span::raw("  ")];
+    line.extend(bar(used, room, style));
+    line.push(Span::styled(format!(" {share:>5}"), style));
+    Row::new(target, vec![Cell::Name(name.to_owned())]).tag(info).under(vec![Line::from(line)])
+}
+
+/// `used` percent of `width` cells, to an eighth of a cell, on a dim track.
+/// Anything used shows, and only all of it fills the bar.
+fn bar(used: f64, width: usize, style: ratatui::style::Style) -> Vec<Span<'static>> {
+    let cells = width * 8;
+    let eighths = ((used / 100.0 * cells as f64).round() as usize).clamp(usize::from(used > 0.0), if used < 100.0 { cells - 1 } else { cells });
+    let (full, part) = (eighths / 8, eighths % 8);
+    let mut lit = "█".repeat(full);
+    if part > 0 {
+        lit.push([' ', '▏', '▎', '▍', '▌', '▋', '▊', '▉'][part]);
+    }
+    let rest = width - full - usize::from(part > 0);
+    vec![Span::styled(lit, style), Span::styled("░".repeat(rest), theme::fg(MUTED))]
 }
 
 /// What there is to say of a limit beyond its row.
 pub fn limit_detail(app: &App, account: usize, limit: Option<usize>, width: usize) -> Vec<Line<'static>> {
     let Some(p) = app.plans.accounts.get(account) else { return Vec::new() };
     let mut lines = Vec::new();
-    let note = match (&p.answer, limit) {
-        (Answer::Told(u), Some(n)) => u.limits.get(n).and_then(|l| l.note.clone()).map(|n| (n, theme::fg(TEXT))),
+    // Models that share a quota are named; an error is told whole.
+    let said = match (&p.answer, limit) {
+        (Answer::Told(u), Some(n)) => u.limits.get(n).filter(|l| !l.shared.is_empty()).map(|l| (format!("shared by {}", l.shared.join(", ")), theme::fg(TEXT))),
         (Answer::Failed(why), _) => Some((why.clone(), theme::fg(ERR))),
         _ => None,
     };
-    if let Some((text, style)) = note {
+    if let Some((text, style)) = said {
         lines.extend(wrap(Line::from(Span::styled(text, style)), width, 0).into_iter().take(DETAIL_LINES - 1));
     }
     let asked = app.plans.asked.map_or(String::new(), |t| format!(" · asked {}", crate::sessions::age(t.elapsed().as_secs())));

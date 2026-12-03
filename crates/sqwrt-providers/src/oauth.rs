@@ -1419,12 +1419,11 @@ pub(crate) async fn models(http: &reqwest::Client, base: &str, t: &OAuthToken, k
         if !status.is_success() {
             return Err(LlmError::Api { status: status.as_u16(), body: text.chars().take(300).collect() });
         }
-        // Copilot lists models its picker hides; those are not offered.
         let text = match kind {
             Kind::Copilot => {
                 let mut v: Value = serde_json::from_str(&text).map_err(|e| LlmError::Decode(e.to_string()))?;
                 if let Some(items) = v["data"].as_array_mut() {
-                    items.retain(|m| m["model_picker_enabled"].as_bool() != Some(false) && m["policy"]["state"] != "disabled");
+                    items.retain(copilot_offers);
                 }
                 v.to_string()
             }
@@ -1436,6 +1435,20 @@ pub(crate) async fn models(http: &reqwest::Client, base: &str, t: &OAuthToken, k
         (Ok(models), _) if !models.is_empty() => Ok(models),
         (Err(_), Kind::Cline) | (Ok(_), Kind::Cline) => Ok(listed(kind)),
         (result, _) => result,
+    }
+}
+
+/// Whether Copilot lets the account talk to a model of its list. A model
+/// the account has to turn on first says `policy.state: "disabled"`, one it
+/// may use says `"enabled"`; the rest are offered when the picker shows
+/// them. The picker flag alone is no guide: some plans hide every model
+/// from it, the ones they may use too.
+fn copilot_offers(m: &Value) -> bool {
+    let chat = m["capabilities"]["type"].as_str().is_none_or(|t| t == "chat");
+    chat && match m["policy"]["state"].as_str() {
+        Some("enabled") => true,
+        Some("disabled") => false,
+        _ => m["model_picker_enabled"].as_bool() != Some(false),
     }
 }
 

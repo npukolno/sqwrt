@@ -1,0 +1,24 @@
+
+  ╭ usage ────────────────────────────────────────── esc ╮
+  │                                                      │
+  │  Limits 4   Activity                                 │
+  │                                                      │
+  │    ↑ 3 more                                          │
+  │    Claude Opus 5                              in 3h  │
+  │    ██████████████████████████████████████████  100%  │
+  │    Gemini models                              in 6d  │
+  │    ██████████▌░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░   25%  │
+  │                                                      │
+  │  Kiro Free · Google · me@kiro.dev                    │
+  │    Credits        0 of 50 credits used · in 28d 10h  │
+  │    ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░    0%  │
+  │  › Bonus ·…  2,814.1 of 4,000 credits used · in 29d  │
+  │    █████████████████████████████▌░░░░░░░░░░░░   70%  │
+  │    ↓ 1 more                                          │
+  │  kiro · app.kiro.dev/account · asked just now        │
+  │                                                      │
+  │  as each vendor's own client shows it                │
+ ╭│  enter the vendor's usage page · r ask again         │╮
+ ││                                                      ││
+ ╰╰──────────────────────────────────────────────────────╯╯
+  /help · shift+tab mode                         or/claude

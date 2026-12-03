@@ -417,6 +417,7 @@ async fn usage() {
     let signed_in = [
         ("claude", sqwrt_providers::Protocol::Anthropic, "me@x.com", json!({ "type": "oauth", "service": "claude", "email": "me@x.com", "access_token": "t", "plan": "Claude · Acme" })),
         ("antigravity", sqwrt_providers::Protocol::Google, "me@gmail.com", json!({ "type": "google", "email": "me@gmail.com", "access_token": "t", "refresh_token": "r", "expires_at": 0, "project": "p", "tier": "Google AI Pro" })),
+        ("kiro", sqwrt_providers::Protocol::Kiro, "me@kiro.dev", json!({ "type": "kiro", "email": "me@kiro.dev", "auth": { "method": "social", "provider": "Google" }, "access_token": "t", "refresh_token": "r", "expires_at": 0, "profile_arn": "arn:aws:codewhisperer:us-east-1:1:profile/X", "plan_name": "Kiro Free" })),
         ("chatgpt", sqwrt_providers::Protocol::Responses, "me@x.com", json!({ "type": "chatgpt", "email": "me@x.com", "subject": "s", "client_id": "c", "id_token": "x.e30.y", "access_token": "t", "refresh_token": "r", "expires_at": 0, "scopes": [] })),
     ];
     for (id, protocol, label, secret) in signed_in {
@@ -441,7 +442,9 @@ async fn usage() {
         name: name.into(),
         used,
         resets_at: resets_in.map(|s| now + s + 30),
+        ends: false,
         note: note.map(str::to_owned),
+        shared: Vec::new(),
     };
     app.on_bg(Bg::Usage {
         provider: "claude".into(),
@@ -455,11 +458,26 @@ async fn usage() {
         provider: "antigravity".into(),
         answers: vec![("me@gmail.com".into(), Ok(Some(Usage { plan: None, limits: vec![
             limit("Claude Opus 5", 100.0, Some(3 * 3600), None),
-            limit("Gemini models", 25.0, Some(6 * 86_400), Some("Gemini 4 Hydrogen, Gemini 4 Neon")),
+            Limit { shared: vec!["Gemini 4 Hydrogen".into(), "Gemini 4 Neon".into()], ..limit("Gemini models", 25.0, Some(6 * 86_400), None) },
+        ] })))],
+    });
+    app.on_bg(Bg::Usage {
+        provider: "kiro".into(),
+        answers: vec![("me@kiro.dev".into(), Ok(Some(Usage { plan: None, limits: vec![
+            limit("Credits", 0.0, Some(28 * 86_400 + 10 * 3600), Some("0 of 50 credits used")),
+            Limit { ends: true, ..limit("Bonus · kiroween26", 70.35, Some(29 * 86_400), Some("2,814.1 of 4,000 credits used")) },
         ] })))],
     });
     app.on_bg(Bg::Usage { provider: "chatgpt".into(), answers: vec![("me@x.com".into(), Ok(None))] });
     check("usage", &mut app);
+    // Down to the bonus, which ends rather than starting over.
+    for _ in 0..6 {
+        key(&mut app, KeyCode::Down);
+    }
+    check("usage-bonus", &mut app);
+    key(&mut app, KeyCode::Up);
+    key(&mut app, KeyCode::Up);
+    key(&mut app, KeyCode::Up);
 
     key(&mut app, KeyCode::Right);
     check("stats-counting", &mut app);

@@ -656,8 +656,11 @@ fn quota(v: &Value) -> Usage {
                 _ if !family.is_empty() && names.iter().all(|n| first_word(n) == family) => format!("{family} models"),
                 n => format!("{} +{}", names[0], n - 1),
             };
-            let limit = Limit::new(name, 100.0 - left as f64 / 100.0, reset);
-            if names.len() > 1 { limit.note(names.join(", ")) } else { limit }
+            let mut limit = Limit::new(name, 100.0 - left as f64 / 100.0, reset);
+            if names.len() > 1 {
+                limit.shared = names;
+            }
+            limit
         })
         .collect();
     Usage { plan: None, limits }
@@ -1064,10 +1067,10 @@ mod tests {
             "chat_internal": { "isInternal": true, "quotaInfo": { "remainingFraction": 1 } },
             "no-quota": { "displayName": "No quota" },
         } });
-        let read: Vec<_> = quota(&v).limits.into_iter().map(|l| (l.name, l.used, l.note)).collect();
+        let read: Vec<_> = quota(&v).limits.into_iter().map(|l| (l.name, l.used, l.shared)).collect();
         assert_eq!(read, [
-            ("Claude Opus 5".to_owned(), 100.0, None),
-            ("Gemini models".to_owned(), 25.0, Some("Gemini 4 Hydrogen, Gemini 4 Neon".to_owned())),
+            ("Claude Opus 5".to_owned(), 100.0, vec![]),
+            ("Gemini models".to_owned(), 25.0, vec!["Gemini 4 Hydrogen".to_owned(), "Gemini 4 Neon".to_owned()]),
         ], "a spent quota leaves its share out but not its reset");
         let buckets = json!({ "buckets": [{ "modelId": "gemini-3-pro", "remainingFraction": 0.5, "resetTime": week }] });
         assert_eq!(quota(&buckets).limits[0].used, 50.0);

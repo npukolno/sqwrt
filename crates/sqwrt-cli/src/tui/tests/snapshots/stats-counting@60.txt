@@ -1,7 +1,7 @@
 
   ╭ usage ────────────────────────────────────────── esc ╮
   │                                                      │
-  │  Limits 3   Activity                                 │
+  │  Limits 4   Activity                                 │
   │                                                      │
   │                                                      │
   │  counting the prompts of every folder's sessions…    │

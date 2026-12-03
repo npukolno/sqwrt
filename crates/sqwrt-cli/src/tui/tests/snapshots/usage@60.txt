@@ -1,20 +1,20 @@
 
   ╭ usage ────────────────────────────────────────── esc ╮
   │                                                      │
-  │  Limits 3   Activity                                 │
+  │  Limits 4   Activity                                 │
   │                                                      │
   │                                                      │
   │  Claude · Acme · me@x.com                            │
-  │  › ━━━━──────  42%  5-hour session       in 2h 13m   │
-  │    ━━━━━━━━──  81%  Weekly · all models  in 4d 3h    │
-  │    ━─────────  <1%  Weekly · Opus                    │
+  │  › 5-hour session                         in 2h 13m  │
+  │    █████████████████▋░░░░░░░░░░░░░░░░░░░░░░░░   42%  │
+  │    Weekly · all models                     in 4d 3h  │
+  │    ██████████████████████████████████░░░░░░░░   81%  │
+  │    Weekly · Opus                                     │
+  │    ▏░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░   <1%  │
   │                                                      │
   │  Google AI Pro · me@gmail.com                        │
-  │    ━━━━━━━━━━ 100%  Claude Opus 5  in 3h             │
-  │    ━━━───────  25%  Gemini models  in 6d             │
-  │                                                      │
-  │  ChatGPT plan · me@x.com                             │
-  │    ↓ 1 more                                          │
+  │    Claude Opus 5                              in 3h  │
+  │    ↓ 5 more                                          │
   │  claude · claude.ai/settings/usage · asked just now  │
   │                                                      │
   │  as each vendor's own client shows it                │

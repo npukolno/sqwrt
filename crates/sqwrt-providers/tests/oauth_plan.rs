@@ -142,6 +142,10 @@ fn respond(v: &mut Vendor, base: &str, r: &Seen) -> (u16, &'static str, String) 
         ("GET", "/models") => ok(json!({ "data": [
             { "id": "gpt-5", "model_picker_enabled": true, "capabilities": { "type": "chat" } },
             { "id": "hidden", "model_picker_enabled": false },
+            // A free plan hides every model from the picker; the policy says which it may use.
+            { "id": "gpt-6-luna", "model_picker_enabled": false, "policy": { "state": "enabled" }, "capabilities": { "type": "chat" } },
+            { "id": "gpt-6-sol", "model_picker_enabled": false, "policy": { "state": "disabled" }, "capabilities": { "type": "chat" } },
+            { "id": "text-embedding-3-small", "model_picker_enabled": false, "capabilities": { "type": "embeddings" } },
         ] })),
         ("POST", "/chat/completions") if ["Bearer cop-2", "Bearer kimi-fresh", "Bearer workos:cline-1", "Bearer kilo-tok"].contains(&auth.as_str()) => {
             sse(CHAT)
@@ -328,7 +332,7 @@ async fn copilot_trades_the_github_token_for_its_own_and_lists_only_what_its_pic
     assert_eq!(saved(&store, "copilot", "octo").api_key, "cop-2");
 
     let models = pool.models().await.unwrap();
-    assert_eq!(models.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["gpt-5"]);
+    assert_eq!(models.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["gpt-5", "gpt-6-luna"]);
 
     // The quota is the GitHub account's, asked with the GitHub token.
     let usage = pool.usage().await;

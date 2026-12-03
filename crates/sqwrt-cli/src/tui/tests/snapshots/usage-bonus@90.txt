@@ -1,0 +1,30 @@
+
+      ▄██╭ usage ────────────────────────────────────────────────────────── esc ╮
+    ▄████│                                                                      │
+    ▀████│  Limits 4   Activity                                                 │
+         │                                                                      │
+  or/clau│    ↑ 3 more                                                          │
+  /help f│                                                                      │
+         │  Google AI Pro · me@gmail.com                                        │
+         │    Claude Opus 5                                       resets in 3h  │
+         │    ██████████████████████████████████████████████████████████  100%  │
+         │    Gemini models                                       resets in 6d  │
+         │    ██████████████▌░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░   25%  │
+         │                                                                      │
+         │  Kiro Free · Google · me@kiro.dev                                    │
+         │    Credits                 0 of 50 credits used · resets in 28d 10h  │
+         │    ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░    0%  │
+         │  › Bonus · kiroween26   2,814.1 of 4,000 credits used · ends in 29d  │
+         │    ████████████████████████████████████████▊░░░░░░░░░░░░░░░░░   70%  │
+         │                                                                      │
+         │  ChatGPT plan · me@x.com                                             │
+         │    the vendor gives apps no figures            enter opens its page  │
+         │                                                                      │
+         │                                                                      │
+         │  kiro · app.kiro.dev/account · asked just now                        │
+         │                                                                      │
+         │  as each vendor's own client shows it                                │
+ ╭───────│  enter the vendor's usage page · r ask again · f filter · ← → tabs   │───────╮
+ │ › ask │                                                                      │       │
+ ╰───────╰──────────────────────────────────────────────────────────────────────╯───────╯
+  /help · shift+tab mode                                                       or/claude

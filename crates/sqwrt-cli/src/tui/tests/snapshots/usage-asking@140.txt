@@ -1,19 +1,17 @@
                                                                                                            ╭──────────────────────────────╮
       ▄██▄       ▄█▀▀▀▀ ▄█▀▀█▄ ██   ██ ██▀▀█▄ ▀▀██▀▀                                                       │ new session                  │
-    ▄██████▄      ▀▀▀█▄ ██  ██ ██ █ ██ ██▀██    ██                                                         │ started just now             │
-    ▀██████▀     ▄▄▄▄█▀ ▀█▄▀█▄ ▀██▀██▀ ██  ██   ██    vX.Y.Z                                               │                              │
-                                                                                                           │ Context                      │
-  or/claude · /tmp/sqwrt-snapshots/usage/project                                                           │ nothing sent yet             │
-  /help for commands · ctrl+k goes anywhere                                                                │                              │
-                                  ╭ usage ────────────────────────────────────────────────────────── esc ╮ │                              │
-                                  │                                                                      │ │                              │
-                                  │  Limits 3   Activity                                                 │ │                              │
-                                  │                                                                      │ │                              │
-                                  │                                                                      │ │                              │
+    ▄██████▄      ▀▀▀█▄ ██  ██ ██ ╭ usage ────────────────────────────────────────────────────────── esc ╮ │ started just now             │
+    ▀██████▀     ▄▄▄▄█▀ ▀█▄▀█▄ ▀██│                                                                      │ │                              │
+                                  │  Limits 4   Activity                                                 │ │ Context                      │
+  or/claude · /tmp/sqwrt-snapshots│                                                                      │ │ nothing sent yet             │
+  /help for commands · ctrl+k goes│                                                                      │ │                              │
                                   │  Claude · Acme · me@x.com                                            │ │                              │
                                   │    ⣾ asking…                                                         │ │                              │
                                   │                                                                      │ │                              │
                                   │  Google AI Pro · me@gmail.com                                        │ │                              │
+                                  │    ⣾ asking…                                                         │ │                              │
+                                  │                                                                      │ │                              │
+                                  │  Kiro Free · Google · me@kiro.dev                                    │ │                              │
                                   │    ⣾ asking…                                                         │ │                              │
                                   │                                                                      │ │                              │
                                   │  ChatGPT plan · me@x.com                                             │ │                              │
@@ -27,14 +25,16 @@
                                   │                                                                      │ │                              │
                                   │                                                                      │ │                              │
                                   │                                                                      │ │                              │
+                                  │                                                                      │ │                              │
+                                  │                                                                      │ │                              │
+                                  │                                                                      │ │                              │
+                                  │                                                                      │ │                              │
+                                  │                                                                      │ │                              │
+                                  │                                                                      │ │                              │
+                                  │                                                                      │ │                              │
                                   │  as each vendor's own client shows it                                │ │                              │
                                   │  f filter · ← → tabs · esc close                                     │ │                              │
-                                  │                                                                      │ │                              │
-                                  ╰──────────────────────────────────────────────────────────────────────╯ │                              │
-                                                                                                           │                              │
-                                                                                                           │                              │
-                                                                                                           │                              │
- ╭───────────────────────────────────────────────────────────────────────────────────────────────────────╮ │                              │
- │ › ask anything  ·  / for commands                                                                     │ │                              │
+ ╭────────────────────────────────│                                                                      │ │                              │
+ │ › ask anything  ·  / for comman╰──────────────────────────────────────────────────────────────────────╯ │                              │
  ╰───────────────────────────────────────────────────────────────────────────────────────────────────────╯ ╰──────────────────────────────╯
   /help · shift+tab mode                                                                                                         or/claude
