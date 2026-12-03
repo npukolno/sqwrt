@@ -63,7 +63,8 @@ Things that come as lists share three screens with tabs: **extensions**
 (servers, skills, subagents, hooks, and Discover to find and install more),
 **resume** (History: this session's prompts to go back to and the folder's
 other sessions; Memory: instructions, remembered facts and the trail) and
-**tasks** (subagents at work, commands in the background). Every list works
+**tasks** (subagents at work, commands in the background) and **usage**
+(Limits and Activity, below). Every list works
 the same: ↑↓, pgup/pgdn and home/end move, ← → (or a digit) change the tab,
 `f` filters, enter does what the row is for, esc takes back one step at a
 time. The line under a list tells the keys of the selected row; all of them
@@ -98,6 +99,8 @@ Russian layout on: ctrl+л is ctrl+k, `а` in a list is `f`, `н` answers yes.
 | `/hooks`             | hooks and whether they are on |
 | `/discover`          | search skills.sh and the MCP registry, look at a find, install it |
 | `/tasks`             | subagents at work and background commands; `k` kills one |
+| `/usage`             | what each signed-in plan has used of its limits; `r` asks again |
+| `/stats`             | the prompts of the last year as a grid of days, over every folder |
 | `/copy` · `/export [file]` | the last reply to the clipboard · the conversation to a Markdown file |
 | alt+↑ · alt+↓        | from prompt to prompt in the transcript |
 | ctrl+f               | search the transcript        |
@@ -557,6 +560,18 @@ and the account that answered, e.g. `ChatGPT Plus (me@home.dev)` or
 the browser ends up on. Sign in again to add more accounts or workspaces;
 the first one is used, enter (or `sqwrt provider account use chatgpt EMAIL`)
 switches. Tokens renew by themselves, also across several sqwrt processes.
+`/usage` shows a bar for each limit of every signed-in account, with its
+share used and when it starts over, read the way the vendor's own client
+reads it: Claude Code's `/usage` (the 5-hour session and the weekly limits),
+Copilot's premium requests, Antigravity's model quotas (models that share
+one are one bar), Kiro's credits and Kimi Code's windows. ChatGPT gives apps
+that use a plan no figures, so its row only opens
+[ChatGPT usage settings](https://chatgpt.com/settings/usage), and shows the
+rate limit the last answer's headers told when they did. `/stats` (→ in the
+same screen) draws the last year's prompts as a grid of days, like a
+contributions graph, with the streak, the busiest day and the folders they
+were typed in, counted from every folder's saved sessions.
+
 When a plan's usage limit is reached the request moves to the next account
 in the pool, and only the last one's limit is reported (with a link to
 [ChatGPT usage settings](https://chatgpt.com/settings/usage)); outages and

@@ -1,0 +1,30 @@
+
+      ▄██▄       ▄█▀▀▀▀ ▄█▀▀█▄ ██   ██ ██▀▀█▄ ▀▀██▀▀
+    ▄████╭ usage ────────────────────────────────────────────────────────── esc ╮
+    ▀████│                                                                      │
+         │  Limits 3   Activity                                                 │
+  or/clau│                                                                      │
+  /help f│                                                                      │
+         │  Claude · Acme · me@x.com                                            │
+         │    ⣾ asking…                                                         │
+         │                                                                      │
+         │  Google AI Pro · me@gmail.com                                        │
+         │    ⣾ asking…                                                         │
+         │                                                                      │
+         │  ChatGPT plan · me@x.com                                             │
+         │    ⣾ asking…                                                         │
+         │                                                                      │
+         │                                                                      │
+         │                                                                      │
+         │                                                                      │
+         │                                                                      │
+         │                                                                      │
+         │                                                                      │
+         │                                                                      │
+         │                                                                      │
+         │  as each vendor's own client shows it                                │
+         │  f filter · ← → tabs · esc close                                     │
+ ╭───────│                                                                      │───────╮
+ │ › ask ╰──────────────────────────────────────────────────────────────────────╯       │
+ ╰──────────────────────────────────────────────────────────────────────────────────────╯
+  /help · shift+tab mode                                                       or/claude

@@ -85,6 +85,11 @@ async fn server(seen: Arc<Mutex<Seen>>) -> String {
                                 "effort": { "enum": ["low", "medium", "high"], "default": "high" } } } } },
                         }] }),
                     ),
+                    ("/Get-Usage-Limits", "Bearer fresh") => json_resp(
+                        "200 OK",
+                        json!({ "nextDateReset": 1_796_083_200.0, "subscriptionInfo": { "subscriptionTitle": "KIRO PRO" },
+                                "usageBreakdownList": [{ "displayNamePlural": "Credits", "currentUsage": 250, "usageLimit": 1000 }] }),
+                    ),
                     ("/generateAssistantResponse", "Bearer fresh") => {
                         let body = answer();
                         let mut out = format!(
@@ -229,6 +234,11 @@ async fn kiro_accounts_renew_answer_and_rotate_past_a_spent_plan() {
     assert_eq!(models[0].vision, Some(true));
     assert_eq!(models[0].default_effort, Some(sqwrt_llm::Effort::High));
     assert_eq!(models[0].efforts.as_deref(), Some(&[sqwrt_llm::Effort::Low, sqwrt_llm::Effort::Medium, sqwrt_llm::Effort::High][..]));
+
+    // The month's credits, as kiro-cli's `/usage` shows them.
+    let usage = pool.usage().await;
+    let Ok(Some(u)) = &usage[0].1 else { panic!("{usage:?}") };
+    assert_eq!((u.plan.as_deref(), u.limits[0].used, u.limits[0].resets_at), (Some("Kiro Pro"), 25.0, Some(1_796_083_200)));
 
     // A plan with nothing left rotates to the next account.
     let far = u64::MAX / 2;

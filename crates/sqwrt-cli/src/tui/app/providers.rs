@@ -13,6 +13,8 @@ impl App {
             Bg::Offered { result } => return self.offered(result),
             Bg::Ran { call_id, output, ok } => return self.ran(call_id, output, ok),
             Bg::Changed { since, result } => return self.changed(since, result),
+            Bg::Usage { provider, answers } => return self.told_usage(provider, answers),
+            Bg::Counted(activity) => return self.counted(activity),
             bg => bg,
         };
         // Results for a dialog that was closed meanwhile are dropped.
@@ -74,7 +76,15 @@ impl App {
                 }
             }
             Bg::SignInBadPaste { error } => d.error = Some(error),
-            Bg::SignedIn { .. } | Bg::SignedOut { .. } | Bg::Listed { .. } | Bg::Found { .. } | Bg::Offered { .. } | Bg::Ran { .. } | Bg::Changed { .. } => {
+            Bg::SignedIn { .. }
+            | Bg::SignedOut { .. }
+            | Bg::Listed { .. }
+            | Bg::Found { .. }
+            | Bg::Offered { .. }
+            | Bg::Ran { .. }
+            | Bg::Changed { .. }
+            | Bg::Usage { .. }
+            | Bg::Counted(_) => {
                 unreachable!("handled above")
             }
             Bg::Refreshed { provider, result } => {
@@ -304,13 +314,7 @@ impl App {
             let first = config.provider(provider)?.accounts.first()?.clone();
             let label = self.account.clone().filter(|a| config.provider(provider).is_some_and(|p| p.accounts.contains(a)));
             let label = label.unwrap_or(first);
-            let plan = match self.store.load_credentials().ok()?.get(provider, &label)? {
-                sqwrt_providers::Secret::Google(t) => t.plan().to_owned(),
-                sqwrt_providers::Secret::Kiro(t) => t.plan(),
-                sqwrt_providers::Secret::ChatGpt(t) => t.plan(),
-                sqwrt_providers::Secret::OAuth(t) => t.plan(),
-                sqwrt_providers::Secret::ApiKey { .. } => return None,
-            };
+            let plan = self.store.load_credentials().ok()?.get(provider, &label)?.plan()?;
             Some(format!("{plan} ({label})"))
         })();
     }

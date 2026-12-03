@@ -7,7 +7,7 @@ use ratatui::backend::TestBackend;
 use sqwrt_providers::{Config, Credentials, ModelInfo, Protocol, ProviderConfig, Secret, Store, Strategy};
 use tokio::sync::mpsc::unbounded_channel;
 
-use super::app::{App, Entry, EntryKind, Hit, Overlay, ToolState};
+use super::app::{App, Bg, Entry, EntryKind, Hit, Overlay, ToolState};
 use super::screen::{Kind, Screen, Tab};
 use super::view;
 
@@ -266,6 +266,88 @@ async fn clicking_sqwrtik_squishes_him() {
     let after = screen(&mut app);
     println!("{after}");
     assert_ne!(before.lines().nth(1), after.lines().nth(1), "the squash frame drops his tip");
+}
+
+#[tokio::test]
+async fn usage_meters_each_signed_in_plan_and_asks_again_on_r() {
+    use sqwrt_providers::{Limit, Usage};
+
+    let store = store(&[("openrouter", &["default"], &["claude"])]);
+    let mut config = store.load_config().unwrap();
+    config.default_model = Some("openrouter/claude".into());
+    store.save_config(&config).unwrap();
+    let mut app = app(store);
+    typed(&mut app, "/usage");
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(on_screen(&app), Some((Tab::Limits, 0)));
+    assert!(screen(&mut app).contains("no signed-in plans"), "an API key has no plan to meter");
+    key(&mut app, KeyCode::Esc);
+
+    let mut creds = app.store.load_credentials().unwrap();
+    let token = serde_json::json!({ "type": "oauth", "service": "copilot", "email": "octo", "access_token": "gho" });
+    creds.set("openrouter", "octo", serde_json::from_value(token).unwrap());
+    app.store.save_credentials(&creds).unwrap();
+    let mut config = app.store.load_config().unwrap();
+    config.providers[0].accounts.push("octo".into());
+    app.store.save_config(&config).unwrap();
+
+    // Asked a moment ago: opening again does not ask again, r does.
+    typed(&mut app, "/usage");
+    key(&mut app, KeyCode::Enter);
+    assert!(screen(&mut app).contains("no signed-in plans"), "the last answer stands for a minute");
+    key(&mut app, KeyCode::Char('r'));
+    assert!(screen(&mut app).contains("no signed-in plans"), "r is a row's key; there is no row yet");
+    app.plans.asked = None;
+    key(&mut app, KeyCode::Esc);
+    typed(&mut app, "/usage");
+    key(&mut app, KeyCode::Enter);
+    assert!(screen(&mut app).contains("asking…"));
+
+    let premium = Limit { name: "Premium requests".into(), used: 90.0, resets_at: None, note: Some("30 of 300 left".into()) };
+    app.on_bg(Bg::Usage { provider: "openrouter".into(), answers: vec![("octo".into(), Ok(Some(Usage { plan: Some("Copilot Pro".into()), limits: vec![premium] })))] });
+    let s = screen(&mut app);
+    assert!(s.contains("Copilot Pro · octo") && s.contains("90%  Premium requests") && s.contains("30 of 300 left"), "{s}");
+
+    key(&mut app, KeyCode::Char('r'));
+    assert!(screen(&mut app).contains("asking…"), "r asks again");
+    app.on_bg(Bg::Usage { provider: "openrouter".into(), answers: vec![("octo".into(), Err("401 unauthorized".into()))] });
+    assert!(screen(&mut app).contains("401 unauthorized"));
+    // Enter goes to the vendor's page, and openrouter keeps none.
+    app.toast = None;
+    key(&mut app, KeyCode::Enter);
+    assert!(app.toast.is_none() && on_screen(&app).is_some());
+}
+
+#[tokio::test]
+async fn stats_counts_the_prompts_of_every_folder() {
+    use sqwrt_core::Journal;
+    use sqwrt_llm::Message;
+
+    let store = store(&[]);
+    let here = std::env::temp_dir().join(format!("sqwrt-stats-here-{}", rand_suffix()));
+    std::fs::create_dir_all(&here).unwrap();
+    let saved = crate::agent::sessions(&store, &here);
+    let id = sqwrt_protocol::SessionId::new();
+    saved.record(id, &Message::user_text("first"));
+    saved.record(id, &Message::user_text("second"));
+    crate::agent::sessions(&store, std::path::Path::new("/elsewhere")).record(sqwrt_protocol::SessionId::new(), &Message::user_text("other"));
+
+    let mut app = app(store);
+    app.cwd = here.clone();
+    typed(&mut app, "/stats");
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(on_screen(&app).map(|(tab, _)| tab), Some(Tab::Activity));
+    assert!(screen(&mut app).contains("counting"));
+    app.on_bg(Bg::Counted(crate::sessions::Activity::read(app.store.dir(), &here)));
+    let s = screen(&mut app);
+    assert!(s.contains("3 prompts in 2 sessions · 1 day active") && s.contains("streak 1 day"), "{s}");
+    assert!(s.contains("/elsewhere") && s.contains("2 prompts"), "{s}");
+    assert!(s.contains("Mon") && s.contains("less ■■■■■ more"), "the grid of days: {s}");
+    // Filtering keeps to the folders.
+    key(&mut app, KeyCode::Char('f'));
+    typed(&mut app, "elsewhere");
+    let s = screen(&mut app);
+    assert!(s.contains("/elsewhere") && !s.contains("2 prompts"), "{s}");
 }
 
 #[tokio::test]

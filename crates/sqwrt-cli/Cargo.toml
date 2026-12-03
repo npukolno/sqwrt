@@ -26,6 +26,7 @@ dialoguer.workspace = true
 futures.workspace = true
 ignore.workspace = true
 image.workspace = true
+libc.workspace = true
 ratatui.workspace = true
 ratatui-image.workspace = true
 regex.workspace = true

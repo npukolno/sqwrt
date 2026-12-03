@@ -3257,6 +3257,7 @@ dependencies = [
  "ignore",
  "image",
  "landlock",
+ "libc",
  "ratatui",
  "ratatui-image",
  "regex",

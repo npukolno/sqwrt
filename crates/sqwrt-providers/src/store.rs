@@ -231,6 +231,19 @@ pub enum Secret {
     OAuth(crate::oauth::OAuthToken),
 }
 
+impl Secret {
+    /// The plan that pays, in words worth showing; None for an API key.
+    pub fn plan(&self) -> Option<String> {
+        match self {
+            Secret::ApiKey { .. } => None,
+            Secret::ChatGpt(t) => Some(t.plan()),
+            Secret::Google(t) => Some(t.plan().to_owned()),
+            Secret::Kiro(t) => Some(t.plan()),
+            Secret::OAuth(t) => Some(t.plan()),
+        }
+    }
+}
+
 impl std::fmt::Debug for Secret {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {

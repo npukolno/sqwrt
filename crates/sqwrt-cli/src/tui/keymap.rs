@@ -44,6 +44,8 @@ pub enum Place {
     Found,
     /// What is about to be installed, shown and waiting for a yes.
     Offer,
+    /// A limit of a signed-in plan.
+    Limit,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -99,6 +101,8 @@ pub enum Action {
     Kill,
     /// Turn what the row stands for off, or on again.
     Switch,
+    /// Ask again for what is shown.
+    Refresh,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -310,6 +314,8 @@ pub const BINDINGS: &[Binding] = &[
     bind(P::Shell, &[ch('k'), key(K::Delete)], A::Kill, "k", "kill"),
     bind(P::Found, &[key(K::Enter)], A::Open, "enter", "look at it"),
     told(P::Found, "f", "search again"),
+    bind(P::Limit, &[key(K::Enter)], A::Open, "enter", "the vendor's usage page"),
+    bind(P::Limit, &[ch('r')], A::Refresh, "r", "ask again"),
     bind(P::Offer, &[key(K::Enter), ch('y')], A::Open, "enter", "install"),
     bind(P::Offer, &[key(K::Esc), ch('n')], A::Back, "esc", "back"),
 ];

@@ -25,6 +25,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
 pub use crate::chatgpt::TokenError;
+use crate::usage::{self, Limit, Usage, number, time};
 use crate::{ModelInfo, Protocol};
 
 /// Which vendor a token belongs to, and so how it is renewed and sent.
@@ -264,6 +265,8 @@ const GITHUB_DEVICE: &str = "https://github.com/login/device/code";
 const GITHUB_TOKEN: &str = "https://github.com/login/oauth/access_token";
 const GITHUB_USER: &str = "https://api.github.com/user";
 const COPILOT_TOKEN: &str = "https://api.github.com/copilot_internal/v2/token";
+/// What the plan allows and has left, as Copilot's own clients ask.
+const COPILOT_USER: &str = "https://api.github.com/copilot_internal/user";
 const COPILOT_VERSION: &str = "1.0.91";
 const COPILOT_API_VERSION: &str = "2026-08-01";
 
@@ -284,6 +287,8 @@ const CLAUDE_TOKEN: &str = "https://api.anthropic.com/v1/oauth/token";
 const CLAUDE_REDIRECT: &str = "https://platform.claude.com/oauth/code/callback";
 const CLAUDE_SCOPES: &str = "org:create_api_key user:profile user:inference user:sessions:claude_code user:mcp_servers";
 const CLAUDE_VERSION: &str = "2.1.280";
+/// What Claude Code's `/usage` reads.
+const CLAUDE_USAGE: &str = "https://api.anthropic.com/api/oauth/usage";
 /// The API answers a plan's token only for requests that say they are Claude Code.
 const CLAUDE_IDENTITY: &str = "You are Claude Code, Anthropic's official CLI for Claude.";
 
@@ -1221,7 +1226,7 @@ fn cline_take(t: &mut OAuthToken, v: &Value) {
 }
 
 /// `2026-12-01T10:00:00.000Z` in Unix seconds; only UTC is accepted.
-fn unix_time(s: &str) -> Option<u64> {
+pub(crate) fn unix_time(s: &str) -> Option<u64> {
     let s = s.trim().strip_suffix('Z')?;
     let (date, time) = s.split_once('T')?;
     let mut d = date.split('-').map(|p| p.parse::<i64>().ok());
@@ -1451,6 +1456,130 @@ fn listed(kind: Kind) -> Vec<ModelInfo> {
     ids.iter().map(|id| ModelInfo { id: (*id).into(), ..Default::default() }).collect()
 }
 
+/// What the plan of `t` has used of its limits, for the services whose
+/// clients show it; None for the rest.
+pub(crate) async fn usage(http: &reqwest::Client, base: &str, t: &OAuthToken, key: &str) -> Result<Option<Usage>, LlmError> {
+    let rb = match t.kind() {
+        Some(Kind::Claude) => request_headers(http.get(at(CLAUDE_USAGE)), t, key, None),
+        // Asked with the GitHub token, not Copilot's own.
+        Some(Kind::Copilot) => with(http.get(at(COPILOT_USER)), copilot_token_headers())
+            .header("authorization", format!("token {}", t.access_token))
+            .header("accept", "application/json"),
+        Some(Kind::Kimi) => request_headers(http.get(format!("{}/usages", t.base(base))), t, key, None),
+        _ => return Ok(None),
+    };
+    let v = usage::fetch(rb).await?;
+    Ok(Some(match t.kind() {
+        Some(Kind::Claude) => claude_usage(&v),
+        Some(Kind::Copilot) => copilot_usage(&v),
+        _ => kimi_usage(&v),
+    }))
+}
+
+/// `{"five_hour": {"utilization": 42.0, "resets_at": …}, "seven_day": …,
+/// "seven_day_opus": …, "limits": [{"scope": {"model": …}, "percent": …}]}`;
+/// any window may be null.
+fn claude_usage(v: &Value) -> Usage {
+    let window = |w: &Value, name: &str| Some(Limit::new(name, number(&w["utilization"])?, w["resets_at"].as_str().and_then(time)));
+    let mut limits: Vec<Limit> = [
+        ("five_hour", "5-hour session"),
+        ("seven_day", "Weekly · all models"),
+        ("seven_day_opus", "Weekly · Opus"),
+        ("seven_day_sonnet", "Weekly · Sonnet"),
+    ]
+    .iter()
+    .filter_map(|(key, name)| window(&v[*key], name))
+    .collect();
+    for l in v["limits"].as_array().into_iter().flatten() {
+        let Some(model) = l["scope"]["model"]["display_name"].as_str() else { continue };
+        let name = format!("Weekly · {model}");
+        if let Some(used) = number(&l["percent"]).filter(|_| !limits.iter().any(|x| x.name == name)) {
+            limits.push(Limit::new(name, used, l["resets_at"].as_str().and_then(time)));
+        }
+    }
+    let extra = &v["extra_usage"];
+    if extra["is_enabled"].as_bool() == Some(true)
+        && let Some(used) = number(&extra["utilization"])
+    {
+        limits.push(Limit::new("Extra usage", used, None));
+    }
+    Usage { plan: None, limits }
+}
+
+/// `{"copilot_plan": "pro", "quota_reset_date_utc": …, "quota_snapshots":
+/// {"premium_interactions": {"entitlement": 300, "remaining": 120,
+/// "percent_remaining": 40.0, "unlimited": false}, "chat": …}}`.
+fn copilot_usage(v: &Value) -> Usage {
+    let reset = v["quota_reset_date_utc"]
+        .as_str()
+        .and_then(time)
+        .or_else(|| v["quota_reset_date"].as_str().and_then(|d| time(&format!("{d}T00:00:00Z"))));
+    let limits = [("premium_interactions", "Premium requests"), ("chat", "Chat"), ("completions", "Completions")]
+        .iter()
+        .filter_map(|(key, name)| {
+            let q = &v["quota_snapshots"][*key];
+            if q["unlimited"].as_bool() == Some(true) {
+                return None;
+            }
+            let left = number(&q["percent_remaining"])?;
+            let limit = Limit::new(*name, 100.0 - left, q["quota_reset_at"].as_str().and_then(time).or(reset));
+            Some(match number(&q["entitlement"]).filter(|of| *of > 0.0) {
+                Some(of) => {
+                    let remaining = number(&q["remaining"]).or_else(|| number(&q["quota_remaining"])).unwrap_or(of * left / 100.0);
+                    limit.note(format!("{} of {} left", usage::amount(remaining.max(0.0)), usage::amount(of)))
+                }
+                None => limit,
+            })
+        })
+        .collect();
+    let plan = v["copilot_plan"].as_str().filter(|p| !p.is_empty()).map(|p| format!("Copilot {}", usage::titlecase(p)));
+    Usage { plan, limits }
+}
+
+/// Kimi Code answers counts, `{"usage": {"limit", "used", "remaining",
+/// "resetTime"}, "limits": [{"window": {"duration": 300, "timeUnit":
+/// "TIME_UNIT_MINUTE"}, "detail": {…}}]}`, or for newer memberships shares,
+/// `{"data": {"quota": {"usages": {"limit5h": {"usedRatio": 0.17, "resetAt": …}}}}}`.
+fn kimi_usage(v: &Value) -> Usage {
+    let counted = |d: &Value, name: String| {
+        let of = number(&d["limit"]).filter(|of| *of > 0.0)?;
+        let used = number(&d["used"]).or_else(|| Some(of - number(&d["remaining"])?))?;
+        let limit = Limit::new(name, used * 100.0 / of, d["resetTime"].as_str().and_then(time));
+        Some(limit.note(format!("{} of {} used", usage::amount(used), usage::amount(of))))
+    };
+    let mut limits: Vec<Limit> = v["limits"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|l| {
+            let n = number(&l["window"]["duration"]).unwrap_or(0.0) as u64;
+            let unit = l["window"]["timeUnit"].as_str().unwrap_or_default();
+            let hours = if unit.contains("MINUTE") { n / 60 } else if unit.contains("DAY") { n * 24 } else { n };
+            let name = match hours {
+                0 => "Rate limit".to_owned(),
+                h if h % 24 == 0 && h >= 24 => format!("{}-day", h / 24),
+                h => format!("{h}-hour"),
+            };
+            counted(&l["detail"], name)
+        })
+        .collect();
+    limits.extend(counted(&v["usage"], "Weekly".into()));
+    let shares = v.pointer("/data/quota/usages").or_else(|| v.get("usages")).and_then(Value::as_object);
+    for (key, w) in shares.into_iter().flatten() {
+        let name = match key.replace('_', "").to_lowercase().as_str() {
+            "limit5h" => "5-hour",
+            "limit7d" => "Weekly",
+            "limitmonthtotal" => "Monthly",
+            "limitmonthcode" => "Monthly · code",
+            _ => continue,
+        };
+        let Some(ratio) = number(&w["usedRatio"]).or_else(|| number(&w["used_ratio"])) else { continue };
+        let reset = w["resetAt"].as_str().or_else(|| w["reset_time"].as_str()).and_then(time);
+        limits.push(Limit::new(name, ratio * 100.0, reset));
+    }
+    Usage { plan: None, limits }
+}
+
 // ── text ────────────────────────────────────────────────────────────────
 
 fn encode(s: &str) -> String {
@@ -1515,6 +1644,49 @@ mod tests {
         assert_eq!(named(&claims(&jwt)).as_deref(), Some("me@example.com"));
         assert_eq!(named(&claims("not a jwt")), None);
         assert_eq!(ascii("héllo\n"), "hllo");
+    }
+
+    #[test]
+    fn usage_reads_each_vendors_answer() {
+        let claude = claude_usage(&json!({
+            "five_hour": { "utilization": 33.0, "resets_at": "2026-12-01T05:00:00+00:00" },
+            "seven_day": { "utilization": 80.5, "resets_at": "2026-12-07T00:00:00Z" },
+            "seven_day_opus": null,
+            "limits": [{ "kind": "weekly_scoped", "scope": { "model": { "display_name": "Fable" } }, "percent": 12.5 }],
+            "extra_usage": { "is_enabled": false },
+        }));
+        let read: Vec<_> = claude.limits.iter().map(|l| (l.name.as_str(), l.used, l.resets_at)).collect();
+        assert_eq!(read, [
+            ("5-hour session", 33.0, Some(1_796_101_200)),
+            ("Weekly · all models", 80.5, Some(1_796_601_600)),
+            ("Weekly · Fable", 12.5, None),
+        ]);
+
+        let copilot = copilot_usage(&json!({
+            "copilot_plan": "individual_pro",
+            "quota_reset_date": "2026-12-01",
+            "quota_snapshots": {
+                "chat": { "unlimited": true, "percent_remaining": 100.0 },
+                "premium_interactions": { "entitlement": 300, "remaining": 120, "percent_remaining": 40.0, "unlimited": false },
+            },
+        }));
+        assert_eq!(copilot.plan.as_deref(), Some("Copilot Individual Pro"));
+        assert_eq!(copilot.limits.len(), 1, "an unlimited quota is no limit");
+        let premium = &copilot.limits[0];
+        assert_eq!((premium.used, premium.resets_at, premium.note.as_deref()), (60.0, Some(1_796_083_200), Some("120 of 300 left")));
+
+        let counts = kimi_usage(&json!({
+            "usage": { "limit": "2048", "used": "214", "remaining": "1834", "resetTime": "2026-12-01T00:00:00.716839300Z" },
+            "limits": [{ "window": { "duration": 300, "timeUnit": "TIME_UNIT_MINUTE" }, "detail": { "limit": "200", "remaining": "61" } }],
+        }));
+        let read: Vec<_> = counts.limits.iter().map(|l| (l.name.as_str(), l.used.round(), l.note.as_deref())).collect();
+        assert_eq!(read, [("5-hour", 70.0, Some("139 of 200 used")), ("Weekly", 10.0, Some("214 of 2,048 used"))]);
+        let shares = kimi_usage(&json!({ "code": 0, "data": { "quota": { "usages": {
+            "limit5h": { "resetAt": "2026-12-01T00:00:00Z", "usedRatio": 0.25 },
+            "limit7d": { "resetAt": "2026-12-07T00:00:00Z", "usedRatio": 0 },
+        } } } }));
+        let read: Vec<_> = shares.limits.iter().map(|l| (l.name.as_str(), l.used)).collect();
+        assert_eq!(read, [("5-hour", 25.0), ("Weekly", 0.0)]);
     }
 
     #[test]

@@ -26,7 +26,7 @@ use crate::google::{self, GoogleToken};
 use crate::kiro::{self, KiroToken};
 use crate::oauth::{self, OAuthToken};
 use crate::{
-    Credentials, ModelInfo, Protocol, ProviderConfig, Secret, Store, Strategy, anthropic, authorize, list_models, openai,
+    Credentials, ModelInfo, Usage, Protocol, ProviderConfig, Secret, Store, Strategy, anthropic, authorize, list_models, openai,
     responses,
 };
 
@@ -162,7 +162,36 @@ impl Pool {
     }
 }
 
+impl Pool {
+    /// What each account's plan has used of its limits, by label, every
+    /// account asked at once. None for an account whose vendor tells apps
+    /// nothing: API keys, ChatGPT plans and most subscriptions.
+    pub async fn usage(&self) -> Vec<(String, Result<Option<Usage>, LlmError>)> {
+        let inner = &self.inner;
+        let asked = inner.accounts.iter().map(|account| async move { (account.label.clone(), inner.usage(account).await) });
+        futures::future::join_all(asked).await
+    }
+}
+
 impl Inner {
+    async fn usage(&self, account: &Account) -> Result<Option<Usage>, LlmError> {
+        if matches!(*account.secret.lock().unwrap(), Secret::ApiKey { .. } | Secret::ChatGpt(_)) {
+            return Ok(None);
+        }
+        let key = self.credential(account).await?;
+        // Read after the renewal, which may have replaced it.
+        let secret = account.secret.lock().unwrap().clone();
+        match secret {
+            Secret::OAuth(t) => oauth::usage(&self.client, &self.base_url, &t, &key).await,
+            Secret::Google(t) => google::usage(&self.client, &self.base_url, &key, &t.project).await.map(Some),
+            Secret::Kiro(mut t) => {
+                t.access_token = key;
+                kiro::usage(&self.client, &t).await.map(Some)
+            }
+            Secret::ApiKey { .. } | Secret::ChatGpt(_) => Ok(None),
+        }
+    }
+
     fn order(&self) -> impl Iterator<Item = usize> + use<> {
         let n = self.accounts.len();
         let start = match self.strategy {

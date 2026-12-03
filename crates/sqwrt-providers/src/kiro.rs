@@ -24,6 +24,7 @@ use sqwrt_llm::{ContentBlock, Effort, LlmError, Reasoning, ReasoningFormat, Requ
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
+use crate::usage::{self, Limit, Usage};
 use crate::{ModelInfo, finish_tool_call};
 
 /// The sign-in page that offers every method; also the provider's base URL,
@@ -818,6 +819,42 @@ async fn whoami(http: &reqwest::Client, t: &KiroToken) -> (Option<String>, Optio
     let email = v["userInfo"]["email"].as_str().filter(|e| !e.is_empty()).map(str::to_owned);
     let plan = v["subscriptionInfo"]["subscriptionTitle"].as_str().filter(|p| !p.is_empty()).map(titlecase);
     (email, plan)
+}
+
+/// What the account's plan has used of its credits this month.
+pub async fn usage(http: &reqwest::Client, t: &KiroToken) -> Result<Usage, LlmError> {
+    let url = format!(
+        "{}/Get-Usage-Limits?origin=KIRO_CLI&profileArn={}&resourceType=AGENTIC_REQUEST",
+        t.management(),
+        encode(&t.profile_arn)
+    );
+    Ok(limits(&usage::fetch(authorized(http.get(url), t)).await?))
+}
+
+/// `{"nextDateReset": 1785542400.0, "subscriptionInfo": {"subscriptionTitle":
+/// "KIRO POWER"}, "usageBreakdownList": [{"displayNamePlural": "Credits",
+/// "currentUsageWithPrecision": 3733.89, "usageLimitWithPrecision": 10000.0,
+/// "freeTrialInfo": {…}}]}`.
+fn limits(v: &Value) -> Usage {
+    let reset = usage::number(&v["nextDateReset"]).map(|n| n as u64);
+    let mut out = Vec::new();
+    for b in v["usageBreakdownList"].as_array().into_iter().flatten() {
+        let unit = b["displayNamePlural"].as_str().or_else(|| b["displayName"].as_str()).unwrap_or("Credits");
+        let counted = |b: &Value, name: String, resets_at: Option<u64>| {
+            let of = usage::number(&b["usageLimitWithPrecision"]).or_else(|| usage::number(&b["usageLimit"])).filter(|of| *of > 0.0)?;
+            let used = usage::number(&b["currentUsageWithPrecision"]).or_else(|| usage::number(&b["currentUsage"])).unwrap_or(0.0);
+            let note = format!("{} of {} {} used", usage::amount(used), usage::amount(of), unit.to_lowercase());
+            Some(Limit::new(name, used * 100.0 / of, resets_at).note(note))
+        };
+        let trial = &b["freeTrialInfo"];
+        if trial["freeTrialStatus"].as_str() == Some("ACTIVE") {
+            let ends = usage::number(&trial["freeTrialExpiry"]).map(|n| n as u64);
+            out.extend(counted(trial, format!("Free trial {}", unit.to_lowercase()), ends));
+        }
+        out.extend(counted(b, unit.to_owned(), usage::number(&b["nextDateReset"]).map(|n| n as u64).or(reset)));
+    }
+    let plan = v["subscriptionInfo"]["subscriptionTitle"].as_str().filter(|p| !p.is_empty()).map(titlecase);
+    Usage { plan, limits: out }
 }
 
 /// `KIRO FREE` is how the control plane shouts it; users read `Kiro Free`.
@@ -1676,5 +1713,22 @@ mod tests {
         assert!(login.pasted("?login_option=google&code=c&state=nope").is_err());
         let sso = format!("?login_option=builderid&state={state}");
         assert!(format!("{:#}", login.pasted(&sso).unwrap_err()).contains("finish in the browser"));
+    }
+
+    #[test]
+    fn credits_are_read_as_a_share_with_the_amount_beside_it() {
+        let v = json!({
+            "nextDateReset": 1_796_083_200.0,
+            "subscriptionInfo": { "subscriptionTitle": "KIRO POWER" },
+            "usageBreakdownList": [{
+                "displayName": "Credit", "displayNamePlural": "Credits",
+                "currentUsageWithPrecision": 3733.89, "usageLimitWithPrecision": 10000.0,
+                "freeTrialInfo": { "freeTrialStatus": "EXPIRED", "currentUsage": 50, "usageLimit": 50 },
+            }],
+        });
+        let u = limits(&v);
+        assert_eq!(u.plan.as_deref(), Some("Kiro Power"));
+        let read: Vec<_> = u.limits.iter().map(|l| (l.name.as_str(), (l.used * 100.0).round() / 100.0, l.resets_at, l.note.as_deref())).collect();
+        assert_eq!(read, [("Credits", 37.34, Some(1_796_083_200), Some("3,733.9 of 10,000 credits used"))], "an ended trial is no limit");
     }
 }

@@ -5,6 +5,7 @@
 //! files in `images/` named by their content: a line only names the file,
 //! so a session with screenshots stays quick to list and to read.
 
+use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -223,6 +224,177 @@ fn encode(cwd: &Path) -> String {
     cwd.to_string_lossy().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect()
 }
 
+/// What was done in every folder's sessions, for `/stats`: the prompts
+/// typed on each day, and the folders they were typed in.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Activity {
+    /// Prompts typed on each day, by local days since 1970.
+    pub days: BTreeMap<i64, u32>,
+    /// Today, counted the same way.
+    pub today: i64,
+    pub sessions: usize,
+    /// The longest session, from its first line to its last, in seconds.
+    pub longest: u64,
+    /// Most prompts first.
+    pub folders: Vec<Folder>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Folder {
+    /// Where it is, with the home folder as `~`.
+    pub path: String,
+    pub sessions: usize,
+    pub prompts: usize,
+    /// Unix seconds of the last line written there.
+    pub last: u64,
+}
+
+/// A line of a session, read for no more than what `/stats` counts.
+#[derive(Deserialize)]
+struct Line {
+    #[serde(rename = "type")]
+    kind: String,
+    #[serde(default)]
+    at: u64,
+    message: Option<Said>,
+}
+
+#[derive(Deserialize)]
+struct Said {
+    role: Role,
+    content: Vec<Block>,
+}
+
+#[derive(Deserialize)]
+struct Block {
+    #[serde(rename = "type")]
+    kind: String,
+}
+
+impl Said {
+    /// Typed by the user, as [`prompt`] tells it.
+    fn typed(&self) -> bool {
+        self.role == Role::User
+            && self.content.first().is_some_and(|b| b.kind == "text")
+            && self.content[1..].iter().all(|b| b.kind == "image")
+    }
+}
+
+impl Activity {
+    /// Every session under `home`, by the local calendar.
+    pub fn read(home: &Path, cwd: &Path) -> Self {
+        let now = now();
+        Self::read_at(home, cwd, now, utc_offset(now))
+    }
+
+    /// As [`Activity::read`], at `now` and `offset` seconds east of UTC.
+    pub fn read_at(home: &Path, cwd: &Path, now: u64, offset: i64) -> Self {
+        let day = |at: u64| (at as i64 + offset).div_euclid(86_400);
+        let mut out = Activity { today: day(now), ..Default::default() };
+        let Ok(dirs) = fs::read_dir(home.join("projects")) else { return out };
+        let here = encode(cwd);
+        for dir in dirs.flatten() {
+            let Ok(files) = fs::read_dir(dir.path()) else { continue };
+            let mut folder = Folder { path: String::new(), sessions: 0, prompts: 0, last: 0 };
+            for file in files.flatten() {
+                let path = file.path();
+                if path.extension().is_none_or(|e| e != "jsonl") {
+                    continue;
+                }
+                let Ok(f) = fs::File::open(&path) else { continue };
+                let (mut first, mut last, mut prompts) = (u64::MAX, 0, 0);
+                for line in BufReader::new(f).lines().map_while(Result::ok) {
+                    let Ok(line) = serde_json::from_str::<Line>(&line) else { continue };
+                    if line.at > 0 {
+                        (first, last) = (first.min(line.at), last.max(line.at));
+                    }
+                    if line.kind == "message" && line.message.is_some_and(|m| m.typed()) {
+                        prompts += 1;
+                        *out.days.entry(day(line.at)).or_default() += 1;
+                    }
+                }
+                if prompts == 0 {
+                    continue;
+                }
+                out.sessions += 1;
+                out.longest = out.longest.max(last.saturating_sub(first));
+                folder.sessions += 1;
+                folder.prompts += prompts;
+                folder.last = folder.last.max(last);
+            }
+            if folder.sessions > 0 {
+                let name = dir.file_name().to_string_lossy().into_owned();
+                folder.path = if name == here { cwd.display().to_string() } else { decode(&name) };
+                folder.path = homed(&folder.path);
+                out.folders.push(folder);
+            }
+        }
+        out.folders.sort_by(|a, b| b.prompts.cmp(&a.prompts).then(b.last.cmp(&a.last)));
+        out
+    }
+
+    pub fn prompts(&self) -> u32 {
+        self.days.values().sum()
+    }
+
+    /// Days in a row with a prompt: the run that reaches today (or
+    /// yesterday, today being young yet), and the longest run of all.
+    pub fn streaks(&self) -> (u32, u32) {
+        let (mut longest, mut run, mut prev) = (0, 0, None);
+        for &d in self.days.keys() {
+            run = if prev == Some(d - 1) { run + 1 } else { 1 };
+            longest = longest.max(run);
+            prev = Some(d);
+        }
+        let current = match prev {
+            Some(d) if d >= self.today - 1 => run,
+            _ => 0,
+        };
+        (current, longest)
+    }
+
+    /// The day with the most prompts, the latest of equals.
+    pub fn busiest(&self) -> Option<(i64, u32)> {
+        self.days.iter().max_by_key(|(d, n)| (**n, **d)).map(|(d, n)| (*d, *n))
+    }
+}
+
+/// Seconds the local clock is ahead of UTC at `t`.
+fn utc_offset(t: u64) -> i64 {
+    let t = t as libc::time_t;
+    // SAFETY: `tm` is plain data that `localtime_r` fills in; both pointers
+    // are to locals that outlive the call.
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    if unsafe { libc::localtime_r(&t, &mut tm) }.is_null() { 0 } else { tm.tm_gmtoff }
+}
+
+/// The folder a projects directory is named after. Its name lost which
+/// dashes were slashes, spaces or dots, so the folders that are there
+/// decide: the longest run of parts that names one is taken. What is not
+/// there is guessed to be slashes.
+fn decode(name: &str) -> String {
+    let parts: Vec<&str> = name.trim_start_matches('-').split('-').collect();
+    let mut at = PathBuf::from("/");
+    let mut i = 0;
+    while i < parts.len() {
+        let found = (i + 1..=parts.len()).rev().find_map(|j| {
+            ["-", "_", ".", " "].iter().map(|sep| parts[i..j].join(sep)).find(|name| at.join(name).is_dir()).map(|name| (j, name))
+        });
+        let (j, name) = found.unwrap_or((i + 1, parts[i].to_owned()));
+        at.push(name);
+        i = j;
+    }
+    at.display().to_string()
+}
+
+/// `path` with the user's home folder written `~`.
+fn homed(path: &str) -> String {
+    match std::env::var("HOME") {
+        Ok(h) if !h.is_empty() && path.starts_with(&h) && path[h.len()..].starts_with('/') => format!("~{}", &path[h.len()..]),
+        _ => path.to_owned(),
+    }
+}
+
 /// `42s ago`, `5m ago`, `3h ago`, `2d ago`.
 pub fn ago(t: SystemTime) -> String {
     age(SystemTime::now().duration_since(t).map_or(0, |d| d.as_secs()))
@@ -293,6 +465,54 @@ mod tests {
         assert_eq!(here.load(id).unwrap().len(), 2, "a name is no part of the conversation");
         let _ = fs::remove_dir_all(&home);
         assert_eq!(encode(Path::new("/home/me/my project")), "-home-me-my-project");
+    }
+
+    #[test]
+    fn activity_counts_prompts_by_local_day_over_every_folder() {
+        let home = std::env::temp_dir().join(format!("sqwrt-activity-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&home);
+        let project = home.join("work/my-app");
+        fs::create_dir_all(&project).unwrap();
+        let line = |at: u64, message: &Message| serde_json::to_string(&Record::Message { at, message: message.clone() }).unwrap();
+        let write = |cwd: &Path, id: SessionId, lines: &[String]| {
+            let dir = project_dir(&home, cwd);
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join(format!("{id}.jsonl")), lines.join("\n") + "\n").unwrap();
+        };
+        let day = 86_400;
+        let today = 20_000 * day;
+        let tool = Message {
+            role: Role::User,
+            content: vec![ContentBlock::ToolResult { tool_use_id: "c".into(), content: "ok".into(), is_error: false }],
+        };
+        let reply = Message { role: Role::Assistant, content: vec![ContentBlock::Text { text: "done".into() }] };
+        // Three days in a row up to yesterday, in a folder elsewhere.
+        write(&project, SessionId::new(), &[
+            line(today - 3 * day, &Message::user_text("a")),
+            line(today - 3 * day + 60, &reply),
+            line(today - 3 * day + 120, &tool),
+            line(today - 2 * day, &Message::user_text("b")),
+            line(today - day, &Message::user_text("c")),
+            "{\"type\":\"mess".into(),
+        ]);
+        // Late in the evening by UTC is the next day two hours east.
+        let here = Path::new("/nowhere/here");
+        write(here, SessionId::new(), &[line(today - day + 23 * 3600, &Message::user_text("d")), line(today + 300, &reply)]);
+        write(here, SessionId::new(), &[line(today - 10 * day, &reply)]);
+
+        let a = Activity::read_at(&home, here, today + 3600, 2 * 3600);
+        assert_eq!(a.today, 20_000);
+        assert_eq!(a.days.iter().map(|(d, n)| (d - a.today, *n)).collect::<Vec<_>>(), [(-3, 1), (-2, 1), (-1, 1), (0, 1)]);
+        assert_eq!((a.prompts(), a.sessions, a.streaks()), (4, 2, (4, 4)), "a session without a prompt is none");
+        assert_eq!(a.longest, 2 * day);
+        let folders: Vec<_> = a.folders.iter().map(|f| (f.path.as_str(), f.sessions, f.prompts)).collect();
+        assert_eq!(folders, [(project.to_str().unwrap(), 1, 3), ("/nowhere/here", 1, 1)], "the dash in my-app is found on disk");
+        assert_eq!(a.busiest(), Some((20_000, 1)));
+
+        let later = Activity::read_at(&home, here, today + 3 * day, 0);
+        assert_eq!(later.streaks(), (0, 3), "a run that stopped before yesterday is over");
+        assert_eq!(Activity::read_at(&home.join("none"), here, today, 0).sessions, 0);
+        let _ = fs::remove_dir_all(&home);
     }
 
     #[test]

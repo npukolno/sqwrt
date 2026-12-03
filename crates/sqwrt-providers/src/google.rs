@@ -19,6 +19,7 @@ use sqwrt_llm::{ContentBlock, Effort, LlmError, Request, Role, StopReason, Strea
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
+use crate::usage::{self, Limit, Usage};
 use crate::{ModelInfo, finish_tool_call};
 
 /// The Cloud Code Assist host; the provider's base URL. The daily host is the
@@ -561,8 +562,7 @@ pub async fn models(http: &reqwest::Client, base: &str, access: &str, project: &
 fn from_catalogue(v: &Value) -> Vec<ModelInfo> {
     let mut out = Vec::new();
     let mut push = |id: &str, m: &Value| {
-        // Internal and not-provisioned entries are listed but cannot be called.
-        if m["isInternal"].as_bool() == Some(true) || id.contains("-disabled") || id.starts_with("tab_") {
+        if !callable(id, m) {
             return;
         }
         let name = m["displayName"].as_str().filter(|n| *n != id).map(str::to_owned);
@@ -585,6 +585,82 @@ fn from_catalogue(v: &Value) -> Vec<ModelInfo> {
         _ => {}
     }
     tidy(out)
+}
+
+/// Internal and not-provisioned entries are listed but cannot be called.
+fn callable(id: &str, m: &Value) -> bool {
+    m["isInternal"].as_bool() != Some(true) && !id.contains("-disabled") && !id.starts_with("tab_")
+}
+
+/// What the account has left of each model's quota, as Antigravity shows it:
+/// the catalogue's `quotaInfo`, else the quota buckets.
+pub async fn usage(http: &reqwest::Client, base: &str, access: &str, project: &str) -> Result<Usage, LlmError> {
+    let body = json!({ "project": project });
+    let v = match call(http, base, access, "v1internal:fetchAvailableModels", body.clone()).await {
+        Ok(v) => v,
+        Err(refused) => call(http, base, access, "v1internal:retrieveUserQuota", body)
+            .await
+            .map_err(|_| LlmError::Transport(refused.to_string()))?,
+    };
+    Ok(quota(&v))
+}
+
+/// Models that share a quota answer the same share and reset time; they are
+/// one limit, named after them.
+fn quota(v: &Value) -> Usage {
+    let mut each: Vec<(String, &Value)> = Vec::new();
+    match &v["models"] {
+        Value::Object(map) => {
+            for (id, m) in map.iter().filter(|(id, m)| callable(id, m)) {
+                let name = m["displayName"].as_str().filter(|n| !n.is_empty()).unwrap_or(id);
+                each.push((name.to_owned(), &m["quotaInfo"]));
+            }
+        }
+        Value::Array(items) => {
+            for m in items {
+                if let Some(id) = m["id"].as_str().or_else(|| m["name"].as_str()).filter(|id| callable(id, m)) {
+                    each.push((m["displayName"].as_str().unwrap_or(id).to_owned(), &m["quotaInfo"]));
+                }
+            }
+        }
+        _ => {}
+    }
+    for b in v["buckets"].as_array().into_iter().flatten() {
+        if let Some(id) = b["modelId"].as_str().filter(|id| !id.is_empty() && !id.starts_with("tab_")) {
+            each.push((id.to_owned(), b));
+        }
+    }
+    each.sort_by(|a, b| a.0.cmp(&b.0));
+    each.dedup_by(|a, b| a.0 == b.0);
+
+    // A quota is its share left, in ten-thousandths, and its reset.
+    type Quota = (i64, Option<u64>);
+    let mut groups: Vec<(Quota, Vec<String>)> = Vec::new();
+    for (name, q) in each {
+        let reset = q["resetTime"].as_str().and_then(usage::time);
+        // A spent quota leaves its share out, being zero, but keeps its reset.
+        let Some(left) = usage::number(&q["remainingFraction"]).or(reset.map(|_| 0.0)) else { continue };
+        let key = ((left * 10_000.0).round() as i64, reset);
+        match groups.iter_mut().find(|(k, _)| *k == key) {
+            Some((_, names)) => names.push(name),
+            None => groups.push((key, vec![name])),
+        }
+    }
+    let limits = groups
+        .into_iter()
+        .map(|((left, reset), names)| {
+            let first_word = |n: &String| n.split_whitespace().next().unwrap_or_default().to_owned();
+            let family = first_word(&names[0]);
+            let name = match names.len() {
+                1 => names[0].clone(),
+                _ if !family.is_empty() && names.iter().all(|n| first_word(n) == family) => format!("{family} models"),
+                n => format!("{} +{}", names[0], n - 1),
+            };
+            let limit = Limit::new(name, 100.0 - left as f64 / 100.0, reset);
+            if names.len() > 1 { limit.note(names.join(", ")) } else { limit }
+        })
+        .collect();
+    Usage { plan: None, limits }
 }
 
 /// `{"buckets": [{"modelId": "gemini-…", "remainingFraction": 0.8}, …]}`.
@@ -976,5 +1052,24 @@ mod tests {
         let req = Request { messages: vec![Message::user("look", vec![sqwrt_llm::Image { media_type: "image/png".into(), data: "AAAA".into() }])], ..request() };
         let parts = &body(&req, "p")["request"]["contents"][0]["parts"];
         assert_eq!(parts[1], json!({ "inlineData": { "mimeType": "image/png", "data": "AAAA" } }));
+    }
+
+    #[test]
+    fn models_that_share_a_quota_are_one_limit() {
+        let week = "2026-12-07T00:00:00Z";
+        let v = json!({ "models": {
+            "gemini-4-hydrogen": { "displayName": "Gemini 4 Hydrogen", "quotaInfo": { "remainingFraction": 0.75, "resetTime": week } },
+            "gemini-4-neon": { "displayName": "Gemini 4 Neon", "quotaInfo": { "remainingFraction": 0.75, "resetTime": week } },
+            "claude-opus-5": { "displayName": "Claude Opus 5", "quotaInfo": { "resetTime": "2026-12-01T05:00:00Z" } },
+            "chat_internal": { "isInternal": true, "quotaInfo": { "remainingFraction": 1 } },
+            "no-quota": { "displayName": "No quota" },
+        } });
+        let read: Vec<_> = quota(&v).limits.into_iter().map(|l| (l.name, l.used, l.note)).collect();
+        assert_eq!(read, [
+            ("Claude Opus 5".to_owned(), 100.0, None),
+            ("Gemini models".to_owned(), 25.0, Some("Gemini 4 Hydrogen, Gemini 4 Neon".to_owned())),
+        ], "a spent quota leaves its share out but not its reset");
+        let buckets = json!({ "buckets": [{ "modelId": "gemini-3-pro", "remainingFraction": 0.5, "resetTime": week }] });
+        assert_eq!(quota(&buckets).limits[0].used, 50.0);
     }
 }

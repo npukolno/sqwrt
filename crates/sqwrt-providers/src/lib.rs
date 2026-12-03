@@ -18,6 +18,7 @@ mod openai;
 mod pool;
 mod responses;
 mod store;
+pub mod usage;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -26,6 +27,7 @@ pub use catalog::{CATALOG, Preset};
 pub use chain::{Chain, Link};
 pub use discover::{Discovered, discover, list_models};
 pub use pool::Pool;
+pub use usage::{Limit, Usage};
 pub use store::{COMBO, Config, Credentials, ModelInfo, Price, ProviderConfig, Secret, Store, Strategy};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

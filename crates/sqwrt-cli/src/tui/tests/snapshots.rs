@@ -402,3 +402,83 @@ for line in sys.stdin:
     app.on_bg(super::super::app::Bg::Offered { result: Ok(super::super::screen::Offer::Skills(offer)) });
     check("discover-offer", &mut app);
 }
+
+#[tokio::test]
+async fn usage() {
+    use sqwrt_providers::{Limit, ProviderConfig, Secret, Strategy, Usage};
+    use std::collections::BTreeMap;
+
+    use super::super::app::Bg;
+    use crate::sessions::{Activity, Folder};
+
+    let (mut app, _) = scene("usage");
+    let mut config = app.store.load_config().unwrap();
+    let mut creds = app.store.load_credentials().unwrap();
+    let signed_in = [
+        ("claude", sqwrt_providers::Protocol::Anthropic, "me@x.com", json!({ "type": "oauth", "service": "claude", "email": "me@x.com", "access_token": "t", "plan": "Claude · Acme" })),
+        ("antigravity", sqwrt_providers::Protocol::Google, "me@gmail.com", json!({ "type": "google", "email": "me@gmail.com", "access_token": "t", "refresh_token": "r", "expires_at": 0, "project": "p", "tier": "Google AI Pro" })),
+        ("chatgpt", sqwrt_providers::Protocol::Responses, "me@x.com", json!({ "type": "chatgpt", "email": "me@x.com", "subject": "s", "client_id": "c", "id_token": "x.e30.y", "access_token": "t", "refresh_token": "r", "expires_at": 0, "scopes": [] })),
+    ];
+    for (id, protocol, label, secret) in signed_in {
+        creds.set(id, label, serde_json::from_value::<Secret>(secret).unwrap());
+        config.providers.push(ProviderConfig {
+            id: id.into(),
+            protocol,
+            base_url: format!("https://{id}.example"),
+            strategy: Strategy::FillFirst,
+            accounts: vec![label.into()],
+            models: vec![],
+        });
+    }
+    app.store.save_config(&config).unwrap();
+    app.store.save_credentials(&creds).unwrap();
+
+    command(&mut app, "/usage");
+    check("usage-asking", &mut app);
+
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    let limit = |name: &str, used, resets_in: Option<u64>, note: Option<&str>| Limit {
+        name: name.into(),
+        used,
+        resets_at: resets_in.map(|s| now + s + 30),
+        note: note.map(str::to_owned),
+    };
+    app.on_bg(Bg::Usage {
+        provider: "claude".into(),
+        answers: vec![("me@x.com".into(), Ok(Some(Usage { plan: None, limits: vec![
+            limit("5-hour session", 42.0, Some(2 * 3600 + 13 * 60), None),
+            limit("Weekly · all models", 81.0, Some(4 * 86_400 + 3 * 3600), None),
+            limit("Weekly · Opus", 0.4, None, None),
+        ] })))],
+    });
+    app.on_bg(Bg::Usage {
+        provider: "antigravity".into(),
+        answers: vec![("me@gmail.com".into(), Ok(Some(Usage { plan: None, limits: vec![
+            limit("Claude Opus 5", 100.0, Some(3 * 3600), None),
+            limit("Gemini models", 25.0, Some(6 * 86_400), Some("Gemini 4 Hydrogen, Gemini 4 Neon")),
+        ] })))],
+    });
+    app.on_bg(Bg::Usage { provider: "chatgpt".into(), answers: vec![("me@x.com".into(), Ok(None))] });
+    check("usage", &mut app);
+
+    key(&mut app, KeyCode::Right);
+    check("stats-counting", &mut app);
+    // Thursday 3 December 2026, with a year of prompts behind it.
+    let today = 20_790;
+    let mut days = BTreeMap::new();
+    for back in 0..300i64 {
+        let n = ((back * 7 + 3) % 11) as u32;
+        if back % 5 != 2 && n > 0 {
+            days.insert(today - back, n);
+        }
+    }
+    let folder = |path: &str, sessions, prompts, ago| Folder { path: path.into(), sessions, prompts, last: now - ago };
+    app.on_bg(Bg::Counted(Activity {
+        days,
+        today,
+        sessions: 57,
+        longest: 3 * 3600 + 20 * 60,
+        folders: vec![folder("~/Projects/sqwrt", 41, 980, 60), folder("~/notes", 16, 212, 3 * 86_400)],
+    }));
+    check("stats", &mut app);
+}

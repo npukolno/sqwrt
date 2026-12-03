@@ -11,6 +11,7 @@ use super::mascot::SPINNER;
 use super::popup::{cut, dim};
 use super::screen::{Cell, DETAIL_LINES, Found, Looking, Offer, Page, Row, Screen, Section, Tab, Target};
 use super::theme::{self, *};
+use super::usage;
 use super::wrap::wrap;
 use crate::hooks::Scope as HookScope;
 use crate::trail::{age, uses};
@@ -27,6 +28,8 @@ pub fn page(app: &App, s: &Screen, width: usize) -> Page {
         Tab::Memory => memory(app),
         Tab::Subagents => subagents(app),
         Tab::Shells => shells(app),
+        Tab::Limits => usage::limits(app, width),
+        Tab::Activity => usage::activity(s, width),
         Tab::Commands => commands(),
         Tab::Keys => keys(),
     };
@@ -52,7 +55,8 @@ pub fn counts(app: &App, s: &Screen) -> Vec<Option<usize>> {
             Tab::Hooks => Some(app.hooks.hooks().len()),
             Tab::Subagents => Some(tasks(app).count()),
             Tab::Shells => Some(app.shells().len()),
-            Tab::Discover | Tab::History | Tab::Memory | Tab::Commands | Tab::Keys => None,
+            Tab::Limits => Some(app.plans.accounts.len()),
+            Tab::Discover | Tab::History | Tab::Memory | Tab::Activity | Tab::Commands | Tab::Keys => None,
         })
         .collect()
 }
@@ -416,7 +420,8 @@ fn detail(app: &App, s: &Screen, target: &Target, width: usize) -> Vec<Line<'sta
             };
             wrapped(hint.to_owned(), theme::fg(MUTED), DETAIL_LINES)
         }
-        Target::Session(_) | Target::Instructions | Target::Command(_) | Target::Key => Vec::new(),
+        Target::Session(_) | Target::Instructions | Target::Command(_) | Target::Key | Target::Folder(_) => Vec::new(),
+        Target::Limit(account, limit) => usage::limit_detail(app, *account, *limit, width),
         // What it reported, or what it is doing now.
         Target::Task(i) => match app.entries.get(*i).map(|e| &e.kind) {
             Some(EntryKind::Tool { output, state: ToolState::Done { .. }, .. }) => wrapped(output.clone(), theme::fg(MUTED), DETAIL_LINES),

@@ -13,6 +13,7 @@ mod overlays;
 mod providers;
 mod screens;
 mod session;
+mod usage;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -34,6 +35,7 @@ use tokio::sync::mpsc::UnboundedSender;
 use clipboard::{clipboard_image, copy};
 pub use mouse::Selection;
 pub use sqwrt_tools::builtin::TodoStatus;
+pub use usage::{Answer, Plans};
 
 use super::dialog::{self, EffortPicker, Palette, PaletteItem, Pick, Picker, Providers, Risk, Row, SignIn, View};
 use super::input::Input;
@@ -54,7 +56,7 @@ use crate::providers::{
 pub const APPROVAL_CHOICES: [ApprovalDecision; 3] =
     [ApprovalDecision::Approve, ApprovalDecision::ApproveForSession, ApprovalDecision::Deny];
 
-pub const COMMANDS: [(&str, &str); 21] = [
+pub const COMMANDS: [(&str, &str); 23] = [
     ("/model", "switch model"),
     ("/effort", "how hard the model thinks (ctrl+t)"),
     ("/providers", "add and manage providers"),
@@ -71,6 +73,8 @@ pub const COMMANDS: [(&str, &str); 21] = [
     ("/hooks", "commands run at points of the agent loop"),
     ("/discover", "find skills and MCP servers, and install them"),
     ("/rewind", "go back to before a prompt: conversation, files or both"),
+    ("/usage", "what your signed-in plans have used of their limits"),
+    ("/stats", "prompts by day across every folder's sessions"),
     ("/diff", "what changed in the files since the session began"),
     ("/tasks", "subagents at work and commands in the background"),
     ("/copy", "copy the last reply"),
@@ -113,6 +117,10 @@ pub enum Bg {
     },
     /// What installing the thing being looked at comes to.
     Offered { result: Result<super::screen::Offer, String> },
+    /// What a provider's accounts said of their plans' limits, by label.
+    Usage { provider: String, answers: Vec<(String, Result<Option<sqwrt_providers::Usage>, String>)> },
+    /// What was done in every folder's sessions.
+    Counted(crate::sessions::Activity),
 }
 
 /// Something on screen the mouse can click, recorded by the view each frame.
@@ -377,6 +385,8 @@ pub struct App {
     pub context: Option<(u64, u64)>,
     /// What the last response said is left of the account's rate limit.
     pub limits: Option<sqwrt_protocol::Limits>,
+    /// What the signed-in plans said of their limits, for `/usage`.
+    pub plans: Plans,
     /// Tokens the session and its subagents have taken since it started,
     /// summaries included; `/clear` and `/resume` start it over.
     pub spent: Tokens,
@@ -504,6 +514,7 @@ impl App {
             context: None,
             spent: Tokens::default(),
             limits: None,
+            plans: Plans::default(),
             attachments: Vec::new(),
             pictures: Pictures::plain(),
             cost: None,

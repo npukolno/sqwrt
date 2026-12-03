@@ -34,7 +34,7 @@ impl App {
 
     /// Open the screen that has `tab`, on the first row `first` picks.
     pub(super) fn open_screen(&mut self, tab: Tab, first: impl Fn(&Target) -> bool) {
-        let kind = [ScreenKind::Extensions, ScreenKind::Past, ScreenKind::Tasks, ScreenKind::Help].into_iter().find(|k| k.tabs().contains(&tab)).expect("every tab is on a screen");
+        let kind = [ScreenKind::Extensions, ScreenKind::Past, ScreenKind::Tasks, ScreenKind::Usage, ScreenKind::Help].into_iter().find(|k| k.tabs().contains(&tab)).expect("every tab is on a screen");
         let mut screen = Screen::new(kind, tab);
         match kind {
             ScreenKind::Extensions => {
@@ -44,6 +44,10 @@ impl App {
             ScreenKind::Past => {
                 let current = self.session.as_ref().map(|s| s.id);
                 screen.sessions = agent::sessions(&self.store, &self.cwd).list().into_iter().filter(|s| Some(s.id) != current).collect();
+            }
+            ScreenKind::Usage => {
+                self.ask_usage(false);
+                self.count_activity();
             }
             ScreenKind::Tasks | ScreenKind::Help => {}
         }
@@ -150,7 +154,9 @@ impl App {
         let Some(target) = self.screen_rows().1 else { return };
         let action = match target {
             Target::Server(_) => Action::Reconnect,
-            Target::Skill(_) | Target::Session(_) | Target::Mark(_) | Target::Command(_) | Target::Found(_) | Target::Task(_) => Action::Open,
+            Target::Skill(_) | Target::Session(_) | Target::Mark(_) | Target::Command(_) | Target::Found(_) | Target::Task(_) | Target::Limit(..) => {
+                Action::Open
+            }
             Target::Fact(..) | Target::File(_) | Target::DeadEnd(..) if was == row => Action::Forget,
             _ => return,
         };
@@ -186,6 +192,8 @@ impl App {
             (Action::Diff, Target::Mark(id)) => self.diff_since(Some(id)),
             (Action::Open, Target::Task(i)) => self.show_entry(i),
             (Action::Kill, Target::Shell(id)) => self.kill_shell(id),
+            (Action::Open, Target::Limit(account, _)) => self.open_usage_page(account),
+            (Action::Refresh, Target::Limit(..)) => self.ask_usage(true),
             (Action::Forget, target) => self.forget(target),
             _ => {}
         }

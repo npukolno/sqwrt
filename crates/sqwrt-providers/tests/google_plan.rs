@@ -77,7 +77,8 @@ async fn server(seen: Arc<Mutex<Seen>>) -> String {
                     ),
                     ("/v1internal:fetchAvailableModels", "Bearer fresh") => json_resp(
                         "200 OK",
-                        json!({ "models": { "gemini-3-pro": { "displayName": "Gemini 3 Pro", "maxTokens": 1000000 } } }),
+                        json!({ "models": { "gemini-3-pro": { "displayName": "Gemini 3 Pro", "maxTokens": 1000000,
+                                "quotaInfo": { "remainingFraction": 0.4, "resetTime": "2026-12-01T00:00:00Z" } } } }),
                     ),
                     // A Gemini CLI account is refused the Antigravity
                     // catalogue; its quota buckets still name its models.
@@ -218,6 +219,10 @@ async fn google_accounts_renew_find_a_project_and_rotate_past_a_quota() {
     assert_eq!(models[0].id, "gemini-3-pro");
     assert_eq!(models[0].name.as_deref(), Some("Gemini 3 Pro"));
     assert_eq!(models[0].context, Some(1_000_000));
+    // And what is left of each model's quota, from the same catalogue.
+    let usage = pool.usage().await;
+    let Ok(Some(u)) = &usage[0].1 else { panic!("{usage:?}") };
+    assert_eq!((u.limits[0].name.as_str(), u.limits[0].used.round(), u.limits[0].resets_at), ("Gemini 3 Pro", 60.0, Some(1_796_083_200)));
     let listed: Value = {
         let reqs = &seen.lock().unwrap().requests;
         let (_, _, body, _) = reqs.iter().find(|(p, ..)| p.starts_with("/v1internal:fetchAvailableModels")).unwrap();

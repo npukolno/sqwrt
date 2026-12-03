@@ -1,0 +1,24 @@
+
+  ╭ usage ────────────────────────────────────────── esc ╮
+  │                                                      │
+  │  Limits 3   Activity                                 │
+  │                                                      │
+  │                                                      │
+  │  counting the prompts of every folder's sessions…    │
+  │                                                      │
+  │                                                      │
+  │                                                      │
+  │                                                      │
+  │                                                      │
+  │                                                      │
+  │                                                      │
+  │                                                      │
+  │                                                      │
+  │                                                      │
+  │                                                      │
+  │                                                      │
+  │  the prompts you typed, in every folder's saved se…  │
+ ╭│  f filter · ← → tabs · esc close                     │╮
+ ││                                                      ││
+ ╰╰──────────────────────────────────────────────────────╯╯
+  /help · shift+tab mode                         or/claude

@@ -363,6 +363,8 @@ impl App {
             "/expand" => self.expand_tools = !self.expand_tools,
             "/diff" => self.diff_since(None),
             "/tasks" => self.open_screen(Tab::Subagents, |_| true),
+            "/usage" => self.open_screen(Tab::Limits, |_| true),
+            "/stats" => self.open_screen(Tab::Activity, |_| true),
             "/copy" => self.copy_reply(),
             "/export" => self.export(arg),
             "/help" => self.open_screen(Tab::Commands, |_| true),

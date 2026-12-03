@@ -12,6 +12,7 @@ mod popup;
 mod screen;
 mod side;
 mod tabs;
+mod usage;
 mod theme;
 mod view;
 mod wrap;

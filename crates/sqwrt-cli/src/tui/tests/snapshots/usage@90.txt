@@ -1,0 +1,30 @@
+
+      ▄██▄       ▄█▀▀▀▀ ▄█▀▀█▄ ██   ██ ██▀▀█▄ ▀▀██▀▀
+    ▄████╭ usage ────────────────────────────────────────────────────────── esc ╮
+    ▀████│                                                                      │
+         │  Limits 3   Activity                                                 │
+  or/clau│                                                                      │
+  /help f│                                                                      │
+         │  Claude · Acme · me@x.com                                            │
+         │  › ━━━━━━━─────────  42%  5-hour session       resets in 2h 13m      │
+         │    ━━━━━━━━━━━━━───  81%  Weekly · all models  resets in 4d 3h       │
+         │    ━───────────────  <1%  Weekly · Opus                              │
+         │                                                                      │
+         │  Google AI Pro · me@gmail.com                                        │
+         │    ━━━━━━━━━━━━━━━━ 100%  Claude Opus 5  resets in 3h                │
+         │    ━━━━────────────  25%  Gemini models  resets in 6d                │
+         │                                                                      │
+         │  ChatGPT plan · me@x.com                                             │
+         │    the vendor gives apps no figures · enter opens its page           │
+         │                                                                      │
+         │                                                                      │
+         │                                                                      │
+         │                                                                      │
+         │  claude · claude.ai/settings/usage · asked just now                  │
+         │                                                                      │
+         │  as each vendor's own client shows it                                │
+         │  enter the vendor's usage page · r ask again · f filter · ← → tabs   │
+ ╭───────│                                                                      │───────╮
+ │ › ask ╰──────────────────────────────────────────────────────────────────────╯       │
+ ╰──────────────────────────────────────────────────────────────────────────────────────╯
+  /help · shift+tab mode                                                       or/claude

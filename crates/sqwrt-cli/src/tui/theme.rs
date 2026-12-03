@@ -9,7 +9,7 @@ pub const MUTED: Color = Color::DarkGray;
 pub const TEXT: Color = Color::Reset;
 pub const ERR: Color = Color::Red;
 pub const CODE: Color = Color::Cyan;
-/// Something healthy, like a connected server; the only green.
+/// Something healthy, like a connected server.
 pub const OK: Color = Color::Green;
 /// Plan mode: calm, clearly not the default.
 pub const PLAN: Color = Color::Cyan;
@@ -29,4 +29,16 @@ pub fn button(highlighted: bool) -> Style {
 
 pub fn bold(c: Color) -> Style {
     Style::new().fg(c).add_modifier(Modifier::BOLD)
+}
+
+/// A day of the activity grid, from no prompts (0) to the busiest (4): the
+/// greens of a contributions graph.
+pub fn heat(level: u8) -> Style {
+    match level {
+        0 => fg(MUTED),
+        1 => fg(Color::Green).add_modifier(Modifier::DIM),
+        2 => fg(Color::Green),
+        3 => fg(Color::LightGreen),
+        _ => bold(Color::LightGreen),
+    }
 }

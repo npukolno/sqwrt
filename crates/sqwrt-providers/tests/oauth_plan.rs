@@ -130,6 +130,15 @@ fn respond(v: &mut Vendor, base: &str, r: &Seen) -> (u16, &'static str, String) 
                 _ => refused(400, json!({ "error": "invalid_grant" })),
             }
         }
+        // What each client's own usage view reads.
+        ("GET", "/api/oauth/usage") if auth == "Bearer cl-1" && r.headers.get("anthropic-beta").is_some_and(|b| b.contains("oauth-2025-04-20")) => {
+            ok(json!({ "five_hour": { "utilization": 42.0, "resets_at": "2026-12-01T05:00:00+00:00" }, "seven_day": null }))
+        }
+        ("GET", "/copilot_internal/user") if auth == "token gho_1" => ok(json!({
+            "copilot_plan": "individual", "quota_reset_date_utc": "2026-12-01T00:00:00.000Z",
+            "quota_snapshots": { "premium_interactions": { "entitlement": 300, "remaining": 270, "percent_remaining": 90.0 } },
+        })),
+        ("GET", "/usages") if auth == "Bearer kimi-fresh" => ok(json!({ "usage": { "limit": "100", "used": "25", "resetTime": "2026-12-01T00:00:00Z" } })),
         ("GET", "/models") => ok(json!({ "data": [
             { "id": "gpt-5", "model_picker_enabled": true, "capabilities": { "type": "chat" } },
             { "id": "hidden", "model_picker_enabled": false },
@@ -211,6 +220,14 @@ fn last(state: &Arc<Mutex<Vendor>>, method: &str, path: &str) -> Seen {
     })
 }
 
+/// The last request to `path` that carried `auth`: the tests share the
+/// vendor and talk to it at the same time.
+fn sent(state: &Arc<Mutex<Vendor>>, path: &str, auth: &str) -> Seen {
+    let v = state.lock().unwrap();
+    let mine = |s: &&Seen| s.method == "POST" && s.target.split('?').next() == Some(path) && s.headers.get("authorization").is_some_and(|a| a == auth);
+    v.seen.iter().rev().find(mine).cloned().unwrap_or_else(|| panic!("no POST {path} with {auth}"))
+}
+
 async fn sign_in(id: &str, again: Option<&OAuthToken>) -> OAuthToken {
     let http = reqwest::Client::new();
     let login = Login::start(&http, id, again).await.unwrap();
@@ -275,10 +292,14 @@ async fn kimi_signs_in_with_a_device_code_and_renews_from_the_same_device() {
     assert!(events.contains(&StreamEvent::TextDelta("hi".into())), "{events:?}");
     let renewal = state.lock().unwrap().seen.iter().rev().find(|s| s.body.contains("grant_type=refresh_token")).cloned().unwrap();
     assert_eq!(renewal.headers["x-msh-device-id"], device);
-    let chat = last(&state, "POST", "/chat/completions");
+    let chat = sent(&state, "/chat/completions", "Bearer kimi-fresh");
     assert_eq!(chat.headers["user-agent"], "kimi-code-cli/2.1.1");
     let kept = saved(&store, "kimi", "kimi@x");
     assert_eq!((kept.access_token.as_str(), kept.refresh_token.as_str()), ("kimi-fresh", "kr2"));
+
+    let usage = pool.usage().await;
+    let (label, Ok(Some(u))) = &usage[0] else { panic!("{usage:?}") };
+    assert_eq!((label.as_str(), u.limits[0].name.as_str(), u.limits[0].used), ("kimi@x", "Weekly", 25.0));
 }
 
 #[tokio::test]
@@ -300,8 +321,7 @@ async fn copilot_trades_the_github_token_for_its_own_and_lists_only_what_its_pic
     ];
     let events = answered(&pool, request(turn)).await;
     assert!(events.contains(&StreamEvent::TextDelta("hi".into())), "{events:?}");
-    let chat = last(&state, "POST", "/chat/completions");
-    assert_eq!(chat.headers["authorization"], "Bearer cop-2");
+    let chat = sent(&state, "/chat/completions", "Bearer cop-2");
     assert_eq!(chat.headers["x-initiator"], "agent");
     assert_eq!(chat.headers["copilot-integration-id"], "copilot-developer-cli");
     assert_eq!(chat.headers["x-client-machine-id"], t.extra["machine_id"]);
@@ -309,6 +329,13 @@ async fn copilot_trades_the_github_token_for_its_own_and_lists_only_what_its_pic
 
     let models = pool.models().await.unwrap();
     assert_eq!(models.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["gpt-5"]);
+
+    // The quota is the GitHub account's, asked with the GitHub token.
+    let usage = pool.usage().await;
+    let Ok(Some(u)) = &usage[0].1 else { panic!("{usage:?}") };
+    assert_eq!(u.plan.as_deref(), Some("Copilot Individual"));
+    let premium = &u.limits[0];
+    assert_eq!((premium.used, premium.note.as_deref(), premium.resets_at), (10.0, Some("270 of 300 left"), Some(1_796_083_200)));
 }
 
 #[tokio::test]
@@ -330,7 +357,7 @@ async fn muse_mints_its_key_and_mints_again_when_it_is_refused() {
     let (pool, store) = pool_of("muse", &base, &t);
     let events = answered(&pool, request(vec![Message::user_text("hi")])).await;
     assert!(events.contains(&StreamEvent::TextDelta("hi".into())), "{events:?}");
-    let sent = last(&state, "POST", "/responses");
+    let sent = sent(&state, "/responses", "Bearer mk-2");
     assert_eq!(sent.headers["x-client-id"], "tbh:exec");
     assert_eq!(sent.headers["x-tbh-session-id"], sent.headers["x-tbh-thread-id"]);
     assert_eq!(saved(&store, "muse", "muse@x").api_key, "mk-2");
@@ -347,7 +374,7 @@ async fn kilo_and_codebuddy_poll_their_own_way() {
     assert_eq!((t.email.as_str(), t.access_token.as_str(), t.expires_at), ("kilo@x", "kilo-tok", 0));
     let (pool, _) = pool_of("kilo", &base, &t);
     answered(&pool, request(vec![Message::user_text("hi")])).await;
-    assert_eq!(last(&state, "POST", "/chat/completions").headers["x-kilocode-editorname"], "sqwrt");
+    assert_eq!(sent(&state, "/chat/completions", "Bearer kilo-tok").headers["x-kilocode-editorname"], "sqwrt");
 
     let login = Login::start(&http, "codebuddy", None).await.unwrap();
     assert_eq!((login.user_code(), login.url()), (None, "https://www.codebuddy.ai/login?state=cb-state"));
@@ -376,12 +403,19 @@ async fn claude_takes_its_code_pasted_and_says_it_is_claude_code() {
     let (pool, _) = pool_of("claude", &base, &t);
     let events = answered(&pool, request(vec![Message::user_text("hi")])).await;
     assert!(events.contains(&StreamEvent::TextDelta("hi".into())), "{events:?}");
-    let sent = last(&state, "POST", "/messages");
+    let sent = sent(&state, "/messages", "Bearer cl-1");
     assert_eq!(sent.target, "/messages?beta=true");
     assert!(sent.headers["anthropic-beta"].contains("oauth-2025-04-20") && !sent.headers.contains_key("x-api-key"));
     let body: Value = serde_json::from_str(&sent.body).unwrap();
     assert_eq!(body["system"][0]["text"], "You are Claude Code, Anthropic's official CLI for Claude.");
     assert_eq!(body["system"][1]["text"], "sys");
+
+    // Claude Code's `/usage`, asked as Claude Code.
+    let usage = pool.usage().await;
+    let Ok(Some(u)) = &usage[0].1 else { panic!("{usage:?}") };
+    let read: Vec<_> = u.limits.iter().map(|l| (l.name.as_str(), l.used, l.resets_at)).collect();
+    assert_eq!(read, [("5-hour session", 42.0, Some(1_796_101_200))], "a null window is none");
+    assert!(last(&state, "GET", "/api/oauth/usage").headers["user-agent"].starts_with("claude-cli/"));
 }
 
 #[tokio::test]
@@ -403,7 +437,7 @@ async fn cline_comes_back_to_the_loopback_with_its_tokens_in_the_code() {
 
     let (pool, _) = pool_of("cline", &base, &t);
     answered(&pool, request(vec![Message::user_text("hi")])).await;
-    let sent = last(&state, "POST", "/chat/completions");
+    let sent = sent(&state, "/chat/completions", "Bearer workos:cline-1");
     assert_eq!((sent.headers["x-title"].as_str(), sent.headers["x-client-type"].as_str()), ("Cline", "sqwrt"));
 }
 

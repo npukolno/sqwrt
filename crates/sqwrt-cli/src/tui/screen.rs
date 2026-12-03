@@ -17,7 +17,7 @@ use super::popup::{Body, cut, dim, item, marker};
 use super::theme::{self, *};
 use crate::context::Scope;
 use crate::market;
-use crate::sessions::Summary;
+use crate::sessions::{Activity, Summary};
 use crate::trail::Kind as Failure;
 
 /// A column other than the last is no wider than this.
@@ -33,6 +33,8 @@ pub enum Kind {
     Past,
     /// What runs beside the conversation: `/tasks`.
     Tasks,
+    /// What the plans have used, and what was done: `/usage`, `/stats`.
+    Usage,
     Help,
 }
 
@@ -47,6 +49,8 @@ pub enum Tab {
     Memory,
     Subagents,
     Shells,
+    Limits,
+    Activity,
     Commands,
     Keys,
 }
@@ -57,6 +61,7 @@ impl Kind {
             Kind::Extensions => "extensions",
             Kind::Past => "resume",
             Kind::Tasks => "tasks",
+            Kind::Usage => "usage",
             Kind::Help => "help",
         }
     }
@@ -66,6 +71,7 @@ impl Kind {
             Kind::Extensions => &[Tab::Servers, Tab::Skills, Tab::Agents, Tab::Hooks, Tab::Discover],
             Kind::Past => &[Tab::History, Tab::Memory],
             Kind::Tasks => &[Tab::Subagents, Tab::Shells],
+            Kind::Usage => &[Tab::Limits, Tab::Activity],
             Kind::Help => &[Tab::Commands, Tab::Keys],
         }
     }
@@ -83,6 +89,8 @@ impl Tab {
             Tab::Memory => "Memory",
             Tab::Subagents => "Subagents",
             Tab::Shells => "Shells",
+            Tab::Limits => "Limits",
+            Tab::Activity => "Activity",
             Tab::Commands => "Commands",
             Tab::Keys => "Keys",
         }
@@ -117,6 +125,11 @@ pub enum Target {
     Task(usize),
     /// A background command, by its id.
     Shell(String),
+    /// A signed-in account's limit: the account by index in `Plans::accounts`,
+    /// and which of its limits, when it told any.
+    Limit(usize, Option<usize>),
+    /// A folder sessions were held in, by index in `Activity::folders`.
+    Folder(usize),
 }
 
 impl Target {
@@ -134,7 +147,8 @@ impl Target {
             Target::Found(_) => Place::Found,
             Target::Task(_) => Place::Task,
             Target::Shell(_) => Place::Shell,
-            Target::Agent(_) | Target::Instructions | Target::Key => return None,
+            Target::Limit(..) => Place::Limit,
+            Target::Agent(_) | Target::Instructions | Target::Key | Target::Folder(_) => return None,
         })
     }
 }
@@ -197,21 +211,31 @@ impl Row {
 
 pub struct Section {
     /// Empty for a list that needs no heading.
-    pub title: &'static str,
+    pub title: String,
     pub rows: Vec<Row>,
     /// What to say when there is nothing in it.
     pub empty: String,
+    /// The heading says how many rows it has.
+    pub counted: bool,
 }
 
 impl Section {
-    pub fn new(title: &'static str, rows: Vec<Row>, empty: impl Into<String>) -> Self {
-        Self { title, rows, empty: empty.into() }
+    pub fn new(title: impl Into<String>, rows: Vec<Row>, empty: impl Into<String>) -> Self {
+        Self { title: title.into(), rows, empty: empty.into(), counted: true }
+    }
+
+    /// Without the count after the heading, for rows that are parts of one thing.
+    pub fn uncounted(mut self) -> Self {
+        self.counted = false;
+        self
     }
 }
 
 /// A tab's rows and everything drawn around them.
 #[derive(Default)]
 pub struct Page {
+    /// Drawn above the list, the same whatever is selected.
+    pub head: Vec<Line<'static>>,
     pub sections: Vec<Section>,
     /// About the selected row; no more than [`DETAIL_LINES`] are shown.
     pub detail: Vec<Line<'static>>,
@@ -293,6 +317,8 @@ pub struct Screen {
     /// This folder's saved sessions, as they were when the screen opened.
     pub sessions: Vec<Summary>,
     pub discover: Discover,
+    /// What was done in every folder; None while it is counted.
+    pub activity: Option<Activity>,
 }
 
 /// Something a catalog has.
@@ -338,6 +364,7 @@ impl Screen {
             lists: tabs.iter().map(|_| List::default()).collect(),
             sessions: Vec::new(),
             discover: Discover::default(),
+            activity: None,
         }
         .arrived()
     }
@@ -442,6 +469,13 @@ pub fn body(s: &Screen, page: &Page, counts: &[Option<usize>], width: usize, hei
         return b;
     }
 
+    for l in &page.head {
+        b.line(l.clone());
+    }
+    if !page.head.is_empty() {
+        b.blank();
+    }
+
     // What goes under the list, so the list knows the room it has.
     let mut foot: Vec<(Line<'static>, Option<Hit>)> = Vec::new();
     for l in page.detail.iter().take(DETAIL_LINES) {
@@ -518,7 +552,7 @@ fn list_lines(page: &Page, selected: usize, width: usize) -> Vec<(Line<'static>,
             out.push((Line::default(), None));
         }
         if !s.title.is_empty() {
-            let count = if s.rows.is_empty() { String::new() } else { format!(" · {}", s.rows.len()) };
+            let count = if s.rows.is_empty() || !s.counted { String::new() } else { format!(" · {}", s.rows.len()) };
             out.push((Line::from(dim(format!("{}{count}", s.title))), None));
         }
         if s.rows.is_empty() && !s.empty.is_empty() {
