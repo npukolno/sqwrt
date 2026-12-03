@@ -511,6 +511,10 @@ xAI Grok, OpenRouter, DeepSeek, Mistral, Groq, Moonshot, Z.ai, Qwen, MiniMax,
 Cerebras, Together, Fireworks, Ollama, LM Studio — with their URL and protocol
 filled in and a link to get a key. Anything else: give sqwrt a URL and a key;
 it finds the API base, detects the protocol and pulls the model list.
+Google Gemini is spoken natively (`gemini`: an AI Studio key in
+`x-goog-api-key`, Gemini's own `contents`/`parts`), so its thinking streams
+and its thought signatures go back with tool calls; a provider added
+before keeps the OpenAI-compatible endpoint it was added with.
 Lists older than a day are fetched anew in the background when the TUI
 starts; models that cannot hold a conversation (embeddings, speech, image
 generation, moderation) are left out of them. Most lists are ids and little
@@ -651,7 +655,7 @@ to the same bus as their parent.
 - [x] subscription logins: Sign in with ChatGPT and Google Antigravity, several accounts that rotate past limits
 - [x] cross-provider fallback chains (`combo`: model A → model B → …)
 - [x] wire protocol: OpenAI Responses
-- [ ] wire protocol: Gemini
+- [x] wire protocol: Gemini
 - [x] `/providers` dialog inside the TUI (add, keys, strategy, refresh, remove)
 - [x] built-in tools: `edit` (str_replace), `write_file`, `grep`, `glob`
 - [x] built-in tools: `web_fetch`, `web_search`, `todo_write`, background `bash`

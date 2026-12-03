@@ -32,7 +32,9 @@ pub async fn discover(
     let protocols = match protocol {
         Some(p) => vec![p],
         None if base.contains("anthropic") => vec![Protocol::Anthropic, Protocol::OpenAi],
-        None => vec![Protocol::OpenAi, Protocol::Anthropic],
+        // Google's own API, unless it is its OpenAI-compatible endpoint.
+        None if base.contains("generativelanguage.googleapis.com") && !base.contains("/openai") => vec![Protocol::Gemini, Protocol::OpenAi],
+        None => vec![Protocol::OpenAi, Protocol::Anthropic, Protocol::Gemini],
     };
 
     let mut failures = Vec::new();
@@ -59,6 +61,9 @@ pub async fn list_models(
     if protocol == Protocol::Google {
         return crate::google::models(client, base_url, key, project).await;
     }
+    if protocol == Protocol::Gemini {
+        return crate::google::api_models(client, base_url, key).await;
+    }
     // Kiro's list is per account: it needs the whole sign-in, not a key, so
     // the pool asks for it instead.
     if protocol == Protocol::Kiro {
@@ -70,7 +75,7 @@ pub async fn list_models(
     let url = match protocol {
         Protocol::OpenAi | Protocol::Responses => format!("{base_url}/models"),
         Protocol::Anthropic => format!("{base_url}/models?limit=1000"),
-        Protocol::Google | Protocol::Kiro | Protocol::Acp => unreachable!("handled above"),
+        Protocol::Google | Protocol::Gemini | Protocol::Kiro | Protocol::Acp => unreachable!("handled above"),
     };
     let resp = authorize(client.get(url), protocol, key)
         .send()
@@ -134,7 +139,7 @@ const NOT_CHAT: [&str; 11] =
 /// Whether a list entry is a model that answers in text. Lists also carry
 /// embedding, speech, image and moderation models, which cannot hold a
 /// conversation and only crowd the picker.
-fn converses(m: &Value) -> bool {
+pub(crate) fn converses(m: &Value) -> bool {
     // Together says what each one is; Anthropic's `type` is just "model".
     if let Some(kind) = m["type"].as_str()
         && ["embedding", "image", "audio", "transcribe", "moderation", "rerank", "video"].contains(&kind)

@@ -49,7 +49,7 @@ impl Limit {
     }
 }
 
-/// The answer to a usage request, as JSON.
+/// A request's answer as JSON: a usage request's, a model list's.
 pub(crate) async fn fetch(rb: reqwest::RequestBuilder) -> Result<Value, LlmError> {
     let resp = rb.send().await.map_err(|e| LlmError::Transport(e.to_string()))?;
     let status = resp.status();

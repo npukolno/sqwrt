@@ -43,6 +43,9 @@ pub enum Protocol {
     /// Gemini's `contents`/`parts`, wrapped for Google's Cloud Code Assist
     /// backend: what signed-in Gemini CLI and Antigravity accounts speak.
     Google,
+    /// Gemini's own API, with an AI Studio key: the same `contents`/`parts`
+    /// as they are.
+    Gemini,
     /// The Kiro Runtime Service: JSON in, an AWS binary event stream out.
     /// What a signed-in Kiro subscription speaks.
     Kiro,
@@ -58,6 +61,7 @@ impl std::fmt::Display for Protocol {
             Protocol::Anthropic => "anthropic",
             Protocol::Responses => "openai-responses",
             Protocol::Google => "google-code-assist",
+            Protocol::Gemini => "gemini",
             Protocol::Kiro => "kiro-runtime",
             Protocol::Acp => "devin-acp",
         })
@@ -73,9 +77,10 @@ impl std::str::FromStr for Protocol {
             "anthropic" => Ok(Protocol::Anthropic),
             "responses" | "openai-responses" => Ok(Protocol::Responses),
             "google" | "google-code-assist" => Ok(Protocol::Google),
+            "gemini" => Ok(Protocol::Gemini),
             "kiro" | "kiro-runtime" => Ok(Protocol::Kiro),
             "acp" | "devin-acp" => Ok(Protocol::Acp),
-            other => Err(format!("unknown protocol `{other}` (expected openai, responses, anthropic, google, kiro or acp)")),
+            other => Err(format!("unknown protocol `{other}` (expected openai, responses, anthropic, gemini, google, kiro or acp)")),
         }
     }
 }
@@ -88,7 +93,7 @@ const ANTHROPIC_VERSION: &str = "2023-06-01";
 /// comes back as the API's error.
 pub fn efforts(protocol: Protocol, model: &str) -> &'static [sqwrt_llm::Effort] {
     match protocol {
-        Protocol::Google => google::efforts(model),
+        Protocol::Google | Protocol::Gemini => google::efforts(model),
         Protocol::Kiro => kiro::efforts(model),
         // The effort is part of the model's id.
         Protocol::Acp => &[],
@@ -105,6 +110,8 @@ fn authorize(rb: reqwest::RequestBuilder, protocol: Protocol, key: &str) -> reqw
             let rb = rb.header("anthropic-version", ANTHROPIC_VERSION);
             if key.is_empty() { rb } else { rb.header("x-api-key", key) }
         }
+        Protocol::Gemini if key.is_empty() => rb,
+        Protocol::Gemini => rb.header("x-goog-api-key", key),
     }
 }
 

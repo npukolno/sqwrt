@@ -760,6 +760,64 @@ pub(crate) fn body(req: &Request, project: &str) -> Value {
     json!({ "model": req.model, "project": project, "request": request })
 }
 
+/// The body for Gemini's own API: the same request, not wrapped, and with
+/// the model's thoughts asked for, which it otherwise keeps to itself.
+pub(crate) fn api_body(req: &Request) -> Value {
+    let mut request = body(req, "")["request"].take();
+    if let Some(thinking) = request["generationConfig"].get_mut("thinkingConfig") {
+        thinking["includeThoughts"] = true.into();
+    }
+    request
+}
+
+/// Where Gemini's own API streams `model`'s answer.
+pub(crate) fn api_path(model: &str) -> String {
+    format!("models/{model}:streamGenerateContent?alt=sse")
+}
+
+/// The models an AI Studio key may talk to, page by page.
+pub async fn api_models(http: &reqwest::Client, base: &str, key: &str) -> Result<Vec<ModelInfo>, LlmError> {
+    let mut out = Vec::new();
+    let mut page = String::new();
+    loop {
+        let mut url = format!("{}/models?pageSize=1000", base.trim_end_matches('/'));
+        if !page.is_empty() {
+            url.push_str(&format!("&pageToken={page}"));
+        }
+        let v = usage::fetch(crate::authorize(http.get(url), crate::Protocol::Gemini, key)).await?;
+        out.extend(from_api_list(&v));
+        match v["nextPageToken"].as_str().filter(|t| !t.is_empty()) {
+            Some(next) => page = next.to_owned(),
+            None => break,
+        }
+    }
+    if out.is_empty() {
+        return Err(LlmError::Decode("the key lists no models that answer in text".into()));
+    }
+    Ok(tidy(out))
+}
+
+/// `{"models": [{"name": "models/gemini-3-pro", "displayName": …,
+/// "inputTokenLimit": 1048576, "supportedGenerationMethods": ["generateContent", …]}]}`;
+/// what cannot generate content, embeddings and the like, stays out.
+fn from_api_list(v: &Value) -> Vec<ModelInfo> {
+    v["models"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|m| m["supportedGenerationMethods"].as_array().is_some_and(|ms| ms.iter().any(|x| x == "generateContent")))
+        .filter_map(|m| {
+            let id = m["name"].as_str()?.trim_start_matches("models/").to_owned();
+            if !crate::discover::converses(&json!({ "id": id })) {
+                return None;
+            }
+            let name = m["displayName"].as_str().filter(|n| *n != id).map(str::to_owned);
+            let context = m["inputTokenLimit"].as_u64().filter(|n| *n > 0);
+            Some(ModelInfo { id, name, context, ..Default::default() })
+        })
+        .collect()
+}
+
 /// How a Gemini model takes effort.
 #[derive(Debug, PartialEq)]
 enum Thinking {
@@ -1074,5 +1132,22 @@ mod tests {
         ], "a spent quota leaves its share out but not its reset");
         let buckets = json!({ "buckets": [{ "modelId": "gemini-3-pro", "remainingFraction": 0.5, "resetTime": week }] });
         assert_eq!(quota(&buckets).limits[0].used, 50.0);
+    }
+
+    #[test]
+    fn gemini_api_lists_what_generates_and_takes_the_body_unwrapped() {
+        let v = json!({ "models": [
+            { "name": "models/gemini-3-pro", "displayName": "Gemini 3 Pro", "inputTokenLimit": 1_048_576, "supportedGenerationMethods": ["generateContent", "countTokens"] },
+            { "name": "models/gemini-embedding-001", "supportedGenerationMethods": ["embedContent"] },
+            { "name": "models/imagen-4", "supportedGenerationMethods": ["generateContent"] },
+        ] });
+        let read: Vec<_> = from_api_list(&v).into_iter().map(|m| (m.id, m.name, m.context)).collect();
+        assert_eq!(read, [("gemini-3-pro".to_owned(), Some("Gemini 3 Pro".to_owned()), Some(1_048_576))]);
+
+        let req = Request { effort: Some(Effort::High), ..request() };
+        let b = api_body(&req);
+        assert!(b.get("project").is_none() && b["contents"].is_array(), "not wrapped: {b}");
+        assert_eq!(b["generationConfig"]["thinkingConfig"]["includeThoughts"], true);
+        assert_eq!(api_path("gemini-3-pro"), "models/gemini-3-pro:streamGenerateContent?alt=sse");
     }
 }

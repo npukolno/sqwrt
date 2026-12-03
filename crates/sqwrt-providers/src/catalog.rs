@@ -80,13 +80,16 @@ pub const CATALOG: &[Preset] = &[
         key_url: Some("https://console.anthropic.com/settings/keys"),
         sign_in: false,
     },
-    // Gemini speaks the OpenAI protocol on this endpoint, tools and streaming included.
-    cloud(
-        "google",
-        "Google Gemini",
-        "https://generativelanguage.googleapis.com/v1beta/openai",
-        "https://aistudio.google.com/apikey",
-    ),
+    // Gemini's own API: its thinking, thought signatures and pictures as
+    // Gemini has them, which its OpenAI-compatible endpoint loses.
+    Preset {
+        id: "google",
+        name: "Google Gemini",
+        url: "https://generativelanguage.googleapis.com/v1beta",
+        protocol: Protocol::Gemini,
+        key_url: Some("https://aistudio.google.com/apikey"),
+        sign_in: false,
+    },
     cloud("xai", "xAI Grok", "https://api.x.ai/v1", "https://console.x.ai"),
     cloud("openrouter", "OpenRouter", "https://openrouter.ai/api/v1", "https://openrouter.ai/keys"),
     cloud("deepseek", "DeepSeek", "https://api.deepseek.com/v1", "https://platform.deepseek.com/api_keys"),

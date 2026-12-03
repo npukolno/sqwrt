@@ -390,25 +390,26 @@ impl Inner {
                     Secret::Google(t) => t.project.clone(),
                     _ => String::new(),
                 };
-                ("v1internal:streamGenerateContent?alt=sse", google::body(req, &project))
+                ("v1internal:streamGenerateContent?alt=sse".to_owned(), google::body(req, &project))
             }
+            Protocol::Gemini => (google::api_path(&req.model), google::api_body(req)),
             Protocol::Acp => unreachable!("a Devin account answers through the Devin CLI"),
             Protocol::Kiro => {
                 let profile = match &secret {
                     Secret::Kiro(t) => t.profile_arn.clone(),
                     _ => String::new(),
                 };
-                ("generateAssistantResponse", kiro::body(req, &profile))
+                ("generateAssistantResponse".to_owned(), kiro::body(req, &profile))
             }
-            _ if plan => ("responses", responses::body(req, true)),
-            Protocol::OpenAi => ("chat/completions", openai::body(req)),
-            Protocol::Anthropic => ("messages", anthropic::body(req)),
-            Protocol::Responses => ("responses", responses::body(req, false)),
+            _ if plan => ("responses".to_owned(), responses::body(req, true)),
+            Protocol::OpenAi => ("chat/completions".to_owned(), openai::body(req)),
+            Protocol::Anthropic => ("messages".to_owned(), anthropic::body(req)),
+            Protocol::Responses => ("responses".to_owned(), responses::body(req, false)),
         };
         let (path, body) = match &secret {
             Secret::OAuth(t) => {
                 let mut body = body;
-                (oauth::prepare(t, path, &mut body), body)
+                (oauth::prepare(t, &path, &mut body).to_owned(), body)
             }
             _ => (path, body),
         };
@@ -610,7 +611,7 @@ impl Provider for Pool {
                 Protocol::OpenAi => openai::parse(resp, request.model.clone()),
                 Protocol::Anthropic => anthropic::parse(resp, request.model.clone()),
                 Protocol::Responses => responses::parse(resp, request.model.clone()),
-                Protocol::Google => google::parse(resp),
+                Protocol::Google | Protocol::Gemini => google::parse(resp),
                 Protocol::Kiro => kiro::parse(resp, request.model.clone()),
                 Protocol::Acp => unreachable!("answered above"),
             };

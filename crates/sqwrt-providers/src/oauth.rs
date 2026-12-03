@@ -693,7 +693,7 @@ fn hex(n: usize) -> String {
 }
 
 /// Shape a chat request the way the service's client sends it; returns the path.
-pub(crate) fn prepare(t: &OAuthToken, path: &'static str, body: &mut Value) -> &'static str {
+pub(crate) fn prepare<'a>(t: &OAuthToken, path: &'a str, body: &mut Value) -> &'a str {
     match t.kind() {
         Some(Kind::Claude) => {
             let identity = json!({ "type": "text", "text": CLAUDE_IDENTITY });
