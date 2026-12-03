@@ -114,6 +114,20 @@ Russian layout on: ctrl+л is ctrl+k, `а` in a list is `f`, `н` answers yes.
 
 `sqwrt "prompt"` runs once with plain output, for scripts and pipes.
 
+`sqwrt acp` is the agent of an editor that speaks the [Agent Client
+Protocol](https://agentclientprotocol.com) (Zed and others), on stdin and
+stdout: each of the editor's sessions is a sqwrt session in the folder it
+names, with the providers, pools, tools, MCP servers, hooks and sandbox of
+the TUI, saved so that the editor can load it again. The answer and the
+thinking stream as they come, each tool call shows with its state (an edit
+as a diff, the todo list as the plan), a call that needs a yes is asked
+with the editor's permission prompt, and the permission modes are the
+session's modes (bypass only with `--yolo`). In Zed:
+
+```json
+{ "agent_servers": { "sqwrt": { "command": "sqwrt", "args": ["acp"] } } }
+```
+
 A new session starts by saying where things stand: the branch, what is
 connected, and the last sessions of the folder, each a click away. The
 terminal's title tells whether sqwrt is at work or waits for you, and when
@@ -695,7 +709,7 @@ to the same bus as their parent.
 - [x] code mode: `script`, Lua that calls the tools
 - [x] `sqwrt skill` and `sqwrt mcp`: find and install skills (git, skills.sh) and servers (the MCP registry)
 - [ ] computer use elsewhere: X11, other Wayland compositors, accessibility tree
-- [ ] headless mode / JSON-RPC server
+- [x] headless mode: `sqwrt acp`, the Agent Client Protocol on stdio
 
 ## Development
 

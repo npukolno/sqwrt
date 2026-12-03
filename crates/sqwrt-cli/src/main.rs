@@ -1,3 +1,4 @@
+mod acp;
 mod agent;
 mod agents;
 mod checkpoints;
@@ -68,6 +69,9 @@ enum Command {
     /// Find MCP servers in the registry and add them.
     #[command(subcommand)]
     Mcp(McpCmd),
+    /// Be the agent of an editor that speaks the Agent Client Protocol
+    /// (Zed and others), on stdin and stdout.
+    Acp,
 }
 
 #[derive(Subcommand)]
@@ -305,6 +309,10 @@ async fn cli() -> anyhow::Result<()> {
         Some(Command::Combo(ComboCmd::Remove { name })) => providers::combo_set(&store, &name, Vec::new()),
         Some(Command::Combo(ComboCmd::List)) => providers::combo_list(&store),
         Some(Command::Stop) => running::stop(&store),
+        Some(Command::Acp) => {
+            let _running = running::mark(&store);
+            acp::run(store, cli.model, cli.yolo).await
+        }
         Some(Command::Skill(cmd)) => match cmd {
             SkillCmd::Find { query } => market::skills::find(&query.join(" ")).await,
             SkillCmd::Add { source, names, all, reference, project, yes } => {
