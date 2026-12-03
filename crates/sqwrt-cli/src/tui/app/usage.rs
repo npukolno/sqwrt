@@ -87,8 +87,10 @@ impl App {
     /// Count what was done in every folder, off the thread that draws.
     pub(super) fn count_activity(&self) {
         let (tx, home, cwd) = (self.bg_tx.clone(), self.store.dir().to_owned(), self.cwd.clone());
+        let config = self.store.load_config().unwrap_or_default();
         tokio::task::spawn_blocking(move || {
-            let _ = tx.send(Bg::Counted(Activity::read(&home, &cwd)));
+            let activity = Activity::read(&home, &cwd).priced(|model, tokens| Some(config.price(model)?.usd(tokens)));
+            let _ = tx.send(Bg::Counted(activity));
         });
     }
 

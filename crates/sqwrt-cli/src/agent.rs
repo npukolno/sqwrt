@@ -170,6 +170,10 @@ impl Journal for Journals {
     fn titled(&self, session: SessionId, title: &str) {
         self.0.iter().for_each(|j| j.titled(session, title));
     }
+
+    fn spent(&self, session: SessionId, model: &str, tokens: sqwrt_llm::Tokens) {
+        self.0.iter().for_each(|j| j.spent(session, model, tokens));
+    }
 }
 
 /// Where other tools keep the MCP servers the user gave them: the home
@@ -266,6 +270,8 @@ fn subagent(
     let mut agent = assemble(resolver, shared, provider, model, cwd, Some(def));
     agent.context_window = window;
     agent.effort = effort;
+    // Only what it spends is kept, under the session it works for.
+    agent.journal = Some(Arc::new(sessions(&resolver.store, cwd)));
     Ok(agent)
 }
 

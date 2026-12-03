@@ -1500,3 +1500,55 @@ async fn a_conversation_the_tools_alone_overfill_is_not_compacted_away() {
     }
     assert_eq!(requests.lock().unwrap()[1].messages.len(), 3, "the conversation is still there");
 }
+
+/// Keeps what a session's journal is told was spent.
+#[derive(Default)]
+struct Spends(Mutex<Vec<(SessionId, String, u64)>>);
+
+impl Journal for Spends {
+    fn record(&self, _session: SessionId, _message: &Message) {}
+
+    fn spent(&self, session: SessionId, model: &str, tokens: Tokens) {
+        self.0.lock().unwrap().push((session, model.to_owned(), tokens.input));
+    }
+}
+
+#[tokio::test]
+async fn what_a_turn_and_its_subagents_spend_is_written_down_under_the_session() {
+    use sqwrt_core::{AgentDef, TaskTool};
+
+    let spends = Arc::new(Spends::default());
+    let used = |input| StreamEvent::Usage(Tokens { input, output: 1, ..Default::default() });
+    let (mut a, _) = agent(
+        vec![
+            vec![tool_use("t1", "task", json!({ "description": "look", "prompt": "look around" })), used(10), done(StopReason::ToolUse)],
+            vec![text("done"), used(20), done(StopReason::EndTurn)],
+        ],
+        Some(spends.clone()),
+    );
+    let child_spends = spends.clone();
+    let factory: sqwrt_core::AgentFactory = Arc::new(move |_, _, _| {
+        let (mut c, _) = agent(vec![vec![text("report"), used(3), done(StopReason::EndTurn)]], Some(child_spends.clone()));
+        c.model = "small".into();
+        Ok(c)
+    });
+    let def = AgentDef { name: "general-purpose".into(), description: "any".into(), prompt: String::new(), tools: None, model: None, source: "built-in" };
+    a.tools.register(Arc::new(TaskTool::new(vec![def], factory)));
+    let (tx, mut rx) = unbounded_channel();
+    let s = a.spawn(tx, None);
+    next(&mut rx).await;
+    s.ops.send(Op::UserInput { text: "go".into(), images: vec![] }).unwrap();
+    loop {
+        let ev = tokio::time::timeout(Duration::from_secs(5), rx.recv()).await.expect("stuck").unwrap();
+        if ev.session == s.id && matches!(ev.kind, EventKind::TurnComplete | EventKind::TurnAborted { .. }) {
+            break;
+        }
+    }
+    let mut got = spends.0.lock().unwrap().clone();
+    got.sort_by_key(|(_, _, n)| *n);
+    assert_eq!(got, [
+        (s.id, "scripted/small".to_owned(), 3),
+        (s.id, "scripted/test-model".to_owned(), 10),
+        (s.id, "scripted/test-model".to_owned(), 20),
+    ], "the subagent's under the parent's id, each with its model");
+}

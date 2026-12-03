@@ -220,7 +220,11 @@ fn history(app: &App, s: &Screen) -> Page {
         .iter()
         .map(|s| {
             let n = if s.prompts == 1 { "1 prompt".to_owned() } else { format!("{} prompts", s.prompts) };
-            Row::new(Target::Session(s.id), vec![Cell::Name(s.title.clone())]).tag(format!("{n} · {}", crate::sessions::ago(s.modified)))
+            let spent = match s.spent.input + s.spent.output {
+                0 => String::new(),
+                t => format!(" · {} tokens", super::side::tokens(t)),
+            };
+            Row::new(Target::Session(s.id), vec![Cell::Name(s.title.clone())]).tag(format!("{n}{spent} · {}", crate::sessions::ago(s.modified)))
         })
         .collect();
     Page {
@@ -420,7 +424,7 @@ fn detail(app: &App, s: &Screen, target: &Target, width: usize) -> Vec<Line<'sta
             };
             wrapped(hint.to_owned(), theme::fg(MUTED), DETAIL_LINES)
         }
-        Target::Session(_) | Target::Instructions | Target::Command(_) | Target::Key | Target::Folder(_) => Vec::new(),
+        Target::Session(_) | Target::Instructions | Target::Command(_) | Target::Key | Target::Folder(_) | Target::Spend(_) => Vec::new(),
         Target::Limit(account, limit) => usage::limit_detail(app, *account, *limit, width),
         // What it reported, or what it is doing now.
         Target::Task(i) => match app.entries.get(*i).map(|e| &e.kind) {

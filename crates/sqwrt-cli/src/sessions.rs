@@ -17,7 +17,7 @@ use base64::engine::general_purpose::STANDARD;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use sqwrt_core::Journal;
-use sqwrt_llm::{ContentBlock, Message, Role};
+use sqwrt_llm::{ContentBlock, Message, Role, Tokens};
 use sqwrt_protocol::SessionId;
 
 #[derive(Serialize, Deserialize)]
@@ -30,6 +30,8 @@ enum Record {
     Rewind { at: u64, len: usize },
     /// The model named the conversation; the latest name holds.
     Title { at: u64, title: String },
+    /// A response cost this, on this model (`provider/model`).
+    Spent { at: u64, model: String, tokens: Tokens },
 }
 
 /// The sessions of one launch directory.
@@ -45,6 +47,8 @@ pub struct Summary {
     pub title: String,
     /// Prompts the user typed.
     pub prompts: usize,
+    /// What its answers cost, as far as they were written down.
+    pub spent: Tokens,
     pub modified: SystemTime,
 }
 
@@ -68,17 +72,22 @@ impl Sessions {
                 let modified = e.metadata().ok()?.modified().ok()?;
                 // Titles and counts come from everything ever typed, compacted or not.
                 let mut named = None;
+                let mut spent = Tokens::default();
                 let history: Vec<Message> = records(&path).ok()?.into_iter().filter_map(|r| match r {
                     Record::Message { message, .. } => Some(message),
                     Record::Title { title, .. } => {
                         named = Some(title);
                         None
                     }
+                    Record::Spent { tokens, .. } => {
+                        spent += tokens;
+                        None
+                    }
                     Record::Compact { .. } | Record::Rewind { .. } => None,
                 }).collect();
                 let mut prompts = history.iter().filter_map(prompt);
                 let first = prompts.next()?.lines().next().unwrap_or_default().trim().to_owned();
-                Some(Summary { id, title: named.unwrap_or(first), prompts: 1 + prompts.count(), modified })
+                Some(Summary { id, title: named.unwrap_or(first), prompts: 1 + prompts.count(), spent, modified })
             })
             .collect();
         out.sort_by_key(|s| std::cmp::Reverse(s.modified));
@@ -161,6 +170,13 @@ impl Journal for Sessions {
     fn titled(&self, session: SessionId, title: &str) {
         let _ = self.append(session, &Record::Title { at: now(), title: title.to_owned() });
     }
+
+    fn spent(&self, session: SessionId, model: &str, tokens: Tokens) {
+        // A session that has said nothing yet is not a file yet either.
+        if self.path(session).exists() {
+            let _ = self.append(session, &Record::Spent { at: now(), model: model.to_owned(), tokens });
+        }
+    }
 }
 
 fn now() -> u64 {
@@ -200,7 +216,7 @@ fn read(path: &Path) -> Result<Vec<Message>> {
             Record::Message { message, .. } => out.push(message),
             Record::Compact { messages, .. } => out = messages,
             Record::Rewind { len, .. } => out.truncate(len),
-            Record::Title { .. } => {}
+            Record::Title { .. } | Record::Spent { .. } => {}
         }
     }
     Ok(out)
@@ -237,6 +253,17 @@ pub struct Activity {
     pub longest: u64,
     /// Most prompts first.
     pub folders: Vec<Folder>,
+    /// What the answers cost, model by model, the most used first.
+    pub models: Vec<Spend>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Spend {
+    /// `provider/model`.
+    pub model: String,
+    pub tokens: Tokens,
+    /// In dollars, when the model has a price.
+    pub usd: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -247,6 +274,7 @@ pub struct Folder {
     pub prompts: usize,
     /// Unix seconds of the last line written there.
     pub last: u64,
+    pub spent: Tokens,
 }
 
 /// A line of a session, read for no more than what `/stats` counts.
@@ -257,6 +285,8 @@ struct Line {
     #[serde(default)]
     at: u64,
     message: Option<Said>,
+    model: Option<String>,
+    tokens: Option<Tokens>,
 }
 
 #[derive(Deserialize)]
@@ -295,7 +325,7 @@ impl Activity {
         let here = encode(cwd);
         for dir in dirs.flatten() {
             let Ok(files) = fs::read_dir(dir.path()) else { continue };
-            let mut folder = Folder { path: String::new(), sessions: 0, prompts: 0, last: 0 };
+            let mut folder = Folder { path: String::new(), sessions: 0, prompts: 0, last: 0, spent: Tokens::default() };
             for file in files.flatten() {
                 let path = file.path();
                 if path.extension().is_none_or(|e| e != "jsonl") {
@@ -311,6 +341,13 @@ impl Activity {
                     if line.kind == "message" && line.message.is_some_and(|m| m.typed()) {
                         prompts += 1;
                         *out.days.entry(day(line.at)).or_default() += 1;
+                    }
+                    if let (Some(model), Some(tokens)) = (line.model, line.tokens) {
+                        folder.spent += tokens;
+                        match out.models.iter_mut().find(|s| s.model == model) {
+                            Some(s) => s.tokens += tokens,
+                            None => out.models.push(Spend { model, tokens, usd: None }),
+                        }
                     }
                 }
                 if prompts == 0 {
@@ -330,7 +367,27 @@ impl Activity {
             }
         }
         out.folders.sort_by(|a, b| b.prompts.cmp(&a.prompts).then(b.last.cmp(&a.last)));
+        out.models.sort_by_key(|s| std::cmp::Reverse(s.tokens.input + s.tokens.output));
         out
+    }
+
+    /// Put a price on each model's spend, from what `price` knows of it.
+    pub fn priced(mut self, price: impl Fn(&str, &Tokens) -> Option<f64>) -> Self {
+        for s in &mut self.models {
+            s.usd = price(&s.model, &s.tokens);
+        }
+        self
+    }
+
+    pub fn spent(&self) -> Tokens {
+        let mut all = Tokens::default();
+        self.models.iter().for_each(|s| all += s.tokens);
+        all
+    }
+
+    /// In dollars, of the models that have a price; None when none has.
+    pub fn usd(&self) -> Option<f64> {
+        self.models.iter().filter_map(|s| s.usd).reduce(|a, b| a + b)
     }
 
     pub fn prompts(&self) -> u32 {
@@ -463,6 +520,13 @@ mod tests {
         here.titled(id, "Login bug");
         assert_eq!((here.title(id).as_deref(), here.list()[0].title.as_str()), (Some("Login bug"), "Login bug"));
         assert_eq!(here.load(id).unwrap().len(), 2, "a name is no part of the conversation");
+        here.spent(id, "or/gpt", Tokens { input: 10, output: 2, ..Default::default() });
+        here.spent(id, "or/gpt", Tokens { input: 5, output: 1, ..Default::default() });
+        assert_eq!((here.list()[0].spent.input, here.list()[0].spent.output), (15, 3));
+        assert_eq!(here.load(id).unwrap().len(), 2, "nor is what it cost");
+        let unsaid = SessionId::new();
+        here.spent(unsaid, "or/gpt", Tokens::default());
+        assert!(!here.path(unsaid).exists(), "a cost alone makes no session");
         let _ = fs::remove_dir_all(&home);
         assert_eq!(encode(Path::new("/home/me/my project")), "-home-me-my-project");
     }
@@ -497,7 +561,17 @@ mod tests {
         ]);
         // Late in the evening by UTC is the next day two hours east.
         let here = Path::new("/nowhere/here");
-        write(here, SessionId::new(), &[line(today - day + 23 * 3600, &Message::user_text("d")), line(today + 300, &reply)]);
+        let spent = |at: u64, model: &str, input, output| {
+            let tokens = Tokens { input, output, ..Default::default() };
+            serde_json::to_string(&Record::Spent { at, model: model.into(), tokens }).unwrap()
+        };
+        write(here, SessionId::new(), &[
+            line(today - day + 23 * 3600, &Message::user_text("d")),
+            spent(today - day + 23 * 3600 + 5, "or/gpt", 1000, 200),
+            spent(today - day + 23 * 3600 + 9, "or/mini", 50, 10),
+            line(today + 300, &reply),
+            spent(today + 301, "or/gpt", 3000, 100),
+        ]);
         write(here, SessionId::new(), &[line(today - 10 * day, &reply)]);
 
         let a = Activity::read_at(&home, here, today + 3600, 2 * 3600);
@@ -508,6 +582,12 @@ mod tests {
         let folders: Vec<_> = a.folders.iter().map(|f| (f.path.as_str(), f.sessions, f.prompts)).collect();
         assert_eq!(folders, [(project.to_str().unwrap(), 1, 3), ("/nowhere/here", 1, 1)], "the dash in my-app is found on disk");
         assert_eq!(a.busiest(), Some((20_000, 1)));
+        let models: Vec<_> = a.models.iter().map(|s| (s.model.as_str(), s.tokens.input, s.tokens.output)).collect();
+        assert_eq!(models, [("or/gpt", 4000, 300), ("or/mini", 50, 10)], "the most used first");
+        assert_eq!(a.usd(), None);
+        let a = a.priced(|m, t| (m == "or/gpt").then(|| t.input as f64 / 1000.0));
+        assert_eq!((a.usd(), a.spent().input), (Some(4.0), 4050));
+        assert_eq!(a.folders[1].spent.output, 310);
 
         let later = Activity::read_at(&home, here, today + 3 * day, 0);
         assert_eq!(later.streaks(), (0, 3), "a run that stopped before yesterday is over");

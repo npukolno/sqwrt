@@ -57,6 +57,10 @@ pub trait Journal: Send + Sync {
 
     /// The model named the conversation.
     fn titled(&self, _session: SessionId, _title: &str) {}
+
+    /// A response cost `tokens` on `model` (`provider/model`): the turn's
+    /// own, a title's, a summary's, a subagent's.
+    fn spent(&self, _session: SessionId, _model: &str, _tokens: Tokens) {}
 }
 
 /// Keeps the project's files as they were at each prompt, so that
@@ -362,7 +366,7 @@ impl Session {
     /// failing: the session is then known by its first prompt, as before.
     fn name(&self, prompt: &str) {
         let mut stream = self.agent.provider.stream(title::request(&self.agent.model, prompt, self.agent.max_tokens));
-        let (session, events, journal) = (self.id, self.events.clone(), self.agent.journal.clone());
+        let (session, events, journal, model) = (self.id, self.events.clone(), self.agent.journal.clone(), self.model_ref());
         tokio::spawn(async move {
             let mut reply = String::new();
             loop {
@@ -370,6 +374,9 @@ impl Session {
                     None | Some(Ok(StreamEvent::Done { .. })) => break,
                     Some(Ok(StreamEvent::TextDelta(delta))) => reply.push_str(&delta),
                     Some(Ok(StreamEvent::Usage(t))) => {
+                        if let Some(j) = &journal {
+                            j.spent(session, &model, t);
+                        }
                         let kind = EventKind::Tokens { input: t.input, output: t.output, cache_read: t.cache_read, cache_write: t.cache_write };
                         let _ = events.send(Event { session, kind });
                     }
@@ -556,9 +563,20 @@ impl Session {
         self.emit(EventKind::Usage { used: self.context_used(), window: self.window() });
     }
 
-    /// Tell the client what a response cost.
+    /// Tell the client what a response cost, and write it down.
     fn spent(&self, t: Tokens) {
+        if let Some(j) = &self.agent.journal {
+            j.spent(self.id, &self.model_ref(), t);
+        }
         self.emit(EventKind::Tokens { input: t.input, output: t.output, cache_read: t.cache_read, cache_write: t.cache_write });
+    }
+
+    /// The model as the user names it: `provider/model`, or a chain's own name.
+    fn model_ref(&self) -> String {
+        match self.agent.provider.name() {
+            name if name == self.agent.model || name.is_empty() => self.agent.model.clone(),
+            name => format!("{name}/{}", self.agent.model),
+        }
     }
 
     /// Wait out the pause before retry `attempt` (from 1), still taking ops.

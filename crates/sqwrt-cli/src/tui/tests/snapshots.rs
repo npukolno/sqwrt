@@ -409,7 +409,7 @@ async fn usage() {
     use std::collections::BTreeMap;
 
     use super::super::app::Bg;
-    use crate::sessions::{Activity, Folder};
+    use crate::sessions::{Activity, Folder, Spend};
 
     let (mut app, _) = scene("usage");
     let mut config = app.store.load_config().unwrap();
@@ -490,13 +490,21 @@ async fn usage() {
             days.insert(today - back, n);
         }
     }
-    let folder = |path: &str, sessions, prompts, ago| Folder { path: path.into(), sessions, prompts, last: now - ago };
+    let used = |input, output, cache_read| sqwrt_llm::Tokens { input, output, cache_read, cache_write: 0 };
+    let folder = |path: &str, sessions, prompts, ago, spent| Folder { path: path.into(), sessions, prompts, last: now - ago, spent };
     app.on_bg(Bg::Counted(Activity {
         days,
         today,
         sessions: 57,
         longest: 3 * 3600 + 20 * 60,
-        folders: vec![folder("~/Projects/sqwrt", 41, 980, 60), folder("~/notes", 16, 212, 3 * 86_400)],
+        folders: vec![
+            folder("~/Projects/sqwrt", 41, 980, 60, used(38_000_000, 900_000, 30_000_000)),
+            folder("~/notes", 16, 212, 3 * 86_400, used(2_100_000, 40_000, 1_000_000)),
+        ],
+        models: vec![
+            Spend { model: "claude/claude-opus-5".into(), tokens: used(30_000_000, 700_000, 25_000_000), usd: None },
+            Spend { model: "or/gpt-5".into(), tokens: used(10_100_000, 240_000, 6_000_000), usd: Some(14.2) },
+        ],
     }));
     check("stats", &mut app);
 }

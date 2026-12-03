@@ -130,6 +130,8 @@ pub enum Target {
     Limit(usize, Option<usize>),
     /// A folder sessions were held in, by index in `Activity::folders`.
     Folder(usize),
+    /// A model the sessions spent on, by index in `Activity::models`.
+    Spend(usize),
 }
 
 impl Target {
@@ -148,7 +150,7 @@ impl Target {
             Target::Task(_) => Place::Task,
             Target::Shell(_) => Place::Shell,
             Target::Limit(..) => Place::Limit,
-            Target::Agent(_) | Target::Instructions | Target::Key | Target::Folder(_) => return None,
+            Target::Agent(_) | Target::Instructions | Target::Key | Target::Folder(_) | Target::Spend(_) => return None,
         })
     }
 }

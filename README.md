@@ -575,7 +575,11 @@ that use a plan no figures, so its row only opens
 rate limit the last answer's headers told when they did. `/stats` (→ in the
 same screen) draws the last year's prompts as a grid of days, like a
 contributions graph, with the streak, the busiest day and the folders they
-were typed in, counted from every folder's saved sessions.
+were typed in, counted from every folder's saved sessions. Every answer's
+tokens go into its session's file with the model that gave them (titles,
+summaries and subagents included), so `/stats` also tells the tokens and
+dollars spent per folder and per model, and `/resume` each session's
+tokens; a plan has no price per token, so dollars count what was priced.
 
 When a plan's usage limit is reached the request moves to the next account
 in the pool, and only the last one's limit is reported (with a link to

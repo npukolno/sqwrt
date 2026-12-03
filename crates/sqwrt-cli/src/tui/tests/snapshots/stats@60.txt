@@ -15,10 +15,10 @@
   │                                                      │
   │  1,201 prompts in 57 sessions · 218 days active      │
   │  streak 2 days · longest 4 days                      │
+  │  41.0M tokens · ≥ $14.20 · 77% from cache · mostly…  │
   │                                                      │
-  │  › ~/Projects/sqwrt  980 pro…  41 sessions · 1m ago  │
-  │    ↓ 1 more                                          │
- ╭│  the prompts you typed, in every folder's saved se…  │╮
+  │  › ~/Projects…  980 prompts · 38.9M tokens · 1m ago  │
+ ╭│    ↓ 3 more                                          │╮
  ││                                                      ││
  ╰╰──────────────────────────────────────────────────────╯╯
   /help · shift+tab mode                         or/claude

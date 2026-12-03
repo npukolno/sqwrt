@@ -15,6 +15,9 @@ use super::theme::{self, *};
 use super::wrap::wrap;
 use sqwrt_providers::usage::amount;
 
+use sqwrt_llm::Tokens;
+
+use super::side::tokens;
 use crate::sessions::Activity;
 
 const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -269,17 +272,53 @@ pub fn activity(s: &Screen, width: usize) -> Page {
         }
         head.push(Line::from(dim(line)));
     }
+    let spent = a.spent();
+    if spent != Tokens::default() {
+        let mut parts = vec![format!("{} tokens", tokens(spent.input + spent.output))];
+        // Plans have no price per token; what is told is what was priced.
+        if let Some(usd) = a.usd() {
+            let some = if a.models.iter().any(|s| s.usd.is_none()) { "≥ " } else { "" };
+            parts.push(format!("{some}{}", dollars(usd)));
+        }
+        if spent.cache_read > 0 {
+            parts.push(format!("{}% from cache", spent.cache_read * 100 / spent.input.max(1)));
+        }
+        if let Some(top) = a.models.first() {
+            parts.push(format!("mostly {}", top.model));
+        }
+        head.push(Line::from(dim(cut(&parts.join(" · "), width))));
+    }
     let now = now();
-    let rows = a
+    let used = |t: &Tokens| if *t == Tokens::default() { String::new() } else { format!(" · {} tokens", tokens(t.input + t.output)) };
+    let folders = a
         .folders
         .iter()
         .enumerate()
         .map(|(i, f)| {
-            Row::new(Target::Folder(i), vec![Cell::Name(f.path.clone()), Cell::dim(plural(f.prompts, "prompt"))])
-                .tag(format!("{} · {}", plural(f.sessions, "session"), crate::sessions::age(now.saturating_sub(f.last))))
+            Row::new(Target::Folder(i), vec![Cell::Name(f.path.clone())])
+                .tag(format!("{}{} · {}", plural(f.prompts, "prompt"), used(&f.spent), crate::sessions::age(now.saturating_sub(f.last))))
         })
         .collect();
-    Page { head, sections: vec![Section::new("folders", rows, "")], about, ..Default::default() }
+    let models = a
+        .models
+        .iter()
+        .enumerate()
+        .map(|(i, s)| {
+            let cost = s.usd.map_or(String::new(), dollars);
+            Row::new(Target::Spend(i), vec![Cell::Name(s.model.clone()), Cell::dim(format!("{} tokens", tokens(s.tokens.input + s.tokens.output)))]).tag(cost)
+        })
+        .collect();
+    Page {
+        head,
+        sections: vec![Section::new("folders", folders, ""), Section::new("models", models, "")],
+        about,
+        ..Default::default()
+    }
+}
+
+/// `$3.40`, `<$0.01`.
+fn dollars(usd: f64) -> String {
+    if usd > 0.0 && usd < 0.01 { "<$0.01".into() } else { format!("${usd:.2}") }
 }
 
 #[cfg(test)]

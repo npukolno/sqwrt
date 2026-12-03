@@ -9,12 +9,27 @@ use std::sync::Arc;
 use futures::future::BoxFuture;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use sqwrt_llm::Provider;
-use sqwrt_protocol::{EventKind, Op};
+use sqwrt_llm::{Message, Provider, Tokens};
+use sqwrt_protocol::{EventKind, Op, SessionId};
 use sqwrt_tools::{Children, Risk, Tool, ToolContext, ToolOutput};
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 
-use crate::Agent;
+use crate::{Agent, Journal};
+
+/// Writes down what a subagent spends under the session it works for, and
+/// nothing else of it.
+struct Spending {
+    session: SessionId,
+    journal: Arc<dyn Journal>,
+}
+
+impl Journal for Spending {
+    fn record(&self, _session: SessionId, _message: &Message) {}
+
+    fn spent(&self, _session: SessionId, model: &str, tokens: Tokens) {
+        self.journal.spent(self.session, model, tokens);
+    }
+}
 
 /// A kind of subagent: when to use it, its instructions, what it may use.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -193,7 +208,9 @@ impl Tool for TaskTool {
                 agent.effort = link.effort;
             }
             agent.approved = link.approved.iter().cloned().collect();
-            agent.journal = None;
+            // A subagent's conversation is its own and not kept, but what
+            // it spends is the session's.
+            agent.journal = agent.journal.take().map(|j| Arc::new(Spending { session: link.id, journal: j }) as Arc<dyn Journal>);
 
             let (tx, mut events) = unbounded_channel();
             let handle = agent.spawn_child(tx, link.id, link.call_id.clone());
