@@ -97,6 +97,7 @@ fn request(messages: Vec<Message>) -> Request {
         max_tokens: 1000,
         effort: None,
         cache_key: None,
+        web_search: false,
     }
 }
 

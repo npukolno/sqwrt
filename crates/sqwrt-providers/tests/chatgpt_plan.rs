@@ -141,6 +141,7 @@ fn request() -> Request {
         max_tokens: 100,
         effort: None,
         cache_key: None,
+        web_search: false,
     }
 }
 

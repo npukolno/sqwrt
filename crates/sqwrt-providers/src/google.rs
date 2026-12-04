@@ -749,13 +749,21 @@ pub(crate) fn body(req: &Request, project: &str) -> Value {
     if let Some(system) = &req.system {
         request["systemInstruction"] = json!({ "parts": [{ "text": system }] });
     }
+    let mut tools = Vec::new();
     if !req.tools.is_empty() {
         let declarations: Vec<Value> = req
             .tools
             .iter()
             .map(|t| json!({ "name": t.name, "description": t.description, "parameters": t.input_schema }))
             .collect();
-        request["tools"] = json!([{ "functionDeclarations": declarations }]);
+        tools.push(json!({ "functionDeclarations": declarations }));
+    }
+    // Grounding with Google Search: what it read comes back as the answer's groundingMetadata.
+    if req.web_search {
+        tools.push(json!({ "googleSearch": {} }));
+    }
+    if !tools.is_empty() {
+        request["tools"] = tools.into();
     }
     json!({ "model": req.model, "project": project, "request": request })
 }
@@ -907,6 +915,9 @@ pub(crate) fn parse(resp: reqwest::Response) -> futures::stream::BoxStream<'stat
                         calls.push((name, args));
                     }
                 }
+                for source in grounding(&candidate["groundingMetadata"]) {
+                    yield StreamEvent::Source(source);
+                }
                 if candidate["finishReason"].is_string() {
                     finished = true;
                 }
@@ -945,6 +956,30 @@ pub(crate) fn parse(resp: reqwest::Response) -> futures::stream::BoxStream<'stat
         }
         yield StreamEvent::Done { stop };
     })
+}
+
+/// The pages a grounded answer drew on, each with the first passage of the
+/// answer that rests on it. Their URLs redirect through Google to the page.
+fn grounding(meta: &Value) -> Vec<sqwrt_llm::Source> {
+    let chunks = meta["groundingChunks"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let mut out: Vec<sqwrt_llm::Source> = chunks
+        .iter()
+        .map(|c| sqwrt_llm::Source {
+            url: c["web"]["uri"].as_str().unwrap_or_default().to_owned(),
+            title: c["web"]["title"].as_str().unwrap_or_default().to_owned(),
+            snippet: String::new(),
+        })
+        .collect();
+    for support in meta["groundingSupports"].as_array().into_iter().flatten() {
+        let text = support["segment"]["text"].as_str().unwrap_or_default();
+        for i in support["groundingChunkIndices"].as_array().into_iter().flatten().filter_map(Value::as_u64) {
+            if let Some(s) = out.get_mut(i as usize).filter(|s| s.snippet.is_empty()) {
+                s.snippet = text.to_owned();
+            }
+        }
+    }
+    out.retain(|s| !s.url.is_empty());
+    out
 }
 
 /// What a Cloud Code Assist error means for the user, when it is known.
@@ -1021,6 +1056,7 @@ mod tests {
             max_tokens: 100,
             effort: None,
             cache_key: None,
+            web_search: false,
         }
     }
 
@@ -1149,5 +1185,36 @@ mod tests {
         assert!(b.get("project").is_none() && b["contents"].is_array(), "not wrapped: {b}");
         assert_eq!(b["generationConfig"]["thinkingConfig"]["includeThoughts"], true);
         assert_eq!(api_path("gemini-3-pro"), "models/gemini-3-pro:streamGenerateContent?alt=sse");
+    }
+
+    #[tokio::test]
+    async fn grounding_with_search_names_its_pages_with_what_rests_on_them() {
+        let req = Request { web_search: true, tools: vec![], ..request() };
+        assert_eq!(body(&req, "p")["request"]["tools"], json!([{ "googleSearch": {} }]));
+        assert_eq!(body(&request(), "p")["request"]["tools"].as_array().unwrap().len(), 1, "no search unless asked");
+
+        let stream = concat!(
+            "data: {\"response\":{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"A converter.\"}]},\"finishReason\":\"STOP\",",
+            "\"groundingMetadata\":{\"webSearchQueries\":[\"htmd\"],",
+            "\"groundingChunks\":[{\"web\":{\"uri\":\"https://vertexaisearch.cloud.google.com/grounding-api-redirect/a\",\"title\":\"docs.rs\"}},{\"web\":{\"uri\":\"https://vertexaisearch.cloud.google.com/grounding-api-redirect/b\",\"title\":\"github.com\"}}],",
+            "\"groundingSupports\":[{\"segment\":{\"text\":\"A converter.\"},\"groundingChunkIndices\":[1]}]}}]}}\n\n",
+        );
+        let events = crate::collect(parse(crate::sse(stream).await)).await;
+        let page = |id: &str, title: &str, snippet: &str| {
+            Ok(StreamEvent::Source(sqwrt_llm::Source {
+                url: format!("https://vertexaisearch.cloud.google.com/grounding-api-redirect/{id}"),
+                title: title.into(),
+                snippet: snippet.into(),
+            }))
+        };
+        assert_eq!(
+            events,
+            vec![
+                Ok(StreamEvent::TextDelta("A converter.".into())),
+                page("a", "docs.rs", ""),
+                page("b", "github.com", "A converter."),
+                Ok(StreamEvent::Done { stop: StopReason::EndTurn }),
+            ]
+        );
     }
 }

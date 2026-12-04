@@ -88,6 +88,7 @@ async fn an_ai_studio_key_lists_every_page_and_streams_thoughts_and_text() {
         max_tokens: 100,
         effort: Some(sqwrt_llm::Effort::High),
         cache_key: None,
+        web_search: false,
     };
     let events: Vec<StreamEvent> = pool.stream(req).map(|e| e.unwrap()).collect().await;
     assert!(events.contains(&StreamEvent::ReasoningDelta("weighing it".into())), "{events:?}");

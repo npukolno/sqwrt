@@ -241,6 +241,7 @@ mod tests {
             max_tokens: 100,
             effort: Some(sqwrt_llm::Effort::Low),
             cache_key: None,
+            web_search: false,
         };
         let b = body(&req);
         assert_eq!(b["reasoning_effort"], "low");
@@ -281,6 +282,7 @@ mod tests {
             max_tokens: 100,
             effort: None,
             cache_key: None,
+            web_search: false,
         };
         let b = body(&req);
         assert_eq!(b["messages"][1]["reasoning_content"], "think");
@@ -339,6 +341,7 @@ mod tests {
             max_tokens: 10,
             effort: None,
             cache_key: None,
+            web_search: false,
         };
         let b = body(&req);
         assert_eq!(b["messages"][0]["content"][0], json!({ "type": "text", "text": "look" }));

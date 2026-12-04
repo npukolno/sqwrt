@@ -619,6 +619,7 @@ impl Session {
             max_tokens: self.max_tokens(),
             effort: self.agent.effort,
             cache_key: Some(self.id.to_string()),
+            web_search: false,
         };
         let mut stream = self.agent.provider.stream(request);
         let mut summary = String::new();
@@ -754,6 +755,7 @@ impl Session {
                 max_tokens: self.max_tokens(),
                 effort: self.agent.effort,
                 cache_key: Some(self.id.to_string()),
+                web_search: false,
             };
             let mut stream = self.agent.provider.stream(request);
             let mut reasoning = Vec::new();
@@ -795,6 +797,8 @@ impl Session {
                         Some(Ok(StreamEvent::Usage(tokens))) => usage = Some(tokens),
                         Some(Ok(StreamEvent::Limits(limits))) => self.emit(EventKind::Limits(limits)),
                         Some(Ok(StreamEvent::Account(account))) => self.account_used(account),
+                        // Only a request with web_search asks for them.
+                        Some(Ok(StreamEvent::Source(_))) => {}
                         Some(Err(e)) if compact::is_overflow(&e) && !overflowed && text.is_empty() && calls.is_empty() && self.worth_compacting() => {
                             (overflowed, retry) = (true, true);
                             break;

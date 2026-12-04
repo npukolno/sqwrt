@@ -15,7 +15,7 @@ use eventsource_stream::Eventsource;
 use futures::StreamExt;
 use futures::stream::BoxStream;
 use serde_json::{Value, json};
-use sqwrt_llm::{ContentBlock, LlmError, Reasoning, ReasoningFormat, Request, Role, StopReason, StreamEvent, Tokens};
+use sqwrt_llm::{ContentBlock, LlmError, Reasoning, ReasoningFormat, Request, Role, Source, StopReason, StreamEvent, Tokens};
 
 use crate::finish_tool_call;
 
@@ -116,7 +116,46 @@ pub(crate) fn body(req: &Request, plan: bool) -> Value {
             functions.into()
         };
     }
+    // Searched on the provider's side; what it read comes back as citations.
+    if req.web_search {
+        match body["tools"].as_array_mut() {
+            Some(tools) => tools.push(json!({ "type": "web_search" })),
+            None => body["tools"] = json!([{ "type": "web_search" }]),
+        }
+    }
     body
+}
+
+/// The pages a finished output item names: a message's citations, or the
+/// sources of a search call when the server lists them.
+fn sources(item: &Value) -> Vec<Source> {
+    let cited = item["content"].as_array().into_iter().flatten().flat_map(|c| c["annotations"].as_array().into_iter().flatten());
+    let found = item.pointer("/action/sources").and_then(Value::as_array).into_iter().flatten();
+    cited
+        .filter(|a| a["type"] == "url_citation")
+        .chain(found)
+        .filter_map(|a| {
+            let url = a["url"].as_str().filter(|u| !u.is_empty())?;
+            Some(Source { url: untagged(url), title: a["title"].as_str().unwrap_or_default().to_owned(), snippet: String::new() })
+        })
+        .collect()
+}
+
+/// `url` without the `utm_source=openai` OpenAI adds to what it cites.
+fn untagged(url: &str) -> String {
+    let Ok(mut parsed) = reqwest::Url::parse(url) else { return url.to_owned() };
+    let all = parsed.query_pairs().count();
+    let kept: Vec<(String, String)> =
+        parsed.query_pairs().filter(|(k, v)| !(k == "utm_source" && v == "openai")).map(|(k, v)| (k.into_owned(), v.into_owned())).collect();
+    if kept.len() == all {
+        return url.to_owned();
+    }
+    if kept.is_empty() {
+        parsed.set_query(None);
+    } else {
+        parsed.query_pairs_mut().clear().extend_pairs(kept);
+    }
+    parsed.into()
 }
 
 /// A reasoning item as Codex sends it back: id, summary and encrypted content.
@@ -198,6 +237,11 @@ pub(crate) fn parse(resp: reqwest::Response, model: String) -> BoxStream<'static
                 }
                 "response.output_item.done" if v["item"]["type"] == "reasoning" => {
                     yield StreamEvent::Reasoning(reasoning_from(&v["item"], &model));
+                }
+                "response.output_item.done" if matches!(v["item"]["type"].as_str(), Some("message" | "web_search_call")) => {
+                    for source in sources(&v["item"]) {
+                        yield StreamEvent::Source(source);
+                    }
                 }
                 "response.output_item.added" | "response.output_item.done" => {
                     let item = &v["item"];
@@ -291,6 +335,7 @@ mod tests {
             max_tokens: 100,
             effort: None,
             cache_key: Some("session-1".into()),
+            web_search: false,
         }
     }
 
@@ -399,5 +444,32 @@ mod tests {
         let content = &b["input"][0]["content"];
         assert_eq!((content[0]["type"].as_str(), content[1]["type"].as_str()), (Some("input_text"), Some("input_image")));
         assert_eq!(content[1]["image_url"], "data:image/png;base64,AAAA");
+    }
+
+    #[tokio::test]
+    async fn its_own_search_goes_beside_the_functions_and_citations_come_back() {
+        let tools = vec![ToolSpec { name: "bash".into(), description: "run".into(), input_schema: json!({}) }];
+        let plan = body(&Request { web_search: true, tools, ..request() }, true);
+        assert_eq!(plan["tools"][0]["type"], "namespace");
+        assert_eq!(plan["tools"][1], json!({ "type": "web_search" }));
+        assert_eq!(body(&Request { web_search: true, tools: vec![], ..request() }, false)["tools"], json!([{ "type": "web_search" }]));
+
+        let stream = concat!(
+            "data: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"web_search_call\",\"id\":\"ws\",\"status\":\"completed\",\"action\":{\"type\":\"search\",\"query\":\"htmd\"}}}\n\n",
+            "data: {\"type\":\"response.output_text.delta\",\"delta\":\"A converter.\"}\n\n",
+            "data: {\"type\":\"response.output_item.done\",\"output_index\":1,\"item\":{\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"A converter.\",\"annotations\":[{\"type\":\"url_citation\",\"url\":\"https://docs.rs/htmd?utm_source=openai\",\"title\":\"htmd - Rust\",\"start_index\":0,\"end_index\":5}]}]}}\n\n",
+            "data: {\"type\":\"response.completed\",\"response\":{}}\n\n",
+        );
+        let events = crate::collect(parse(crate::sse(stream).await, "gpt".into())).await;
+        assert_eq!(untagged("https://a.dev/p?q=1&utm_source=openai"), "https://a.dev/p?q=1");
+        assert_eq!(untagged("https://a.dev/p?utm_source=news"), "https://a.dev/p?utm_source=news");
+        assert_eq!(
+            events,
+            vec![
+                Ok(StreamEvent::TextDelta("A converter.".into())),
+                Ok(StreamEvent::Source(Source { url: "https://docs.rs/htmd".into(), title: "htmd - Rust".into(), snippet: String::new() })),
+                Ok(StreamEvent::Done { stop: StopReason::EndTurn }),
+            ]
+        );
     }
 }

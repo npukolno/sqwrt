@@ -174,6 +174,10 @@ pub struct Request {
     /// The same for a whole conversation, so an API that routes by it
     /// (the Responses `prompt_cache_key`) keeps its prompt cache warm.
     pub cache_key: Option<String>,
+    /// Give the model the provider's own web search, which runs on the
+    /// provider's side; what it read comes back as [`StreamEvent::Source`].
+    /// Only for a provider that [`Provider::searches`].
+    pub web_search: bool,
 }
 
 /// How much work a model puts into a response: thinking, tool calls and
@@ -254,7 +258,19 @@ pub enum StreamEvent {
     Account(String),
     /// What is left of the account's rate limit, when the response said.
     Limits(Limits),
+    /// A page the provider's own web search found or the answer cites.
+    Source(Source),
     Done { stop: StopReason },
+}
+
+/// A web page behind an answer. The same page may come more than once, as
+/// a result and again as each passage cited from it.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Source {
+    pub url: String,
+    pub title: String,
+    /// What the answer took from it, when the provider says.
+    pub snippet: String,
 }
 
 /// What is left of a rate limit, as a response's headers tell it.
@@ -333,4 +349,9 @@ pub trait Provider: Send + Sync {
     /// Start a streamed completion. The stream ends after [`StreamEvent::Done`]
     /// or the first error.
     fn stream(&self, request: Request) -> BoxStream<'static, Result<StreamEvent, LlmError>>;
+
+    /// Whether `model` can be sent [`Request::web_search`].
+    fn searches(&self, _model: &str) -> bool {
+        false
+    }
 }

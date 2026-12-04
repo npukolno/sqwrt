@@ -529,6 +529,7 @@ mod tests {
             max_tokens: 100,
             effort: None,
             cache_key: None,
+            web_search: false,
         };
         let blocks = prompt(&req);
         let text = blocks[0]["text"].as_str().unwrap();

@@ -122,6 +122,7 @@ async fn discovers_base_url_and_fails_over_past_rate_limited_key() {
         max_tokens: 100,
         effort: None,
         cache_key: None,
+        web_search: false,
     };
     let events: Vec<StreamEvent> =
         pool.stream(request.clone()).map(|e| e.unwrap()).collect().await;

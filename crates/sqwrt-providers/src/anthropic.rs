@@ -7,7 +7,7 @@ use eventsource_stream::Eventsource;
 use futures::StreamExt;
 use futures::stream::BoxStream;
 use sqwrt_llm::{
-    ContentBlock, LlmError, Message, Reasoning, ReasoningFormat, Request, StopReason, StreamEvent, Tokens,
+    ContentBlock, LlmError, Message, Reasoning, ReasoningFormat, Request, Source, StopReason, StreamEvent, Tokens,
 };
 use serde_json::{Value, json};
 
@@ -37,13 +37,17 @@ pub(crate) fn body(req: &Request) -> Value {
     if let Some(effort) = req.effort {
         body["output_config"] = json!({ "effort": effort.name() });
     }
-    if !req.tools.is_empty() {
-        body["tools"] = req
-            .tools
-            .iter()
-            .map(|t| json!({ "name": t.name, "description": t.description, "input_schema": t.input_schema }))
-            .collect::<Vec<_>>()
-            .into();
+    let mut tools: Vec<Value> = req
+        .tools
+        .iter()
+        .map(|t| json!({ "name": t.name, "description": t.description, "input_schema": t.input_schema }))
+        .collect();
+    // Runs on Anthropic's side; its results and citations come back in the answer.
+    if req.web_search {
+        tools.push(json!({ "type": "web_search_20250305", "name": "web_search", "max_uses": 5 }));
+    }
+    if !tools.is_empty() {
+        body["tools"] = tools.into();
     }
     body
 }
@@ -123,6 +127,14 @@ pub(crate) fn parse(resp: reqwest::Response, model: String) -> BoxStream<'static
                                 issuer: None,
                             });
                         }
+                        // What the search found; an error comes as an object instead.
+                        Some("web_search_tool_result") => {
+                            for r in block["content"].as_array().into_iter().flatten() {
+                                if let Some(source) = source(r, "") {
+                                    yield StreamEvent::Source(source);
+                                }
+                            }
+                        }
                         Some("redacted_thinking") => {
                             thinking.insert(index, Reasoning {
                                 format: ReasoningFormat::AnthropicRedacted,
@@ -155,6 +167,12 @@ pub(crate) fn parse(resp: reqwest::Response, model: String) -> BoxStream<'static
                                 if !t.is_empty() {
                                     yield StreamEvent::ReasoningDelta(t.to_owned());
                                 }
+                            }
+                        }
+                        Some("citations_delta") => {
+                            let c = &delta["citation"];
+                            if let Some(source) = source(c, c["cited_text"].as_str().unwrap_or_default()) {
+                                yield StreamEvent::Source(source);
                             }
                         }
                         Some("signature_delta") => {
@@ -206,6 +224,12 @@ pub(crate) fn parse(resp: reqwest::Response, model: String) -> BoxStream<'static
     })
 }
 
+/// A search result or a citation of one, when it names a page.
+fn source(v: &Value, snippet: &str) -> Option<Source> {
+    let url = v["url"].as_str().filter(|u| !u.is_empty())?;
+    Some(Source { url: url.to_owned(), title: v["title"].as_str().unwrap_or_default().to_owned(), snippet: snippet.to_owned() })
+}
+
 /// Anthropic counts the uncached, cache-read and cache-written parts of the
 /// prompt apart; `input` is their sum.
 fn read_usage(u: &Value, usage: &mut Tokens) {
@@ -240,6 +264,7 @@ mod tests {
             max_tokens: 10,
             effort: None,
             cache_key: None,
+            web_search: false,
         }
     }
 
@@ -388,8 +413,37 @@ mod tests {
             max_tokens: 10,
             effort: None,
             cache_key: None,
+            web_search: false,
         };
         let b = body(&req);
         assert_eq!(b["messages"][0]["content"][1], json!({ "type": "image", "source": { "type": "base64", "media_type": "image/png", "data": "AAAA" } }));
+    }
+
+    #[tokio::test]
+    async fn its_own_search_runs_on_its_side_and_the_pages_come_back() {
+        let req = Request { web_search: true, ..request(vec![Message::user_text("htmd")]) };
+        assert_eq!(body(&req)["tools"], json!([{ "type": "web_search_20250305", "name": "web_search", "max_uses": 5 }]));
+
+        let stream = concat!(
+            "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"server_tool_use\",\"id\":\"srv\",\"name\":\"web_search\",\"input\":{}}}\n\n",
+            "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"query\\\":\\\"htmd\\\"}\"}}\n\n",
+            "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+            "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"web_search_tool_result\",\"tool_use_id\":\"srv\",\"content\":[{\"type\":\"web_search_result\",\"url\":\"https://docs.rs/htmd\",\"title\":\"htmd - Rust\",\"encrypted_content\":\"x\"}]}}\n\n",
+            "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":1}\n\n",
+            "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":2,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+            "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":2,\"delta\":{\"type\":\"citations_delta\",\"citation\":{\"type\":\"web_search_result_location\",\"url\":\"https://docs.rs/htmd\",\"title\":\"htmd - Rust\",\"cited_text\":\"HTML to Markdown\"}}}\n\n",
+            "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":2,\"delta\":{\"type\":\"text_delta\",\"text\":\"A converter.\"}}\n\n",
+            "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":2}\n\n",
+            "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n",
+        );
+        let events = collect(parse(sse(stream).await, "claude-x".into())).await;
+        let page = |snippet: &str| {
+            Ok(StreamEvent::Source(Source { url: "https://docs.rs/htmd".into(), title: "htmd - Rust".into(), snippet: snippet.into() }))
+        };
+        assert_eq!(
+            events,
+            vec![page(""), page("HTML to Markdown"), Ok(StreamEvent::TextDelta("A converter.".into())), Ok(StreamEvent::Done { stop: StopReason::EndTurn })],
+            "the search it ran is not a call of ours"
+        );
     }
 }

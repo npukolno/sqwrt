@@ -57,6 +57,22 @@ impl Net {
         Net { client, allow }
     }
 
+    /// A client for a server the user configured, such as a search
+    /// instance of their own on localhost or their network: the model
+    /// picks none of its URLs, so local addresses are fine there.
+    pub fn configured() -> &'static Client {
+        static CLIENT: OnceLock<Client> = OnceLock::new();
+        CLIENT.get_or_init(|| {
+            Client::builder()
+                .user_agent(USER_AGENT)
+                .timeout(TIMEOUT)
+                .connect_timeout(Duration::from_secs(10))
+                .redirect(reqwest::redirect::Policy::limited(MAX_REDIRECTS))
+                .build()
+                .expect("http client")
+        })
+    }
+
     /// Refuse what is not http(s) or names a private address outright.
     pub fn check(&self, url: &Url) -> Result<(), String> {
         check(url, &self.allow)

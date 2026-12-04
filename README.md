@@ -174,10 +174,19 @@ The model reads with `read_file`, `glob` and `grep`, changes files with
   Localhost, private networks and link-local addresses (cloud metadata) are
   refused, also behind a redirect or a DNS name, and proxy variables are
   ignored so a proxy cannot reach them instead.
-- `web_search` returns the top 8 results (title, URL, snippet) from
-  DuckDuckGo's HTML page, or from Brave Search when `BRAVE_SEARCH_API_KEY`
-  is set. DuckDuckGo sometimes answers automated searches with a bot check;
-  sqwrt says so instead of returning nothing.
+- `web_search` returns the top 8 results (title, URL, snippet) from the
+  first of these that finds something: Brave Search when
+  `BRAVE_SEARCH_API_KEY` is set; a SearXNG instance when
+  `SQWRT_SEARXNG_URL` names one (its root URL; it may be on localhost, and
+  `json` must be in `search.formats` of its `settings.yml`); DuckDuckGo's
+  HTML page, which needs nothing but answers an address that searched
+  often with a bot check for a while; and last the session's model with
+  its provider's own search, when it has one: Anthropic and Claude plans,
+  the Responses API (OpenAI, ChatGPT plans, xAI) and Gemini models (AI
+  Studio keys, Antigravity). That last one is a request to the model like
+  any other and counts against its plan; its results are the pages the
+  model cited, with what it made of them. When none answers, each one's
+  error is shown.
 - `todo_write` keeps the model's task list for multi-step work. Each call
   sends the whole list, and its card shows as a checklist: ☐ pending,
   ▸ in progress, ☑ done.

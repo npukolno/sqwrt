@@ -595,6 +595,15 @@ impl Provider for Pool {
         &self.inner.id
     }
 
+    fn searches(&self, model: &str) -> bool {
+        match self.inner.protocol {
+            Protocol::Anthropic | Protocol::Responses => true,
+            // Google Search is Gemini's; Antigravity serves other models too.
+            Protocol::Google | Protocol::Gemini => model.starts_with("gemini-"),
+            Protocol::OpenAi | Protocol::Kiro | Protocol::Acp => false,
+        }
+    }
+
     fn stream(&self, request: Request) -> BoxStream<'static, Result<StreamEvent, LlmError>> {
         let inner = self.inner.clone();
         if inner.protocol == Protocol::Acp {

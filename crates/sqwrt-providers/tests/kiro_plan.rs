@@ -181,6 +181,7 @@ fn request() -> Request {
         max_tokens: 4096,
         effort: Some(sqwrt_llm::Effort::High),
         cache_key: Some("sess-1".into()),
+        web_search: false,
     }
 }
 

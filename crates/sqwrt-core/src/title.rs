@@ -32,6 +32,7 @@ pub fn request(model: &str, prompt: &str, max_tokens: u32) -> Request {
         max_tokens,
         effort: None,
         cache_key: None,
+        web_search: false,
     }
 }
 

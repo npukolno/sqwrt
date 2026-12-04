@@ -1538,6 +1538,7 @@ mod tests {
             max_tokens: 4096,
             effort: Some(Effort::High),
             cache_key: Some("sess-1".into()),
+            web_search: false,
         }
     }
 

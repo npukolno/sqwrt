@@ -40,6 +40,11 @@ impl Provider for Chain {
         &self.name
     }
 
+    /// Any link may end up answering, so every one must search.
+    fn searches(&self, _model: &str) -> bool {
+        !self.links.is_empty() && self.links.iter().all(|(provider, model, _)| provider.searches(model))
+    }
+
     fn stream(&self, request: Request) -> BoxStream<'static, Result<StreamEvent, LlmError>> {
         let links = self.links.clone();
         Box::pin(try_stream! {
@@ -88,6 +93,10 @@ mod tests {
             "fixed"
         }
 
+        fn searches(&self, model: &str) -> bool {
+            model.starts_with("search")
+        }
+
         fn stream(&self, request: Request) -> BoxStream<'static, Result<StreamEvent, LlmError>> {
             self.asked.lock().unwrap().push(request.model.clone());
             let events = match self.error {
@@ -108,7 +117,7 @@ mod tests {
     }
 
     fn request() -> Request {
-        Request { model: "chain".into(), system: None, messages: vec![], tools: vec![], max_tokens: 10, effort: None, cache_key: None }
+        Request { model: "chain".into(), system: None, messages: vec![], tools: vec![], max_tokens: 10, effort: None, cache_key: None, web_search: false }
     }
 
     async fn run(chain: &Chain) -> Vec<Result<StreamEvent, String>> {
@@ -166,5 +175,13 @@ mod tests {
         let (_, a) = link(Some(503), "first");
         let (_, b) = link(Some(429), "second");
         assert_eq!(run(&Chain::new("main", vec![a, b])).await, [Err("api error 429: no".into())]);
+    }
+
+    #[test]
+    fn a_chain_searches_only_when_whichever_link_answers_can() {
+        let chain = |models: &[&str]| Chain::new("main", models.iter().map(|m| link(None, m).1).collect());
+        assert!(chain(&["search-a", "search-b"]).searches("main"));
+        assert!(!chain(&["search-a", "plain"]).searches("main"), "the second may end up answering");
+        assert!(!chain(&[]).searches("main"));
     }
 }
