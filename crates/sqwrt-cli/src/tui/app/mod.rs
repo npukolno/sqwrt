@@ -292,6 +292,8 @@ pub struct Outline {
     /// Its lines in all, and how many fit in view.
     pub total: usize,
     pub height: usize,
+    /// The width they were wrapped to.
+    pub width: usize,
     /// The line each of the user's prompts begins at.
     pub prompts: Vec<usize>,
 }

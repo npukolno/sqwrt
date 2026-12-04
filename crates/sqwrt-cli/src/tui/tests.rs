@@ -2040,6 +2040,37 @@ async fn diff_shows_what_changed_in_the_files_since_a_prompt() {
 }
 
 #[tokio::test]
+async fn what_is_read_up_the_transcript_stays_put_while_the_answer_grows() {
+    use sqwrt_protocol::{Event as CoreEvent, EventKind};
+
+    let (mut app, main) = app_with_model();
+    let ev = |app: &mut App, text: String| app.on_event(CoreEvent { session: main, kind: EventKind::TextDelta { text } });
+    typed(&mut app, "tell me a lot");
+    key(&mut app, KeyCode::Enter);
+    ev(&mut app, (1..=40).map(|i| format!("line {i}\n\n")).collect());
+    screen(&mut app);
+    for _ in 0..5 {
+        mouse(&mut app, MouseEventKind::ScrollUp, 10, 10);
+    }
+    let row = |s: &str, text: &str| s.lines().position(|l| l.trim_end().ends_with(text));
+    let before = screen(&mut app);
+    let read = row(&before, "line 30").expect(&before);
+
+    ev(&mut app, (41..=60).map(|i| format!("line {i}\n\n")).collect());
+    let after = screen(&mut app);
+    println!("{after}");
+    assert_eq!(row(&after, "line 30"), Some(read), "the view did not move:\n{after}");
+    assert!(!after.contains("line 60"));
+
+    // Back at the bottom, it follows the answer again.
+    for _ in 0..30 {
+        mouse(&mut app, MouseEventKind::ScrollDown, 10, 10);
+    }
+    ev(&mut app, "line 61\n".into());
+    assert!(screen(&mut app).contains("line 61"));
+}
+
+#[tokio::test]
 async fn tasks_lists_subagents_and_background_commands() {
     use serde_json::json;
     use sqwrt_protocol::{Event as CoreEvent, EventKind, SessionId};

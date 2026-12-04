@@ -162,7 +162,14 @@ fn draw_transcript(f: &mut Frame, app: &mut App, area: Rect, hits: &mut Hits) ->
         .collect();
     let prompts: Vec<(usize, usize)> =
         app.entries.iter().enumerate().filter(|(_, e)| matches!(e.kind, EntryKind::User(_))).map(|(i, _)| (starts[i], i)).collect();
-    app.outline = Outline { total, height, prompts: prompts.iter().map(|(line, _)| *line).collect() };
+    // Scrolled up, what is in view stays put while the answer grows below
+    // it: the distance from the bottom grows with the lines. Wrapped anew
+    // to another width, the old count says nothing.
+    let before = &app.outline;
+    if app.scroll > 0 && before.width == width {
+        app.scroll = (app.scroll + total).saturating_sub(before.total);
+    }
+    app.outline = Outline { total, height, width, prompts: prompts.iter().map(|(line, _)| *line).collect() };
     // An entry asked for is brought to the top, under the line that the
     // pinned prompt may take.
     if let Some(line) = app.goto.take().and_then(|i| starts.get(i)) {
