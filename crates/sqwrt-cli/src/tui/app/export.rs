@@ -54,7 +54,7 @@ impl App {
                         _ => "…",
                     };
                     let indent = if owner.is_some() { "  " } else { "" };
-                    let what = crate::run::brief(input);
+                    let what = crate::front::brief(input);
                     out.push_str(&format!("\n{indent}- {mark} **{tool}** {}\n", if what.is_empty() { String::new() } else { format!("`{what}`") }));
                     if !output.trim().is_empty() {
                         // A fence longer than any run of backticks in what it holds.

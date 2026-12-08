@@ -416,7 +416,7 @@ fn relative(cwd: &Path, path: &str) -> String {
     sqwrt_tools::platform::shown(&clean)
 }
 
-/// Unix seconds, the trail's clock.
+/// Unix seconds, the trail's clock; tui/tabs.rs still reads it here.
 pub use crate::text::now;
 
 /// The trail of one launch directory, and the journal that lays it down.

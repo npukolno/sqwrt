@@ -181,7 +181,7 @@ impl App {
         let current = self.session.as_ref().map(|s| s.id);
         items.extend(agent::sessions(&self.store, &self.cwd).list().into_iter().filter(|s| Some(s.id) != current).map(|s| PaletteItem {
             kind: "session",
-            note: crate::sessions::ago(s.modified),
+            note: crate::text::ago(s.modified),
             label: s.title,
             pick: Pick::Session(s.id),
         }));

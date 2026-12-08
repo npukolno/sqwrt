@@ -408,7 +408,9 @@ pub fn home_relative(path: &std::path::Path) -> String {
 }
 
 /// Cut `s` to `width` cells, with an ellipsis when it did not fit. No
-/// room at all is nothing, not an ellipsis that spills over.
+/// room at all is nothing, not an ellipsis that spills over. Unlike
+/// `crate::text::cut`, which counts characters for what is not drawn, a
+/// wide character takes two.
 pub fn cut(s: &str, width: usize) -> String {
     if s.width() <= width {
         return s.to_owned();

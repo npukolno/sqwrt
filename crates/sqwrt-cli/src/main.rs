@@ -3,6 +3,7 @@ mod agent;
 mod agents;
 mod checkpoints;
 mod context;
+mod front;
 mod hooks;
 mod market;
 mod providers;

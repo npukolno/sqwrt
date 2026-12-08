@@ -73,6 +73,6 @@ fn a_call_asked_about_with_stdin_closed_is_denied_and_said_so() {
     let ran = project.join("ran").exists();
     let _ = std::fs::remove_dir_all(&dir);
     assert!(out.status.success(), "{said}");
-    assert!(said.contains("? allow bash touch ran") && said.contains("stdin is closed"), "{said}");
+    assert!(said.contains("? allow bash? touch ran") && said.contains("stdin is closed"), "{said}");
     assert!(!ran, "a call nobody allowed ran");
 }
