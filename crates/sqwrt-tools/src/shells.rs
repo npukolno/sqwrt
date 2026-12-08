@@ -230,16 +230,7 @@ impl Drop for Group {
 
 /// Kill a process group as a whole, so that a command's children go with it.
 pub(crate) fn kill_group(pgid: u32) {
-    // 0 and 1 would address our own group and every process there is.
-    #[cfg(unix)]
-    if let Some(pgid) = i32::try_from(pgid).ok().filter(|p| *p > 1) {
-        // SAFETY: kill(2) takes plain integers and touches no memory of ours.
-        unsafe {
-            libc::kill(-pgid, libc::SIGKILL);
-        }
-    }
-    #[cfg(not(unix))]
-    let _ = pgid;
+    crate::platform::kill_tree(pgid);
 }
 
 impl Drop for Proc {

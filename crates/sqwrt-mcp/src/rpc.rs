@@ -162,7 +162,8 @@ impl Process {
                 s.command(&argv)
             }
             None => {
-                let mut cmd = Command::new(command);
+                // `npx` is `npx.cmd` on Windows, which Command does not look for.
+                let mut cmd = Command::new(sqwrt_tools::platform::resolve(command));
                 cmd.args(args);
                 cmd
             }

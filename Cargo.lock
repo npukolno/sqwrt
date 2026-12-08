@@ -3274,6 +3274,7 @@ dependencies = [
  "sqwrt-tools",
  "tokio",
  "unicode-width",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

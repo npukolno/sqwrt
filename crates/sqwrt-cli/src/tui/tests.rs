@@ -664,7 +664,7 @@ for line in sys.stdin:
     };
     let mut app = app(store(&[]));
     app.mcp = Mcp::with_servers(
-        vec![server("fake", "python3", vec![script.display().to_string()]), server("gone", "sqwrt-no-such-server", vec![])],
+        vec![server("fake", sqwrt_tools::platform::PYTHON, vec![script.display().to_string()]), server("gone", "sqwrt-no-such-server", vec![])],
         vec![],
         &dir,
     );
@@ -682,7 +682,7 @@ for line in sys.stdin:
     println!("{s}");
     assert!(s.contains("Servers 2") && s.contains("fake") && s.contains("1 tool") && s.contains("project"));
     assert!(s.contains("gone") && s.contains("failed"));
-    assert!(s.contains("python3") && s.contains("echo"), "the selected server's command and tools");
+    assert!(s.contains(sqwrt_tools::platform::PYTHON) && s.contains("echo"), "the selected server's command and tools");
 
     key(&mut app, KeyCode::Down);
     let s = screen(&mut app);
@@ -1541,7 +1541,7 @@ for line in sys.stdin:
     let mut app = app(store(&[]));
     app.mcp = Mcp::with_servers(
         vec![
-            server("fake", "python3", vec![script.display().to_string()]),
+            server("fake", sqwrt_tools::platform::PYTHON, vec![script.display().to_string()]),
             // Never answers, so it stays connecting.
             server("slow", "sleep", vec!["30".into()]),
             server("gone", "sqwrt-no-such-server", vec![]),

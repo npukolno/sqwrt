@@ -36,7 +36,7 @@ fn matcher(pattern: &str) -> Result<GlobMatcher, String> {
 }
 
 fn display(path: &Path, cwd: &Path) -> String {
-    path.strip_prefix(cwd).unwrap_or(path).display().to_string()
+    crate::platform::shown(path.strip_prefix(cwd).unwrap_or(path))
 }
 
 pub struct Grep;

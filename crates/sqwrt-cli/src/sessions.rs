@@ -361,7 +361,7 @@ impl Activity {
             }
             if folder.sessions > 0 {
                 let name = dir.file_name().to_string_lossy().into_owned();
-                folder.path = if name == here { cwd.display().to_string() } else { decode(&name) };
+                folder.path = if name == here { sqwrt_tools::platform::shown(cwd) } else { decode(&name) };
                 folder.path = homed(&folder.path);
                 out.folders.push(folder);
             }
@@ -417,6 +417,31 @@ impl Activity {
 }
 
 /// Seconds the local clock is ahead of UTC at `t`.
+#[cfg(windows)]
+fn utc_offset(t: u64) -> i64 {
+    use windows_sys::Win32::Foundation::{FILETIME, SYSTEMTIME};
+    use windows_sys::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToFileTime, SystemTimeToTzSpecificLocalTime};
+    // FILETIME counts 100 ns from 1601; Unix time seconds from 1970.
+    let ticks = (t + 11_644_473_600) * 10_000_000;
+    let utc_file = FILETIME { dwLowDateTime: ticks as u32, dwHighDateTime: (ticks >> 32) as u32 };
+    // SAFETY: every pointer is to a local that outlives the call; the
+    // structs are plain data the calls fill in.
+    unsafe {
+        let (mut utc, mut local): (SYSTEMTIME, SYSTEMTIME) = (std::mem::zeroed(), std::mem::zeroed());
+        let mut local_file: FILETIME = std::mem::zeroed();
+        if FileTimeToSystemTime(&utc_file, &mut utc) == 0
+            || SystemTimeToTzSpecificLocalTime(std::ptr::null(), &utc, &mut local) == 0
+            || SystemTimeToFileTime(&local, &mut local_file) == 0
+        {
+            return 0;
+        }
+        let local_ticks = (u64::from(local_file.dwHighDateTime) << 32) | u64::from(local_file.dwLowDateTime);
+        (local_ticks as i64 - ticks as i64) / 10_000_000
+    }
+}
+
+/// Seconds the local clock is ahead of UTC at `t`.
+#[cfg(unix)]
 fn utc_offset(t: u64) -> i64 {
     let t = t as libc::time_t;
     // SAFETY: `tm` is plain data that `localtime_r` fills in; both pointers
@@ -430,8 +455,13 @@ fn utc_offset(t: u64) -> i64 {
 /// decide: the longest run of parts that names one is taken. What is not
 /// there is guessed to be slashes.
 fn decode(name: &str) -> String {
-    let parts: Vec<&str> = name.trim_start_matches('-').split('-').collect();
-    let mut at = PathBuf::from("/");
+    // `C:/work` was written `C--work`: the drive, then the folders.
+    let drive = name.split_once("--").filter(|(d, _)| cfg!(windows) && d.len() == 1 && d.as_bytes()[0].is_ascii_alphabetic());
+    let (mut at, rest) = match drive {
+        Some((d, rest)) => (PathBuf::from(format!("{d}:/")), rest),
+        None => (PathBuf::from("/"), name),
+    };
+    let parts: Vec<&str> = rest.trim_start_matches('-').split('-').collect();
     let mut i = 0;
     while i < parts.len() {
         let found = (i + 1..=parts.len()).rev().find_map(|j| {
@@ -441,13 +471,13 @@ fn decode(name: &str) -> String {
         at.push(name);
         i = j;
     }
-    at.display().to_string()
+    sqwrt_tools::platform::shown(&at)
 }
 
 /// `path` with the user's home folder written `~`.
 fn homed(path: &str) -> String {
-    match std::env::var("HOME") {
-        Ok(h) if !h.is_empty() && path.starts_with(&h) && path[h.len()..].starts_with('/') => format!("~{}", &path[h.len()..]),
+    match sqwrt_tools::platform::home().map(|h| sqwrt_tools::platform::shown(&h)) {
+        Some(h) if !h.is_empty() && path.starts_with(&h) && path[h.len()..].starts_with('/') => format!("~{}", &path[h.len()..]),
         _ => path.to_owned(),
     }
 }
@@ -580,7 +610,7 @@ mod tests {
         assert_eq!((a.prompts(), a.sessions, a.streaks()), (4, 2, (4, 4)), "a session without a prompt is none");
         assert_eq!(a.longest, 2 * day);
         let folders: Vec<_> = a.folders.iter().map(|f| (f.path.as_str(), f.sessions, f.prompts)).collect();
-        assert_eq!(folders, [(project.to_str().unwrap(), 1, 3), ("/nowhere/here", 1, 1)], "the dash in my-app is found on disk");
+        assert_eq!(folders, [(homed(&sqwrt_tools::platform::shown(&project)).as_str(), 1, 3), ("/nowhere/here", 1, 1)], "the dash in my-app is found on disk");
         assert_eq!(a.busiest(), Some((20_000, 1)));
         let models: Vec<_> = a.models.iter().map(|s| (s.model.as_str(), s.tokens.input, s.tokens.output)).collect();
         assert_eq!(models, [("or/gpt", 4000, 300), ("or/mini", 50, 10)], "the most used first");

@@ -173,7 +173,12 @@ fn edit(text: &str, keyboard_enhanced: bool) -> Result<String> {
     std::fs::write(&file, text)?;
     restore(keyboard_enhanced);
     // The variable may carry arguments, as in `code --wait`.
-    let ran = std::process::Command::new("sh").arg("-c").arg(format!("{editor} \"$1\"")).arg("sh").arg(&file).status();
+    let shell = sqwrt_tools::platform::Shell::get();
+    let ran = if shell.is_posix() {
+        std::process::Command::new(shell.program()).arg("-c").arg(format!("{editor} \"$1\"")).arg("sh").arg(&file).status()
+    } else {
+        shell.std_command(&format!("{editor} '{}'", file.display().to_string().replace('\'', "''"))).status()
+    };
     let back = resume(keyboard_enhanced);
     let written = std::fs::read_to_string(&file);
     let _ = std::fs::remove_file(&file);

@@ -20,7 +20,7 @@ impl App {
             .build()
             .flatten()
             .filter(|e| e.file_type().is_some_and(|t| t.is_file()))
-            .filter_map(|e| Some(e.path().strip_prefix(&self.cwd).ok()?.to_string_lossy().into_owned()))
+            .filter_map(|e| Some(sqwrt_tools::platform::shown(e.path().strip_prefix(&self.cwd).ok()?)))
             .take(FILES_MAX)
             .collect();
         self.files = Some((Instant::now(), files));

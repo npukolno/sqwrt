@@ -412,7 +412,7 @@ fn relative(cwd: &Path, path: &str) -> String {
     let p = Path::new(path);
     let p = p.strip_prefix(cwd).unwrap_or(p);
     let clean: PathBuf = p.components().filter(|c| !matches!(c, Component::CurDir)).collect();
-    clean.to_string_lossy().into_owned()
+    sqwrt_tools::platform::shown(&clean)
 }
 
 /// One line, single spaces.

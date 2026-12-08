@@ -575,12 +575,13 @@ fn lasted(t: std::time::Duration) -> String {
 }
 
 fn home_relative(path: &std::path::Path) -> String {
-    match std::env::var_os("HOME").map(std::path::PathBuf::from) {
+    use sqwrt_tools::platform::shown;
+    match sqwrt_tools::platform::home() {
         Some(home) if path.starts_with(&home) => {
             let rest = path.strip_prefix(&home).unwrap_or(path);
-            if rest.as_os_str().is_empty() { "~".into() } else { format!("~/{}", rest.display()) }
+            if rest.as_os_str().is_empty() { "~".into() } else { format!("~/{}", shown(rest)) }
         }
-        _ => path.display().to_string(),
+        _ => shown(path),
     }
 }
 

@@ -228,8 +228,8 @@ impl Tool for TaskTool {
                         prompt = format!(
                             "You work in a git worktree of your own: {}. Use paths there; the folder you were started \
                              from ({}) stays as it is, and what you change is handed over from the worktree.\n\n{prompt}",
-                            w.cwd.display(),
-                            ctx.cwd.display()
+                            sqwrt_tools::platform::shown(&w.cwd),
+                            sqwrt_tools::platform::shown(&ctx.cwd)
                         );
                         agent.ctx.cwd = w.cwd.clone();
                         Some(w)

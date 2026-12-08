@@ -158,7 +158,7 @@ fn a_skill_is_installed_listed_updated_and_removed() {
     let (ok, _, err) = place.sqwrt(&["skill", "add", from, "--yes"], env);
     assert!(ok, "{err}");
     assert_eq!(std::fs::read_to_string(installed.join("check.sh")).unwrap(), "echo checked\n");
-    let real = source.canonicalize().unwrap();
+    let real = sqwrt_tools::platform::simplified(source.canonicalize().unwrap());
     let (_, out, _) = place.sqwrt(&["skill", "list"], env);
     assert_eq!(out, format!("review  user  {}\n", real.display()));
 

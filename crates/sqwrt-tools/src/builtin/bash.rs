@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::Command;
 
+use crate::platform::Shell;
 use crate::shells::Group;
 use crate::{Risk, Tool, ToolContext, ToolOutput, truncate_counting};
 
@@ -41,9 +42,23 @@ impl Tool for Bash {
     }
 
     fn description(&self) -> &str {
-        "Run a shell command with bash in the working directory. Returns combined stdout/stderr and the exit code. \
-         With background: true it returns at once with a shell id instead: for servers, watchers and long builds; \
-         read what it prints with bash_output and stop it with kill_shell. Background commands end with the session."
+        static TEXT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+        TEXT.get_or_init(|| {
+            let shell = match Shell::get() {
+                Shell::Posix(_) if cfg!(windows) => {
+                    "with Git Bash on Windows (paths like /c/Users/...; cmd and powershell can be called from it)"
+                }
+                Shell::Posix(_) => "with bash",
+                Shell::PowerShell(_) => {
+                    "with PowerShell on Windows (there is no bash here): write PowerShell, e.g. Get-ChildItem, Select-String, $env:NAME"
+                }
+            };
+            format!(
+                "Run a shell command {shell} in the working directory. Returns combined stdout/stderr and the exit code. \
+                 With background: true it returns at once with a shell id instead: for servers, watchers and long builds; \
+                 read what it prints with bash_output and stop it with kill_shell. Background commands end with the session."
+            )
+        })
     }
 
     fn input_schema(&self) -> Value {
@@ -79,11 +94,7 @@ impl Tool for Bash {
 
             let mut cmd = match (&ctx.sandbox, input.sandbox) {
                 (Some(sandbox), true) => sandbox.command(&["bash", "-c", &input.command]),
-                _ => {
-                    let mut c = Command::new("bash");
-                    c.arg("-c").arg(&input.command);
-                    c
-                }
+                _ => Shell::get().command(&input.command),
             };
             cmd.current_dir(&ctx.cwd);
             if input.background {

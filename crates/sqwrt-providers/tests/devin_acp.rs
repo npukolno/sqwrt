@@ -1,3 +1,4 @@
+#![cfg(unix)]
 //! A Devin account against a fake Devin CLI that speaks ACP on stdio: the
 //! sign-in through Devin's browser page, the model list of a new session, a
 //! turn that ends in a tool call written as an envelope, the turn after its

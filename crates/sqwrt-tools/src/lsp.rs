@@ -161,12 +161,7 @@ fn plural(n: usize, one: &str) -> String {
 
 /// Whether `program` is on the PATH.
 fn which(program: &str) -> bool {
-    std::env::var_os("PATH").is_some_and(|paths| {
-        std::env::split_paths(&paths).any(|d| {
-            let p = d.join(program);
-            p.is_file() && std::fs::metadata(&p).is_ok_and(|m| std::os::unix::fs::PermissionsExt::mode(&m.permissions()) & 0o111 != 0)
-        })
-    })
+    crate::platform::find_program(program).is_some()
 }
 
 fn uri(path: &Path) -> String {
@@ -208,7 +203,7 @@ impl Server {
         let mut cmd = match sandbox {
             Some(s) => s.command(argv),
             None => {
-                let mut c = tokio::process::Command::new(argv[0]);
+                let mut c = tokio::process::Command::new(crate::platform::resolve(argv[0]));
                 c.args(&argv[1..]);
                 c
             }
@@ -428,7 +423,7 @@ while True:
         let script = dir.path().join("fake-ls.py");
         std::fs::write(&script, FAKE).unwrap();
         let script: &'static str = Box::leak(script.display().to_string().into_boxed_str());
-        let argv: &'static [&'static str] = Box::leak(vec!["python3", script].into_boxed_slice());
+        let argv: &'static [&'static str] = Box::leak(vec![crate::platform::PYTHON, script].into_boxed_slice());
         let kind = FAKE_KIND.get_or_init(|| Kind { name: "fake-ls", files: &[("fk", "fake")], commands: Box::leak(vec![argv].into_boxed_slice()), markers: &["fake.toml"] });
         let lsp = Lsp::with(vec![kind], None);
 

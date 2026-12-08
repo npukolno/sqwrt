@@ -253,12 +253,12 @@ fn weight_bar(weight: f64, top: f64) -> Vec<Span<'static>> {
 /// Instructions and remembered facts, then the trail: files and dead ends,
 /// each with a bar for how strong it still is.
 fn memory(app: &App) -> Page {
-    let home = std::env::var("HOME").unwrap_or_default();
+    let home = sqwrt_tools::platform::home().map(|h| sqwrt_tools::platform::shown(&h)).unwrap_or_default();
     let instructions = app
         .context()
         .instruction_files()
         .iter()
-        .map(|f| Row::new(Target::Instructions, vec![Cell::Text(f.display().to_string().replacen(&home, "~", 1), theme::fg(TEXT))]))
+        .map(|f| Row::new(Target::Instructions, vec![Cell::Text(sqwrt_tools::platform::shown(f).replacen(&home, "~", 1), theme::fg(TEXT))]))
         .collect();
     let facts = app
         .memories()

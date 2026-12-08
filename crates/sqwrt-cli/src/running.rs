@@ -37,6 +37,9 @@ fn is_sqwrt(pid: &str) -> bool {
 
 /// Interrupt every running sqwrt.
 pub fn stop(store: &Store) -> anyhow::Result<()> {
+    if cfg!(not(unix)) {
+        anyhow::bail!("`sqwrt stop` needs signals, which this system does not have; press esc in sqwrt instead");
+    }
     let mut stopped = 0;
     for entry in std::fs::read_dir(store.dir().join("run")).into_iter().flatten().flatten() {
         let pid = entry.file_name().to_string_lossy().into_owned();

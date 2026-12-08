@@ -285,10 +285,8 @@ struct Ran {
 }
 
 async fn run_command(hook: &Hook, root: &Path, cwd: &Path, payload: &[u8]) -> Result<Ran, String> {
-    let mut cmd = tokio::process::Command::new("sh");
-    cmd.arg("-c")
-        .arg(&hook.command)
-        .current_dir(cwd)
+    let mut cmd = sqwrt_tools::platform::Shell::get().command(&hook.command);
+    cmd.current_dir(cwd)
         .env("SQWRT_PROJECT_DIR", root)
         .env("CLAUDE_PROJECT_DIR", root)
         .stdin(Stdio::piped())

@@ -50,7 +50,8 @@ impl Worktree {
     /// A new worktree for work named `name`, of the repository `cwd` is in.
     pub async fn create(cwd: &Path, name: &str) -> Result<Self, String> {
         let repo = PathBuf::from(git(cwd, &["rev-parse", "--show-toplevel"]).await.map_err(|_| "this folder is not in a git repository")?);
-        let inside = cwd.canonicalize().ok().and_then(|c| Some(c.strip_prefix(repo.canonicalize().ok()?).ok()?.to_owned())).unwrap_or_default();
+        let real = |p: &Path| p.canonicalize().ok().map(crate::platform::simplified);
+        let inside = real(cwd).and_then(|c| Some(c.strip_prefix(real(&repo)?).ok()?.to_owned())).unwrap_or_default();
         // A commit of the working tree as it is, without touching it; none
         // when nothing tracked has changed.
         let changed = git(&repo, &["stash", "create"]).await?;
@@ -88,7 +89,7 @@ impl Worktree {
 
     /// The worktree as the session's folder names it.
     pub fn shown(&self, from: &Path) -> String {
-        self.root.strip_prefix(from).map_or_else(|_| self.root.display().to_string(), |p| p.display().to_string())
+        crate::platform::shown(self.root.strip_prefix(from).unwrap_or(&self.root))
     }
 
     /// The command that brings its changes into the folder it was made from.
@@ -111,6 +112,8 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let repo = tmp.path();
         sh(repo, &["init", "-q"]);
+        // The files are compared byte for byte, whatever the user's git does to line ends.
+        sh(repo, &["config", "core.autocrlf", "false"]);
         std::fs::create_dir_all(repo.join("src")).unwrap();
         std::fs::write(repo.join("src/a.txt"), "one\n").unwrap();
         sh(repo, &["add", "-A"]);

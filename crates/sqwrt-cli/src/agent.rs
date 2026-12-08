@@ -367,7 +367,7 @@ fn system_prompt(cwd: &std::path::Path) -> String {
          convention, a working command), save it with remember. Hand broad searches and \
          self-contained subtasks to a subagent with task, which keeps your context small; start \
          several in one message to run them in parallel. Be concise.",
-        cwd.display(),
+        sqwrt_tools::platform::shown(cwd),
         std::env::consts::OS
     )
 }

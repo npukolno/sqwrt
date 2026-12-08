@@ -65,7 +65,7 @@ async fn stdio_server_lists_calls_dies_and_reconnects() {
     let script = d.join("server.py");
     std::fs::write(&script, STDIO_SERVER).unwrap();
     let stdio = Transport::Stdio {
-        command: "python3".into(),
+        command: sqwrt_tools::platform::PYTHON.into(),
         args: vec![script.display().to_string()],
         env: Default::default(),
     };
@@ -110,7 +110,7 @@ async fn servers_that_are_commands_start_in_the_sandbox() {
     let confine = Confine { sandbox: sandbox.into(), except: vec!["free".into()] };
     let command = |name: &str| Transport::Stdio {
         command: "sh".into(),
-        args: vec!["-c".into(), format!("echo held=$SQWRT_HELD > {name}; exec python3 server.py")],
+        args: vec!["-c".into(), format!("echo held=$SQWRT_HELD > {name}; exec {} server.py", sqwrt_tools::platform::PYTHON)],
         env: Default::default(),
     };
     let remote = Transport::Http { url: "http://127.0.0.1:9/mcp".into(), headers: Default::default() };

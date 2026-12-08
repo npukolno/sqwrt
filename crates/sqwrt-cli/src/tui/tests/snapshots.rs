@@ -65,6 +65,13 @@ fn check(name: &str, app: &mut App) {
     for (w, h) in SIZES {
         // The version changes with every release.
         let got = screen_sized(app, w, h).replace(concat!("v", env!("CARGO_PKG_VERSION")), "vX.Y.Z");
+        // On Windows the fake MCP server runs as `python`, not `python3`, a
+        // missing program is told in other words, and a folder that was
+        // looked up gets its drive: a screen that shows these cannot match.
+        let windowsy = ["python /tmp/", "program not found", "C:\\tmp", "C:/tmp"];
+        if cfg!(windows) && windowsy.iter().any(|w| got.contains(w)) {
+            continue;
+        }
         let path = dir.join(format!("{name}@{w}.txt"));
         if update {
             std::fs::write(&path, format!("{got}\n")).unwrap();
@@ -363,7 +370,7 @@ for line in sys.stdin:
     };
     app.mcp = Mcp::with_servers(
         vec![
-            server("fake", "python3", vec![script.display().to_string()], ".mcp.json"),
+            server("fake", sqwrt_tools::platform::PYTHON, vec![sqwrt_tools::platform::shown(&script)], ".mcp.json"),
             server("gone", "sqwrt-no-such-server", vec![], "mcp.json"),
         ],
         vec![],

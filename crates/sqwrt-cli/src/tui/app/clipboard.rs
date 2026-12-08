@@ -13,6 +13,12 @@ pub(super) fn clipboard_image() -> Option<Vec<u8>> {
         ("xclip", &["-selection", "clipboard", "-t", "image/png", "-o"]),
         ("pngpaste", &["-"]),
     ];
+    // Windows has no such tool; PowerShell hands the picture over as PNG.
+    const WINDOWS: &str = "Add-Type -AssemblyName System.Windows.Forms; $i = [Windows.Forms.Clipboard]::GetImage(); \
+        if ($i) { $m = New-Object IO.MemoryStream; $i.Save($m, [Drawing.Imaging.ImageFormat]::Png); \
+        $o = [Console]::OpenStandardOutput(); $o.Write($m.ToArray(), 0, $m.Length); $o.Flush() }";
+    let windows: [(&str, &[&str]); 1] = [("powershell", &["-NoProfile", "-NonInteractive", "-STA", "-Command", WINDOWS])];
+    let tries = if cfg!(windows) { &windows[..] } else { &tries[..] };
     tries.iter().find_map(|(tool, args)| {
         let out = Command::new(tool).args(*args).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
         (out.status.success() && Image::from_bytes(&out.stdout).is_ok()).then_some(out.stdout)

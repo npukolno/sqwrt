@@ -267,9 +267,17 @@ pub fn open_browser(url: &str) -> bool {
     if cfg!(test) {
         return false;
     }
-    let program = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
-    std::process::Command::new(program)
-        .arg(url)
+    let mut cmd = match () {
+        _ if cfg!(target_os = "macos") => std::process::Command::new("open"),
+        // `start` would read the `&` of a query as the end of the command.
+        _ if cfg!(windows) => {
+            let mut c = std::process::Command::new("rundll32");
+            c.arg("url.dll,FileProtocolHandler");
+            c
+        }
+        _ => std::process::Command::new("xdg-open"),
+    };
+    cmd.arg(url)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())

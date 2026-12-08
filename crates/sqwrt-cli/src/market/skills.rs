@@ -99,7 +99,7 @@ fn fetch(source: &str, reference: Option<&str>) -> Result<Fetched> {
         if reference.is_some() {
             bail!("--ref picks a commit of a repository; `{source}` is a folder");
         }
-        let dir = Path::new(source).canonicalize()?;
+        let dir = sqwrt_tools::platform::simplified(Path::new(source).canonicalize()?);
         return Ok(Fetched { source: dir.display().to_string(), dir, commit: None, cloned: false });
     }
     // Not something git would take for an option.
@@ -153,7 +153,7 @@ fn skills_in(root: &Path) -> Vec<Found> {
         if let Some((name, description)) = described {
             let folder = dir.file_name().map(|n| n.to_string_lossy().into_owned());
             if let Some(name) = name.or(folder).filter(|n| valid(n)) {
-                let path = dir.strip_prefix(root).unwrap_or(dir).display().to_string();
+                let path = sqwrt_tools::platform::shown(dir.strip_prefix(root).unwrap_or(dir));
                 out.push(Found { name, description, dir: dir.to_owned(), path });
             }
             // What is under a skill is the skill's.
@@ -341,7 +341,7 @@ fn describe(skills: &[Found], fetched: &Fetched, base: &Path) -> Result<Vec<Stri
         };
         about.push(format!("  {}  {}", s.name, contents(&s.dir)?));
         about.push(format!("      {}", brief(&s.description, 100)));
-        about.push(format!("      → {}{replaces}", dest.display()));
+        about.push(format!("      → {}{replaces}", sqwrt_tools::platform::shown(&dest)));
     }
     Ok(about)
 }
@@ -572,7 +572,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("sqwrt-market-skills-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
-        dir.canonicalize().unwrap()
+        sqwrt_tools::platform::simplified(dir.canonicalize().unwrap())
     }
 
     #[test]
@@ -599,7 +599,9 @@ mod tests {
         source(&from);
         let fetched = fetch(from.to_str().unwrap(), None).unwrap();
         let review = skills_in(&fetched.dir).pop().unwrap();
-        assert_eq!(contents(&review.dir).unwrap(), "3 files, 1 script, 1 link left out");
+        // Only Unix makes the link without asking for more rights.
+        let link = if cfg!(unix) { ", 1 link left out" } else { "" };
+        assert_eq!(contents(&review.dir).unwrap(), format!("3 files, 1 script{link}"));
         fs::create_dir_all(&base).unwrap();
         install(&review, &fetched, None, &base).unwrap();
 
@@ -635,13 +637,13 @@ mod tests {
             git(&repo, &["rev-parse", "HEAD"]).unwrap()
         };
         let first = commit("one");
-        let url = format!("file://{}", repo.display());
+        let url = if cfg!(windows) { format!("file:///{}", sqwrt_tools::platform::shown(&repo)) } else { format!("file://{}", repo.display()) };
 
         let fetched = fetch(&url, None).unwrap();
         assert_eq!((fetched.commit.as_deref(), fetched.source.as_str()), (Some(first.as_str()), url.as_str()));
         let review = skills_in(&fetched.dir).pop().unwrap();
         // The link came as a file of its target's name, not as a way out.
-        assert_eq!(contents(&review.dir).unwrap(), "4 files, 1 script");
+        assert_eq!(contents(&review.dir).unwrap(), if cfg!(unix) { "4 files, 1 script" } else { "3 files, 1 script" });
         let was = digest(&review.dir).unwrap();
         let clone = fetched.dir.clone();
         drop(fetched);

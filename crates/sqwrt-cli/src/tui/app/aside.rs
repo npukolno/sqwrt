@@ -26,8 +26,8 @@ impl App {
         self.scroll = 0;
         let (bg, cwd, command) = (self.bg_tx.clone(), self.cwd.clone(), command.to_owned());
         tokio::spawn(async move {
-            let mut child = tokio::process::Command::new("sh");
-            child.arg("-c").arg(&command).current_dir(cwd).stdin(std::process::Stdio::null()).kill_on_drop(true);
+            let mut child = sqwrt_tools::platform::Shell::get().command(&command);
+            child.current_dir(cwd).stdin(std::process::Stdio::null()).kill_on_drop(true);
             let (output, ok) = match tokio::time::timeout(ASIDE_LIMIT, child.output()).await {
                 Ok(Ok(out)) => {
                     let mut text = String::from_utf8_lossy(&out.stdout).into_owned();

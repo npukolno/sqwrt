@@ -4,6 +4,7 @@
 pub mod builtin;
 mod held;
 pub mod lsp;
+pub mod platform;
 mod sandbox;
 mod shells;
 mod web;

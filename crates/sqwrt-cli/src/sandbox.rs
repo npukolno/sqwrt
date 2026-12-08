@@ -174,6 +174,9 @@ pub fn setup(home: &Path, cwd: &Path) -> Result<Sandbox, Off> {
     if !settings.enabled {
         return Err(Off::Disabled);
     }
+    if cfg!(not(target_os = "linux")) {
+        return Err(Off::Unsupported(format!("there is no sandbox on {} yet", std::env::consts::OS)));
+    }
     let program = std::env::current_exe().map_err(|e| Off::Unsupported(e.to_string()))?;
     let root = cwd.ancestors().find(|d| d.join(".git").exists()).unwrap_or(cwd);
     let writable = writable(root, &settings.writable);
@@ -262,9 +265,17 @@ pub fn enter(args: Vec<OsString>) -> ! {
         Ok(false) => fail("Landlock is not available on this kernel"),
         Err(e) => fail(&e),
     }
-    use std::os::unix::process::CommandExt;
-    let err = std::process::Command::new(program).args(&argv[1..]).exec();
-    fail(&format!("could not run {:?}: {err}", argv[0]))
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        let err = std::process::Command::new(program).args(&argv[1..]).exec();
+        fail(&format!("could not run {:?}: {err}", argv[0]))
+    }
+    #[cfg(not(unix))]
+    match std::process::Command::new(program).args(&argv[1..]).status() {
+        Ok(status) => std::process::exit(status.code().unwrap_or(1)),
+        Err(err) => fail(&format!("could not run {:?}: {err}", argv[0])),
+    }
 }
 
 fn fail(msg: &str) -> ! {
@@ -354,6 +365,7 @@ mod tests {
         assert!(!dirs.iter().any(|d| d.ends_with("here")));
     }
 
+    #[cfg(unix)]
     #[test]
     fn servers_are_kept_from_secrets_and_keep_the_network() {
         let home = std::env::temp_dir().join(format!("sqwrt-sandbox-servers-{}", std::process::id()));

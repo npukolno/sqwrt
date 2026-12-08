@@ -147,7 +147,9 @@ mod tests {
         let running = BashOutput.run(json!({ "id": "shell_2" }), &ctx).await;
         assert_eq!(running.content, "[no new output]\n[still running]");
         assert_eq!(KillShell.run(json!({ "id": "shell_2" }), &ctx).await.content, "killed shell_2");
-        assert!(BashOutput.run(json!({ "id": "shell_2" }), &ctx).await.content.ends_with("[killed by signal]"));
+        // Windows has no signals: taskkill ends it with an exit code.
+        let killed = BashOutput.run(json!({ "id": "shell_2" }), &ctx).await.content;
+        assert!(killed.ends_with(if cfg!(windows) { "[exited with code 1]" } else { "[killed by signal]" }), "{killed}");
 
         let missing = KillShell.run(json!({ "id": "shell_7" }), &ctx).await;
         assert_eq!(missing, ToolOutput::err("no background shell `shell_7`: there are shell_1, shell_2"));
