@@ -215,7 +215,7 @@ impl Tool for TaskTool {
             if def.model.is_none() {
                 agent.effort = link.effort;
             }
-            agent.approved = link.approved.iter().cloned().collect();
+            agent.approved = (*link.approved).clone();
             // What it reads is in the parent's context once it reports, and
             // what the parent read may be in its prompt: one footprint for both.
             agent.ctx.footprint = ctx.footprint.clone();

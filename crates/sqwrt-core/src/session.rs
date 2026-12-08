@@ -175,7 +175,7 @@ impl Agent {
         history: Vec<Message>,
     ) -> SessionHandle {
         let (ops_tx, ops_rx) = unbounded_channel();
-        let approved_tools = std::mem::take(&mut self.approved);
+        let approved_tools = Arc::new(std::mem::take(&mut self.approved));
         // What the conversation called before stays loaded.
         self.tools.load(history.iter().flat_map(|m| &m.content).filter_map(|b| match b {
             ContentBlock::ToolUse { name, .. } => Some(name.as_str()),
@@ -239,7 +239,9 @@ struct Session {
     agent: Agent,
     events: UnboundedSender<Event>,
     history: Vec<Message>,
-    approved_tools: HashSet<String>,
+    /// Shared with the calls' contexts, and copied only when it changes
+    /// while one still holds it.
+    approved_tools: Arc<HashSet<String>>,
     /// Ops that arrived mid-turn and wait for the turn to finish.
     queued: VecDeque<Op>,
     /// Tokens the last request used as the provider counted them, and the
@@ -1056,7 +1058,7 @@ impl Session {
             provider: self.agent.provider.clone(),
             model: self.agent.model.clone(),
             effort: self.agent.effort,
-            approved: self.approved_tools.iter().cloned().collect(),
+            approved: self.approved_tools.clone(),
             children: self.children.clone(),
             calls,
         });
@@ -1164,7 +1166,7 @@ impl Session {
                 match self.await_approval(&call.id, ops).await? {
                     ApprovalDecision::Approve => {}
                     ApprovalDecision::ApproveForSession => {
-                        self.approved_tools.insert(call.name.clone());
+                        Arc::make_mut(&mut self.approved_tools).insert(call.name.clone());
                         // "Always" for a call that could send out a secret
                         // lets such calls go for the rest of the session.
                         // A subagent's "always" ends with it, as its approvals do.

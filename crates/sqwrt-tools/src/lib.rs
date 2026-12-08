@@ -106,7 +106,7 @@ pub struct SessionLink {
     /// The session's effort, for subagents on the same model.
     pub effort: Option<sqwrt_llm::Effort>,
     /// Tools the user allowed for the whole session.
-    pub approved: Vec<String>,
+    pub approved: Arc<HashSet<String>>,
     pub children: Children,
     /// Where the tool asks the session to run another tool for it; None
     /// for a call that was itself made this way.
