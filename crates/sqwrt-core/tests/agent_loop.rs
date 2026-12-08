@@ -245,6 +245,55 @@ async fn read_only_tool_runs_without_approval_and_result_is_fed_back() {
     assert!(matches!(&last.content[0], ContentBlock::ToolResult { tool_use_id, is_error: false, .. } if tool_use_id == "c1"));
 }
 
+/// Notes where each request's conversation lives, and holds the request
+/// until its stream is dropped, as a provider does.
+struct Addresses {
+    inner: Arc<dyn Provider>,
+    seen: Arc<Mutex<Vec<usize>>>,
+}
+
+impl Provider for Addresses {
+    fn name(&self) -> &str {
+        "addresses"
+    }
+
+    fn stream(&self, request: Request) -> BoxStream<'static, Result<StreamEvent, LlmError>> {
+        self.seen.lock().unwrap().push(Arc::as_ptr(&request.messages) as usize);
+        let events = self.inner.stream(Request { messages: Default::default(), ..request.clone() });
+        events.map(move |e| {
+            let _held = &request;
+            e
+        })
+        .boxed()
+    }
+}
+
+#[tokio::test]
+async fn the_history_grows_in_place_instead_of_being_copied_per_request() {
+    let (mut agent, _) = agent(
+        vec![
+            vec![tool_use("c1", "read_file", json!({ "path": "Cargo.toml", "limit": 2 })), done(StopReason::ToolUse)],
+            vec![text("done"), done(StopReason::EndTurn)],
+            vec![text("again"), done(StopReason::EndTurn)],
+        ],
+        None,
+    );
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    agent.provider = Arc::new(Addresses { inner: agent.provider, seen: seen.clone() });
+    let (tx, mut rx) = unbounded_channel();
+    let s = agent.spawn(tx, None);
+    next(&mut rx).await;
+    for prompt in ["read it", "and again"] {
+        s.ops.send(Op::UserInput { text: prompt.into(), images: vec![] }).unwrap();
+        until_turn_end(&mut rx).await;
+    }
+    // A copy would be made while the request before still held the old
+    // one, so it could not land at the same address.
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 3);
+    assert!(seen.iter().all(|a| *a == seen[0]), "every request was handed the one history: {seen:?}");
+}
+
 #[tokio::test]
 async fn exec_tool_asks_and_denial_is_reported_to_model() {
     let (s, mut rx, requests) = start(vec![
@@ -886,6 +935,7 @@ async fn a_broken_stream_is_retried_and_its_text_dropped() {
     until_turn_end(&mut rx).await;
     let sent = requests.lock().unwrap();
     assert_eq!(sent[1].messages, sent[0].messages, "the same request went out again");
+    assert!(Arc::ptr_eq(&sent[1].messages, &sent[0].messages), "and shared its conversation rather than copied it");
     let replies: Vec<String> = sent[2].messages.iter().filter(|m| m.role == Role::Assistant).map(texts).collect();
     assert_eq!(replies, ["the answer"], "the broken try left nothing in the history");
 }

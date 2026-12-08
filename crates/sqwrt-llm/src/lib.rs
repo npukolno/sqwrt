@@ -4,6 +4,8 @@
 //! responsible for assembling streamed tool-call JSON fragments, so the core
 //! only ever sees complete [`StreamEvent::ToolUse`] events.
 
+use std::sync::Arc;
+
 use futures::stream::BoxStream;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -165,7 +167,10 @@ pub struct ToolSpec {
 pub struct Request {
     pub model: String,
     pub system: Option<String>,
-    pub messages: Vec<Message>,
+    /// Shared with the session's history, so that a request, and every
+    /// retry or failover of it, costs a pointer rather than a copy of the
+    /// whole conversation.
+    pub messages: Arc<Vec<Message>>,
     pub tools: Vec<ToolSpec>,
     pub max_tokens: u32,
     /// How hard the model should think. None sends nothing, so the model

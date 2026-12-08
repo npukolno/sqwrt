@@ -58,7 +58,7 @@ async fn an_ai_studio_key_lists_every_page_and_streams_thoughts_and_text() {
     let req = Request {
         model: "gemini-3-pro".into(),
         system: Some("be brief".into()),
-        messages: vec![Message::user_text("hi")],
+        messages: vec![Message::user_text("hi")].into(),
         tools: vec![],
         max_tokens: 100,
         effort: Some(sqwrt_llm::Effort::High),

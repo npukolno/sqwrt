@@ -900,7 +900,7 @@ pub(crate) fn efforts(model: &str) -> &'static [Effort] {
 /// whatever the model takes for thinking.
 pub(crate) fn body(req: &Request, profile_arn: &str) -> Value {
     let mut turns: Vec<Value> = Vec::new();
-    for m in &req.messages {
+    for m in req.messages.iter() {
         let turn = match m.role {
             Role::User => user_turn(m, &req.model),
             Role::Assistant => assistant_turn(m),
@@ -1415,7 +1415,7 @@ mod tests {
                         is_error: false,
                     }],
                 },
-            ],
+            ].into(),
             tools: vec![ToolSpec {
                 name: "bash".into(),
                 description: String::new(),

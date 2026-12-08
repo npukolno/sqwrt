@@ -185,7 +185,7 @@ impl Agent {
             id,
             agent: self,
             events,
-            history,
+            history: Arc::new(history),
             approved_tools,
             call_id,
             children: Children::default(),
@@ -238,7 +238,10 @@ struct Session {
     id: SessionId,
     agent: Agent,
     events: UnboundedSender<Event>,
-    history: Vec<Message>,
+    /// Handed to each request as it is. A request's stream is dropped
+    /// before the reply joins, so the history is ours alone again by then
+    /// and grows in place instead of being copied.
+    history: Arc<Vec<Message>>,
     /// Shared with the calls' contexts, and copied only when it changes
     /// while one still holds it.
     approved_tools: Arc<HashSet<String>>,
@@ -287,7 +290,7 @@ impl Session {
         if let Some(j) = &self.agent.journal {
             j.record(self.id, &message);
         }
-        self.history.push(message);
+        Arc::make_mut(&mut self.history).push(message);
     }
 
     fn emit(&self, kind: EventKind) {
@@ -431,7 +434,7 @@ impl Session {
             }
         }
         if let (true, Some(len)) = (conversation, point.len) {
-            self.history.truncate(len);
+            Arc::make_mut(&mut self.history).truncate(len);
             if let Some(j) = &self.agent.journal {
                 j.rewound(self.id, len);
             }
@@ -654,7 +657,7 @@ impl Session {
         let request = Request {
             model: self.agent.model.clone(),
             system: Some(compact::SYSTEM.into()),
-            messages,
+            messages: Arc::new(messages),
             tools: Vec::new(),
             max_tokens: self.max_tokens(),
             effort: self.agent.effort,
@@ -679,7 +682,7 @@ impl Session {
         if summary.trim().is_empty() {
             return Err(TurnError::Llm(LlmError::Decode("the model returned an empty summary".into())));
         }
-        self.history = compact::replacement(&summary, &self.history, mid_turn);
+        self.history = Arc::new(compact::replacement(&summary, &self.history, mid_turn));
         // The messages the checkpoints counted are gone; their files are not.
         self.checkpoints.iter_mut().for_each(|c| c.len = None);
         if let Some(j) = &self.agent.journal {
@@ -793,7 +796,7 @@ impl Session {
                 },
                 messages: match self.agent.vision {
                     Some(false) => without_pictures(&self.history),
-                    _ => self.history.clone(),
+                    _ => Arc::clone(&self.history),
                 },
                 tools,
                 max_tokens: self.max_tokens(),
@@ -855,6 +858,7 @@ impl Session {
                     },
                     op = ops.recv() => {
                         if let Err(e) = self.midturn(op) {
+                            drop(stream);
                             // Keep what the model already said; drop half-formed tool calls.
                             if !text.is_empty() {
                                 self.push(Message {
@@ -867,6 +871,9 @@ impl Session {
                     }
                 }
             }
+            // The request goes with its stream, so the history it shared is
+            // ours alone again and what follows joins it without a copy.
+            drop(stream);
 
             if let Some(tokens) = usage {
                 self.spent(tokens);
@@ -1266,8 +1273,12 @@ const NO_PICTURE: &str = "[a picture was here; this model does not take pictures
 
 /// The history for a model that cannot see: every picture replaced by a
 /// line saying so. The pictures stay in the history for a model that can.
-fn without_pictures(history: &[Message]) -> Vec<Message> {
-    history
+/// A history without any is shared as it is.
+fn without_pictures(history: &Arc<Vec<Message>>) -> Arc<Vec<Message>> {
+    if !history.iter().flat_map(|m| &m.content).any(|b| matches!(b, ContentBlock::Image(_))) {
+        return Arc::clone(history);
+    }
+    let history = history
         .iter()
         .map(|m| Message {
             role: m.role,
@@ -1280,7 +1291,8 @@ fn without_pictures(history: &[Message]) -> Vec<Message> {
                 })
                 .collect(),
         })
-        .collect()
+        .collect();
+    Arc::new(history)
 }
 
 /// Handle an op that arrives while a turn is running.

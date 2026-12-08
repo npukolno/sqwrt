@@ -27,7 +27,7 @@ pub fn request(model: &str, prompt: &str, max_tokens: u32) -> Request {
     Request {
         model: model.to_owned(),
         system: Some(SYSTEM.into()),
-        messages: vec![Message::user_text(format!("<message>\n{said}\n</message>\n\nName the conversation this message starts."))],
+        messages: vec![Message::user_text(format!("<message>\n{said}\n</message>\n\nName the conversation this message starts."))].into(),
         tools: Vec::new(),
         max_tokens,
         effort: None,

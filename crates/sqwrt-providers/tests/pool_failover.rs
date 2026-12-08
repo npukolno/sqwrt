@@ -59,7 +59,7 @@ async fn discovers_base_url_and_fails_over_past_rate_limited_key() {
     let request = Request {
         model: "m1".into(),
         system: None,
-        messages: vec![Message::user_text("go")],
+        messages: vec![Message::user_text("go")].into(),
         tools: vec![],
         max_tokens: 100,
         effort: None,

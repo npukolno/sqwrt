@@ -209,7 +209,7 @@ fn pool_of(id: &str, base: &str, t: &OAuthToken) -> (Pool, Store) {
 }
 
 fn request(messages: Vec<Message>) -> Request {
-    Request { model: "m".into(), system: Some("sys".into()), messages, tools: vec![], max_tokens: 100, effort: None, cache_key: None, web_search: false }
+    Request { model: "m".into(), system: Some("sys".into()), messages: messages.into(), tools: vec![], max_tokens: 100, effort: None, cache_key: None, web_search: false }
 }
 
 async fn answered(pool: &Pool, req: Request) -> Vec<StreamEvent> {

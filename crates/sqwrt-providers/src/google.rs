@@ -617,7 +617,7 @@ fn tidy(mut models: Vec<ModelInfo>) -> Vec<ModelInfo> {
 pub(crate) fn body(req: &Request, project: &str) -> Value {
     // Gemini has no tool call ids: a result is matched to its call by name.
     let mut names: HashMap<&str, &str> = HashMap::new();
-    for m in &req.messages {
+    for m in req.messages.iter() {
         for block in &m.content {
             if let ContentBlock::ToolUse { id, name, .. } = block {
                 names.insert(id, name);
@@ -936,7 +936,7 @@ mod tests {
                     role: Role::User,
                     content: vec![ContentBlock::ToolResult { tool_use_id: "call_1".into(), content: "a.txt".into(), is_error: true }],
                 },
-            ],
+            ].into(),
             tools: vec![ToolSpec { name: "bash".into(), description: "run".into(), input_schema: json!({ "type": "object" }) }],
             max_tokens: 100,
             effort: None,
@@ -1038,7 +1038,7 @@ mod tests {
 
     #[test]
     fn roles_alternate_after_an_interrupted_turn() {
-        let req = Request { messages: vec![Message::user_text("first"), Message::user_text("again")], ..request() };
+        let req = Request { messages: vec![Message::user_text("first"), Message::user_text("again")].into(), ..request() };
         let contents = &body(&req, "p")["request"]["contents"];
         assert_eq!(contents.as_array().unwrap().len(), 1, "{contents}");
         assert_eq!(contents[0]["role"], "user");
@@ -1047,7 +1047,7 @@ mod tests {
 
     #[test]
     fn images_go_inline() {
-        let req = Request { messages: vec![Message::user("look", vec![sqwrt_llm::Image { media_type: "image/png".into(), data: "AAAA".into() }])], ..request() };
+        let req = Request { messages: vec![Message::user("look", vec![sqwrt_llm::Image { media_type: "image/png".into(), data: "AAAA".into() }])].into(), ..request() };
         let parts = &body(&req, "p")["request"]["contents"][0]["parts"];
         assert_eq!(parts[1], json!({ "inlineData": { "mimeType": "image/png", "data": "AAAA" } }));
     }

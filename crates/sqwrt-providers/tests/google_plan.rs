@@ -117,7 +117,7 @@ fn request() -> Request {
     Request {
         model: "gemini-3-pro".into(),
         system: Some("sys".into()),
-        messages: vec![Message::user_text("list files")],
+        messages: vec![Message::user_text("list files")].into(),
         tools: vec![],
         max_tokens: 100,
         effort: None,

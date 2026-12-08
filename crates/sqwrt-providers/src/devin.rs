@@ -524,7 +524,7 @@ mod tests {
                     role: Role::User,
                     content: vec![ContentBlock::ToolResult { tool_use_id: "c1".into(), content: "a.rs".into(), is_error: false }],
                 },
-            ],
+            ].into(),
             tools: vec![ToolSpec { name: "bash".into(), description: "run".into(), input_schema: json!({ "type": "object" }) }],
             max_tokens: 100,
             effort: None,
