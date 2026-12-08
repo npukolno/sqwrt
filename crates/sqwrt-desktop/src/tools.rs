@@ -7,7 +7,7 @@ use std::time::Duration;
 use futures::future::BoxFuture;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use sqwrt_tools::{Image, Risk, Tool, ToolContext, ToolOutput};
+use sqwrt_tools::{Image, Risk, Tool, ToolContext, ToolOutput, parse};
 
 use crate::{Button, Desktop, View};
 
@@ -201,9 +201,9 @@ impl Tool for DesktopInput {
 
     fn run<'a>(&'a self, input: Value, _: &'a ToolContext) -> BoxFuture<'a, ToolOutput> {
         Box::pin(async move {
-            let input: Input = match serde_json::from_value(input) {
+            let input: Input = match parse(input) {
                 Ok(i) => i,
-                Err(e) => return ToolOutput::err(format!("invalid input: {e}")),
+                Err(e) => return e,
             };
             let did = match self.act(input).await {
                 Ok(did) => did,

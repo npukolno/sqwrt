@@ -78,6 +78,11 @@ impl ToolContext {
         Self { cwd: cwd.into(), session: None, sandbox: None, shells: Arc::default(), lsp: None, footprint: Arc::default() }
     }
 
+    /// `path` as the model gave it: relative to the working directory.
+    pub fn path(&self, path: &str) -> PathBuf {
+        self.cwd.join(path)
+    }
+
     /// What a language server finds wrong in `path` now that it holds
     /// `text`, to go after a tool's result; empty for nothing.
     pub async fn diagnostics(&self, path: &std::path::Path, text: &str, shown_as: &str) -> String {
@@ -86,6 +91,11 @@ impl ToolContext {
             None => String::new(),
         }
     }
+}
+
+/// A tool's input as the type it reads, or the error to answer with.
+pub fn parse<T: serde::de::DeserializeOwned>(input: Value) -> Result<T, ToolOutput> {
+    serde_json::from_value(input).map_err(|e| ToolOutput::err(format!("invalid input: {e}")))
 }
 
 /// Op channels of a session's running subagents, so approvals, mode

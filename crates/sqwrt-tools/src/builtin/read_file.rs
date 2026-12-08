@@ -3,7 +3,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sqwrt_llm::Image;
 
-use crate::{Risk, Tool, ToolContext, ToolOutput, truncate};
+use crate::{Risk, Tool, ToolContext, ToolOutput, parse, truncate};
 
 const DEFAULT_LIMIT: usize = 2000;
 const MAX_BYTES: usize = 100_000;
@@ -46,11 +46,11 @@ impl Tool for ReadFile {
 
     fn run<'a>(&'a self, input: Value, ctx: &'a ToolContext) -> BoxFuture<'a, ToolOutput> {
         Box::pin(async move {
-            let input: Input = match serde_json::from_value(input) {
+            let input: Input = match parse(input) {
                 Ok(i) => i,
-                Err(e) => return ToolOutput::err(format!("invalid input: {e}")),
+                Err(e) => return e,
             };
-            let path = ctx.cwd.join(&input.path);
+            let path = ctx.path(&input.path);
             // A file read is often a file about to be edited.
             if let Some(lsp) = &ctx.lsp {
                 lsp.warm(&path);

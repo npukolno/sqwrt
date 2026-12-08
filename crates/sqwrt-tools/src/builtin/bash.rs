@@ -9,7 +9,7 @@ use tokio::process::Command;
 
 use crate::platform::Shell;
 use crate::shells::Group;
-use crate::{Risk, Tool, ToolContext, ToolOutput, truncate_counting};
+use crate::{Risk, Tool, ToolContext, ToolOutput, parse, truncate_counting};
 
 const DEFAULT_TIMEOUT_SECS: u64 = 120;
 const MAX_TIMEOUT_SECS: u64 = 600;
@@ -86,9 +86,9 @@ impl Tool for Bash {
 
     fn run<'a>(&'a self, input: Value, ctx: &'a ToolContext) -> BoxFuture<'a, ToolOutput> {
         Box::pin(async move {
-            let input: Input = match serde_json::from_value(input) {
+            let input: Input = match parse(input) {
                 Ok(i) => i,
-                Err(e) => return ToolOutput::err(format!("invalid input: {e}")),
+                Err(e) => return e,
             };
             let secs = input.timeout_secs.unwrap_or(DEFAULT_TIMEOUT_SECS).min(MAX_TIMEOUT_SECS);
 
