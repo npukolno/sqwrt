@@ -113,7 +113,12 @@ async fn drive(
                 let why = reason.map(|r| format!("  ({r})")).unwrap_or_default();
                 eprint!("\n? allow {tool} {}{why}  [y]es / [a]lways / [N]o: ", brief(&input));
                 std::io::stderr().flush()?;
-                let answer = stdin.next_line().await?.unwrap_or_default();
+                let Some(answer) = stdin.next_line().await? else {
+                    // A pipe or a script that closed stdin cannot say yes: say why the call does not run.
+                    eprintln!("no\n[stdin is closed, so nobody can answer: denied. --yolo runs every call without asking]");
+                    session.ops.send(Op::Approval { call_id, decision: ApprovalDecision::Deny })?;
+                    continue;
+                };
                 let decision = match answer.trim() {
                     "y" | "Y" | "yes" => ApprovalDecision::Approve,
                     "a" | "A" | "always" => ApprovalDecision::ApproveForSession,
