@@ -7,17 +7,16 @@
 //! The project is per account and discovered on the first sign-in.
 
 use std::collections::HashMap;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
-use base64::Engine;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use sqwrt_llm::{ContentBlock, Effort, LlmError, Request, Role, StopReason, StreamEvent};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
+
+pub use crate::signin::TokenError;
+use crate::signin::{self, challenge, now, random};
 
 use crate::usage::{self, Limit, Usage};
 use crate::{ModelInfo, finish_tool_call};
@@ -146,7 +145,7 @@ impl std::fmt::Debug for GoogleToken {
 
 impl GoogleToken {
     pub fn expires_soon(&self) -> bool {
-        self.expires_at <= now() + REFRESH_AHEAD
+        signin::expires_soon(self.expires_at, REFRESH_AHEAD)
     }
 
     /// The subscription that pays, in words worth showing. Accounts signed in
@@ -157,16 +156,6 @@ impl GoogleToken {
             tier => tier,
         }
     }
-}
-
-fn now() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
-}
-
-fn random(n: usize) -> String {
-    let mut buf = vec![0u8; n];
-    getrandom::fill(&mut buf).expect("system randomness");
-    URL_SAFE_NO_PAD.encode(buf)
 }
 
 /// What the browser brought back.
@@ -189,14 +178,11 @@ pub struct Login {
 impl Login {
     /// Prepare a sign-in: a new account, or `again` to renew one.
     pub async fn start(again: Option<&GoogleToken>) -> Result<Self> {
-        let listener = match TcpListener::bind(("127.0.0.1", PORT)).await {
-            Ok(l) => l,
-            Err(_) => TcpListener::bind(("127.0.0.1", 0)).await.context("opening the local callback port")?,
-        };
+        let listener = signin::bind(&[PORT]).await?;
         let port = listener.local_addr()?.port();
         let redirect_uri = format!("http://127.0.0.1:{port}{CALLBACK}");
         let (state, verifier) = (random(24), random(48));
-        let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
+        let challenge = challenge(&verifier);
 
         let mut params = vec![
             ("client_id", CLIENT_ID.to_owned()),
@@ -213,9 +199,8 @@ impl Login {
         if let Some(t) = again {
             params.push(("login_hint", t.email.clone()));
         }
-        let query: Vec<String> = params.iter().map(|(k, v)| format!("{k}={}", encode(v))).collect();
         Ok(Self {
-            url: format!("{AUTHORIZE}?{}", query.join("&")),
+            url: format!("{AUTHORIZE}?{}", signin::query(&params)),
             listener,
             redirect_uri,
             state,
@@ -231,31 +216,7 @@ impl Login {
 
     /// Wait for the browser to come back to the loopback address.
     pub async fn callback(&self) -> Result<Callback> {
-        let wait = async {
-            loop {
-                let (mut sock, _) = self.listener.accept().await?;
-                let mut buf = vec![0u8; 8192];
-                let n = sock.read(&mut buf).await.unwrap_or(0);
-                let head = String::from_utf8_lossy(&buf[..n]).into_owned();
-                let target = head.split_whitespace().nth(1).unwrap_or("/").to_owned();
-                let Some(query) = target.strip_prefix(CALLBACK).map(|q| q.trim_start_matches('?').to_owned()) else {
-                    let _ = sock.write_all(b"HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n").await;
-                    continue;
-                };
-                let result = self.parse(&query);
-                let page = match &result {
-                    Ok(_) => "<h3>Signed in. You can close this tab and go back to sqwrt.</h3>".to_owned(),
-                    Err(e) => format!("<h3>Sign-in did not finish</h3><p>{}</p>", html(&format!("{e:#}"))),
-                };
-                let resp = format!(
-                    "HTTP/1.1 200 OK\r\ncontent-type: text/html; charset=utf-8\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{page}",
-                    page.len()
-                );
-                let _ = sock.write_all(resp.as_bytes()).await;
-                return result;
-            }
-        };
-        tokio::time::timeout(LOGIN_TIMEOUT, wait).await.context("the sign-in timed out")?
+        signin::callback(&self.listener, CALLBACK, LOGIN_TIMEOUT, |query| self.parse(query)).await
     }
 
     /// The URL the browser was sent to, pasted by hand when the browser runs
@@ -266,22 +227,7 @@ impl Login {
     }
 
     fn parse(&self, query: &str) -> Result<Callback> {
-        let params: HashMap<String, String> = query
-            .split('&')
-            .filter_map(|kv| kv.split_once('='))
-            .map(|(k, v)| (decode(k), decode(v)))
-            .collect();
-        if params.get("state") != Some(&self.state) {
-            bail!("the answer does not belong to this sign-in (state mismatch)");
-        }
-        if let Some(err) = params.get("error") {
-            if err == "access_denied" {
-                bail!("access was declined in the browser");
-            }
-            bail!("{err}: {}", params.get("error_description").map_or("", |d| d.as_str()));
-        }
-        let code = params.get("code").context("no authorization code in the answer")?.clone();
-        Ok(Callback { code })
+        Ok(Callback { code: signin::code(&signin::params(query), &self.state)? })
     }
 
     /// Exchange the code, find out who signed in and which project pays.
@@ -321,24 +267,6 @@ struct Tokens {
     access_token: String,
     refresh_token: Option<String>,
     expires_in: Option<u64>,
-}
-
-/// Why a token request failed.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum TokenError {
-    /// The refresh token is gone for good: sign in again.
-    SignInAgain(String),
-    /// Network trouble or a server error; the tokens may still be fine.
-    Temporary(String),
-}
-
-impl std::fmt::Display for TokenError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            TokenError::SignInAgain(why) => write!(f, "signed out ({why}); sign in again in /providers"),
-            TokenError::Temporary(why) => f.write_str(why),
-        }
-    }
 }
 
 async fn token_request(http: &reqwest::Client, form: &[(&str, &str)]) -> Result<Tokens, TokenError> {
@@ -698,9 +626,9 @@ pub(crate) fn body(req: &Request, project: &str) -> Value {
     }
 
     let mut contents = Vec::new();
-    for m in &req.messages {
+    for (role, blocks) in crate::merge_consecutive(&req.messages) {
         let mut parts = Vec::new();
-        for block in &m.content {
+        for block in blocks {
             match block {
                 ContentBlock::Text { text } => parts.push(json!({ "text": text })),
                 ContentBlock::ToolUse { name, input, .. } => {
@@ -730,7 +658,7 @@ pub(crate) fn body(req: &Request, project: &str) -> Value {
             continue;
         }
         contents.push(json!({
-            "role": match m.role { Role::User => "user", Role::Assistant => "model" },
+            "role": match role { Role::User => "user", Role::Assistant => "model" },
             "parts": parts,
         }));
     }
@@ -871,26 +799,21 @@ pub(crate) fn efforts(model: &str) -> &'static [Effort] {
 fn failure(err: &Value) -> LlmError {
     let code = err["status"].as_str().or(err["code"].as_str()).unwrap_or("error");
     let message = err["message"].as_str().unwrap_or("");
-    LlmError::Api { status: err["code"].as_u64().unwrap_or(200) as u16, body: format!("{code}: {message}") }
+    LlmError::Api { status: crate::stream_status(err), body: format!("{code}: {message}") }
 }
 
 pub(crate) fn parse(resp: reqwest::Response) -> futures::stream::BoxStream<'static, Result<StreamEvent, LlmError>> {
-    use eventsource_stream::Eventsource;
     use futures::StreamExt;
 
     Box::pin(async_stream::try_stream! {
-        let mut events = resp.bytes_stream().eventsource();
+        let mut events = crate::events(resp);
         let mut calls: Vec<(String, Value)> = Vec::new();
         let mut stop = StopReason::EndTurn;
         let mut usage: Option<sqwrt_llm::Tokens> = None;
         let mut finished = false;
 
         while let Some(ev) = events.next().await {
-            let ev = ev.map_err(|e| LlmError::Transport(e.to_string()))?;
-            if ev.data == "[DONE]" {
-                break;
-            }
-            let v: Value = serde_json::from_str(&ev.data).map_err(|e| LlmError::Decode(e.to_string()))?;
+            let crate::Sse::Event(_, v) = ev? else { break };
             if let Some(err) = v.get("error") {
                 Err::<(), _>(failure(err))?;
             }
@@ -988,44 +911,6 @@ pub fn explain(body: &str) -> Option<String> {
         return Some(format!("Google plan limit reached · see limits: {USAGE_URL}"));
     }
     None
-}
-
-fn encode(s: &str) -> String {
-    let mut out = String::new();
-    for b in s.bytes() {
-        match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(b as char),
-            _ => out.push_str(&format!("%{b:02X}")),
-        }
-    }
-    out
-}
-
-fn decode(s: &str) -> String {
-    let bytes = s.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        match bytes[i] {
-            b'+' => out.push(b' '),
-            b'%' if i + 2 < bytes.len() => {
-                match u8::from_str_radix(&s[i + 1..i + 3], 16) {
-                    Ok(b) => {
-                        out.push(b);
-                        i += 2;
-                    }
-                    Err(_) => out.push(b'%'),
-                }
-            }
-            b => out.push(b),
-        }
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
-fn html(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
 }
 
 #[cfg(test)]
@@ -1142,6 +1027,22 @@ mod tests {
         let cut = "data: {\"response\":{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"hi\"}]}}]}}\n\n";
         let events = crate::collect(parse(crate::sse(cut).await)).await;
         assert!(matches!(events.last(), Some(Err(e)) if e.starts_with("transport error")), "{events:?}");
+    }
+
+    #[tokio::test]
+    async fn an_exhausted_quota_inside_the_stream_is_a_429() {
+        let body = "data: {\"error\":{\"status\":\"RESOURCE_EXHAUSTED\",\"message\":\"Quota exceeded\"}}\n\n";
+        let events = crate::collect(parse(crate::sse(body).await)).await;
+        assert!(matches!(&events[..], [Err(e)] if e.starts_with("api error 429")), "{events:?}");
+    }
+
+    #[test]
+    fn roles_alternate_after_an_interrupted_turn() {
+        let req = Request { messages: vec![Message::user_text("first"), Message::user_text("again")], ..request() };
+        let contents = &body(&req, "p")["request"]["contents"];
+        assert_eq!(contents.as_array().unwrap().len(), 1, "{contents}");
+        assert_eq!(contents[0]["role"], "user");
+        assert_eq!(contents[0]["parts"], json!([{ "text": "first" }, { "text": "again" }]));
     }
 
     #[test]

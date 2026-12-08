@@ -11,8 +11,8 @@ use sqwrt_llm::{
 };
 use sqwrt_providers::chatgpt::{self, PlanToken};
 use sqwrt_providers::{Credentials, Pool, Protocol, ProviderConfig, Secret, Store, Strategy};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpListener;
+
+mod common;
 
 const SSE: &str = concat!(
     "data: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"reasoning\",\"id\":\"rs_1\",\"summary\":[],\"encrypted_content\":\"enc\"}}\n\n",
@@ -27,66 +27,33 @@ struct Seen {
     requests: Vec<(String, String, String)>,
 }
 
-async fn server(seen: Arc<Mutex<Seen>>) -> String {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    tokio::spawn(async move {
-        loop {
-            let (mut sock, _) = listener.accept().await.unwrap();
-            let seen = seen.clone();
-            tokio::spawn(async move {
-                let (path, auth, body) = read(&mut sock).await;
-                seen.lock().unwrap().requests.push((path.clone(), auth.clone(), body.clone()));
-                let json_resp = |status: &str, v: Value| {
-                    let b = v.to_string();
-                    format!("HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{b}", b.len())
-                };
-                let resp = match (path.as_str(), auth.as_str()) {
-                    ("/api/accounts/oauth/token", _) if body.contains("refresh_token=old-refresh") => json_resp(
-                        "200 OK",
-                        json!({ "access_token": "fresh", "refresh_token": "new-refresh", "expires_in": 3600, "scope": "openid chatgpt.tokens.use.direct" }),
-                    ),
-                    ("/api/accounts/oauth/token", _) => json_resp("400 Bad Request", json!({ "error": "refresh_token_reused" })),
-                    ("/v1/responses", "Bearer fresh") => {
-                        format!("HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\n\r\n{SSE}", SSE.len())
-                    }
-                    ("/v1/responses", "Bearer limited") => json_resp(
-                        "429 Too Many Requests",
-                        json!({ "error": { "code": "subscription_sharing_usage_limit_exceeded", "message": "limit" } }),
-                    ),
-                    ("/v1/responses", "Bearer spare") => json_resp("500 Internal Server Error", json!({})),
-                    _ => json_resp("401 Unauthorized", json!({ "detail": "no" })),
-                };
-                sock.write_all(resp.as_bytes()).await.unwrap();
-                sock.shutdown().await.ok();
-            });
-        }
-    });
-    format!("http://{addr}")
-}
-
-async fn read(sock: &mut tokio::net::TcpStream) -> (String, String, String) {
-    let mut buf = Vec::new();
-    let mut chunk = [0u8; 8192];
-    loop {
-        let n = sock.read(&mut chunk).await.unwrap();
-        buf.extend_from_slice(&chunk[..n]);
-        let text = String::from_utf8_lossy(&buf).into_owned();
-        if let Some((head, body)) = text.split_once("\r\n\r\n") {
-            let len = head
-                .lines()
-                .find_map(|l| l.to_lowercase().strip_prefix("content-length: ").map(|v| v.trim().parse::<usize>().unwrap()))
-                .unwrap_or(0);
-            if body.len() >= len || n == 0 {
-                let path = head.split_whitespace().nth(1).unwrap_or("").to_owned();
-                let auth = head
-                    .lines()
-                    .find_map(|l| l.split_once(": ").filter(|(k, _)| k.eq_ignore_ascii_case("authorization")).map(|(_, v)| v.to_owned()))
-                    .unwrap_or_default();
-                return (path, auth, body.to_owned());
+fn server(seen: Arc<Mutex<Seen>>) -> String {
+    common::serve(move |r| {
+        let (path, auth, body) = (r.target.clone(), r.header("authorization").to_owned(), r.body.clone());
+        seen.lock().unwrap().requests.push((path.clone(), auth.clone(), body.clone()));
+        match (path.as_str(), auth.as_str()) {
+            ("/api/accounts/oauth/token", _) if body.contains("refresh_token=old-refresh") => common::json(
+                200,
+                json!({ "access_token": "fresh", "refresh_token": "new-refresh", "expires_in": 3600, "scope": "openid chatgpt.tokens.use.direct" }),
+            ),
+            // Another process renews the same account first, saves
+            // what it got, and spends the refresh token.
+            ("/api/accounts/oauth/token", _) if body.contains("refresh_token=raced-refresh") => {
+                let mut creds = Credentials::default();
+                creds.set("chatgpt", "raced", Secret::ChatGpt(token("r@x", "fresh", "newer-refresh", u64::MAX / 2)));
+                store("raced").save_credentials(&creds).unwrap();
+                common::json(400, json!({ "error": "refresh_token_reused" }))
             }
+            ("/api/accounts/oauth/token", _) => common::json(400, json!({ "error": "refresh_token_reused" })),
+            ("/v1/responses", "Bearer fresh") => common::sse(SSE),
+            ("/v1/responses", "Bearer limited") => common::json(
+                429,
+                json!({ "error": { "code": "subscription_sharing_usage_limit_exceeded", "message": "limit" } }),
+            ),
+            ("/v1/responses", "Bearer spare") => common::json(500, json!({})),
+            _ => common::json(401, json!({ "detail": "no" })),
         }
-    }
+    })
 }
 
 fn token(email: &str, access: &str, refresh: &str, expires_at: u64) -> PlanToken {
@@ -102,8 +69,13 @@ fn token(email: &str, access: &str, refresh: &str, expires_at: u64) -> PlanToken
     }
 }
 
+/// Where the accounts of a pool whose first account is `first` are saved.
+fn store(first: &str) -> Store {
+    Store::at(std::env::temp_dir().join(format!("sqwrt-plan-{}-{first}", std::process::id())))
+}
+
 fn setup(base: &str, accounts: &[(&str, PlanToken)]) -> (Pool, Store) {
-    let store = Store::at(std::env::temp_dir().join(format!("sqwrt-plan-{}-{}", std::process::id(), accounts[0].0)));
+    let store = store(accounts[0].0);
     let mut creds = Credentials::default();
     for (label, t) in accounts {
         creds.set("chatgpt", label, Secret::ChatGpt(t.clone()));
@@ -148,7 +120,7 @@ fn request() -> Request {
 #[tokio::test]
 async fn plan_accounts_renew_save_and_stop_at_the_limit() {
     let seen = Arc::new(Mutex::new(Seen { requests: vec![] }));
-    let base = server(seen.clone()).await;
+    let base = server(seen.clone());
     chatgpt::use_auth_server_for_tests(base.clone());
 
     // An expired token is renewed first; the rotated refresh token is saved.
@@ -210,4 +182,12 @@ async fn plan_accounts_renew_save_and_stop_at_the_limit() {
     let (pool, _) = setup(&base, &[("gone", token("e@x", "revoked", "dead-refresh", far))]);
     let err = pool.stream(request()).next().await.unwrap().unwrap_err().to_string();
     assert!(err.contains("sign in again"), "{err}");
+
+    // Unless another sqwrt process renewed it at the same moment and spent
+    // the refresh token first: what it saved is used instead.
+    let (pool, store) = setup(&base, &[("raced", token("r@x", "stale", "raced-refresh", 0))]);
+    let first = pool.stream(request()).next().await.unwrap();
+    assert!(first.is_ok(), "the account stays signed in: {first:?}");
+    let Some(Secret::ChatGpt(kept)) = store.load_credentials().unwrap().get("chatgpt", "raced").cloned() else { panic!() };
+    assert_eq!(kept.refresh_token, "newer-refresh");
 }

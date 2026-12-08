@@ -3,13 +3,12 @@
 use std::collections::BTreeMap;
 
 use async_stream::try_stream;
-use eventsource_stream::Eventsource;
 use futures::StreamExt;
 use futures::stream::BoxStream;
 use sqwrt_llm::{ContentBlock, LlmError, Reasoning, ReasoningFormat, Request, Role, StopReason, StreamEvent, Tokens};
 use serde_json::{Value, json};
 
-use crate::finish_tool_call;
+use crate::{PartialCall, Sse};
 
 pub(crate) fn body(req: &Request) -> Value {
     let mut messages = Vec::new();
@@ -107,31 +106,22 @@ pub(crate) fn body(req: &Request) -> Value {
     body
 }
 
-#[derive(Default)]
-struct PartialCall {
-    id: String,
-    name: String,
-    args: String,
-}
-
 /// `model` is the one asked, recorded on the reasoning it returns.
 pub(crate) fn parse(resp: reqwest::Response, model: String) -> BoxStream<'static, Result<StreamEvent, LlmError>> {
     Box::pin(try_stream! {
-        let mut events = resp.bytes_stream().eventsource();
+        let mut events = crate::events(resp);
         let mut calls: BTreeMap<u64, PartialCall> = BTreeMap::new();
         let mut reasoning = String::new();
         let mut stop = StopReason::EndTurn;
         let mut finished = false;
 
         while let Some(ev) = events.next().await {
-            let ev = ev.map_err(|e| LlmError::Transport(e.to_string()))?;
-            if ev.data == "[DONE]" {
+            let Sse::Event(_, chunk) = ev? else {
                 finished = true;
                 break;
-            }
-            let chunk: Value = serde_json::from_str(&ev.data).map_err(|e| LlmError::Decode(e.to_string()))?;
+            };
             if let Some(err) = chunk.get("error") {
-                Err::<(), _>(LlmError::Api { status: 200, body: err.to_string() })?;
+                Err::<(), _>(LlmError::Api { status: crate::stream_status(err), body: err.to_string() })?;
             }
             if let Some(u) = chunk.get("usage").filter(|u| u.is_object()) {
                 yield StreamEvent::Usage(usage(u));
@@ -188,7 +178,7 @@ pub(crate) fn parse(resp: reqwest::Response, model: String) -> BoxStream<'static
             });
         }
         for (index, call) in calls {
-            yield finish_tool_call(call.id, call.name, &call.args, index);
+            yield call.finish(index);
         }
         yield StreamEvent::Done { stop };
     })
@@ -329,6 +319,13 @@ mod tests {
         assert_eq!(events[0], Ok(StreamEvent::TextDelta("hal".into())));
         assert!(matches!(&events[1], Err(e) if e.starts_with("transport error")));
         assert_eq!(events.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_rate_limit_inside_the_stream_is_a_429() {
+        let body = "data: {\"error\":{\"message\":\"Rate limit reached\",\"type\":\"rate_limit_exceeded\"}}\n\n";
+        let events = crate::collect(parse(crate::sse(body).await, "m".into())).await;
+        assert!(matches!(&events[..], [Err(e)] if e.starts_with("api error 429")), "{events:?}");
     }
 
     #[test]

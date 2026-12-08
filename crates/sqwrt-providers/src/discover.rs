@@ -77,26 +77,15 @@ pub async fn list_models(
         Protocol::Anthropic => format!("{base_url}/models?limit=1000"),
         Protocol::Google | Protocol::Gemini | Protocol::Kiro | Protocol::Acp => unreachable!("handled above"),
     };
-    let resp = authorize(client.get(url), protocol, key)
-        .send()
-        .await
-        .map_err(|e| LlmError::Transport(e.to_string()))?;
-
-    let status = resp.status();
-    let text = resp.text().await.map_err(|e| LlmError::Transport(e.to_string()))?;
-    if !status.is_success() {
-        return Err(LlmError::Api { status: status.as_u16(), body: snippet(&text) });
-    }
-    parse_models(&text)
+    models_in(&crate::usage::fetch(authorize(client.get(url), protocol, key)).await?)
 }
 
 /// Both protocols answer `{"data": [{"id": …}, …]}`; Anthropic adds
 /// `display_name`, OpenRouter adds `name`. ollama's native API uses `models`,
 /// and so does a ChatGPT plan, with `slug` and a `visibility` to honour.
-pub(crate) fn parse_models(text: &str) -> Result<Vec<ModelInfo>, LlmError> {
-    let v: Value = serde_json::from_str(text).map_err(|_| LlmError::Decode(format!("not JSON: {}", snippet(text))))?;
+pub(crate) fn models_in(v: &Value) -> Result<Vec<ModelInfo>, LlmError> {
     let Some(items) = v["data"].as_array().or_else(|| v["models"].as_array()) else {
-        return Err(LlmError::Decode(format!("no model list in response: {}", snippet(text))));
+        return Err(LlmError::Decode(format!("no model list in response: {}", snippet(&v.to_string()))));
     };
     let mut models: Vec<ModelInfo> = items
         .iter()
@@ -204,6 +193,12 @@ fn snippet(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The models of a list's text; text that is not JSON is no list.
+    fn parse_models(text: &str) -> Result<Vec<ModelInfo>, LlmError> {
+        let v = serde_json::from_str(text).map_err(|_| LlmError::Decode(format!("not JSON: {text}")))?;
+        models_in(&v)
+    }
 
     #[test]
     fn parses_openai_anthropic_and_openrouter_lists() {

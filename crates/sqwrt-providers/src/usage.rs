@@ -51,11 +51,18 @@ impl Limit {
 
 /// A request's answer as JSON: a usage request's, a model list's.
 pub(crate) async fn fetch(rb: reqwest::RequestBuilder) -> Result<Value, LlmError> {
+    fetch_with(rb, |_| None).await
+}
+
+/// The same, with what `explain` makes of a refusal in place of its body
+/// when it knows the error.
+pub(crate) async fn fetch_with(rb: reqwest::RequestBuilder, explain: fn(&str) -> Option<String>) -> Result<Value, LlmError> {
     let resp = rb.send().await.map_err(|e| LlmError::Transport(e.to_string()))?;
     let status = resp.status();
     let text = resp.text().await.map_err(|e| LlmError::Transport(e.to_string()))?;
     if !status.is_success() {
-        return Err(LlmError::Api { status: status.as_u16(), body: text.chars().take(300).collect() });
+        let body = explain(&text).unwrap_or_else(|| text.chars().take(300).collect());
+        return Err(LlmError::Api { status: status.as_u16(), body });
     }
     serde_json::from_str(&text).map_err(|_| LlmError::Decode(format!("not JSON: {}", text.chars().take(200).collect::<String>())))
 }

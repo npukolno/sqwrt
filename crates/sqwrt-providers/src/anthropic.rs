@@ -3,22 +3,21 @@
 use std::collections::HashMap;
 
 use async_stream::try_stream;
-use eventsource_stream::Eventsource;
 use futures::StreamExt;
 use futures::stream::BoxStream;
 use sqwrt_llm::{
-    ContentBlock, LlmError, Message, Reasoning, ReasoningFormat, Request, Source, StopReason, StreamEvent, Tokens,
+    ContentBlock, LlmError, Reasoning, ReasoningFormat, Request, Source, StopReason, StreamEvent, Tokens,
 };
 use serde_json::{Value, json};
 
-use crate::finish_tool_call;
+use crate::{PartialCall, Sse, merge_consecutive};
 
 pub(crate) fn body(req: &Request) -> Value {
     let messages: Vec<Value> = merge_consecutive(&req.messages)
-        .iter()
-        .filter_map(|m| {
-            let content: Vec<Value> = m.content.iter().filter_map(|b| block(b, &req.model)).collect();
-            (!content.is_empty()).then(|| json!({ "role": m.role, "content": content }))
+        .into_iter()
+        .filter_map(|(role, blocks)| {
+            let content: Vec<Value> = blocks.into_iter().filter_map(|b| block(b, &req.model)).collect();
+            (!content.is_empty()).then(|| json!({ "role": role, "content": content }))
         })
         .collect();
     // Automatic caching puts the breakpoint on the last block and moves it
@@ -75,28 +74,10 @@ fn block(b: &ContentBlock, model: &str) -> Option<Value> {
     })
 }
 
-/// Roles must alternate; an interrupted turn can leave two user messages in a row.
-fn merge_consecutive(messages: &[Message]) -> Vec<Message> {
-    let mut out: Vec<Message> = Vec::with_capacity(messages.len());
-    for m in messages {
-        match out.last_mut() {
-            Some(prev) if prev.role == m.role => prev.content.extend(m.content.iter().cloned()),
-            _ => out.push(m.clone()),
-        }
-    }
-    out
-}
-
-struct PartialCall {
-    id: String,
-    name: String,
-    args: String,
-}
-
 /// `model` is the one asked, recorded on the thinking it returns.
 pub(crate) fn parse(resp: reqwest::Response, model: String) -> BoxStream<'static, Result<StreamEvent, LlmError>> {
     Box::pin(try_stream! {
-        let mut events = resp.bytes_stream().eventsource();
+        let mut events = crate::events(resp);
         let mut calls: HashMap<u64, PartialCall> = HashMap::new();
         let mut thinking: HashMap<u64, Reasoning> = HashMap::new();
         let mut stop = StopReason::EndTurn;
@@ -104,11 +85,10 @@ pub(crate) fn parse(resp: reqwest::Response, model: String) -> BoxStream<'static
         let mut stopped = false;
 
         while let Some(ev) = events.next().await {
-            let ev = ev.map_err(|e| LlmError::Transport(e.to_string()))?;
-            let v: Value = serde_json::from_str(&ev.data).map_err(|e| LlmError::Decode(e.to_string()))?;
+            let Sse::Event(name, v) = ev? else { break };
             let index = v["index"].as_u64().unwrap_or(0);
 
-            match v["type"].as_str().unwrap_or(&ev.event) {
+            match v["type"].as_str().unwrap_or(&name) {
                 "content_block_start" => {
                     let block = &v["content_block"];
                     let text = |k: &str| block[k].as_str().unwrap_or_default().to_owned();
@@ -185,7 +165,7 @@ pub(crate) fn parse(resp: reqwest::Response, model: String) -> BoxStream<'static
                 }
                 "content_block_stop" => {
                     if let Some(call) = calls.remove(&index) {
-                        yield finish_tool_call(call.id, call.name, &call.args, index);
+                        yield call.finish(index);
                     }
                     if let Some(r) = thinking.remove(&index) {
                         yield StreamEvent::Reasoning(r);
@@ -209,7 +189,7 @@ pub(crate) fn parse(resp: reqwest::Response, model: String) -> BoxStream<'static
                     stopped = true;
                     break;
                 }
-                "error" => Err::<(), _>(LlmError::Api { status: 200, body: v["error"].to_string() })?,
+                "error" => Err::<(), _>(LlmError::Api { status: crate::stream_status(&v["error"]), body: v["error"].to_string() })?,
                 _ => {} // ping
             }
         }
@@ -250,7 +230,7 @@ fn read_usage(u: &Value, usage: &mut Tokens) {
 
 #[cfg(test)]
 mod tests {
-    use sqwrt_llm::{Role, ToolSpec};
+    use sqwrt_llm::{Message, Role, ToolSpec};
 
     use super::*;
     use crate::{collect, sse};
@@ -365,6 +345,13 @@ mod tests {
         "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":2}\n\n",
         "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":7}}\n\n",
     );
+
+    #[tokio::test]
+    async fn an_overload_inside_the_stream_keeps_its_status() {
+        let body = "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}\n\n";
+        let events = collect(parse(sse(body).await, "claude-x".into())).await;
+        assert!(matches!(&events[..], [Err(e)] if e.starts_with("api error 529")), "{events:?}");
+    }
 
     #[tokio::test]
     async fn parses_thinking_redacted_thinking_and_cache_usage() {
