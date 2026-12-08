@@ -253,7 +253,7 @@ fn history(app: &App, s: &Screen) -> Page {
                 0 => String::new(),
                 t => format!(" · {} tokens", super::side::tokens(t)),
             };
-            Row::new(Target::Session(s.id), vec![Cell::Name(s.title.clone())]).tag(format!("{n}{spent} · {}", crate::sessions::ago(s.modified)))
+            Row::new(Target::Session(s.id), vec![Cell::Name(s.title.clone())]).tag(format!("{n}{spent} · {}", crate::text::ago(s.modified)))
         })
         .collect();
     Page {
@@ -295,7 +295,7 @@ fn memory(app: &App) -> Page {
         .collect();
 
     let data = app.trail();
-    let now = crate::trail::now();
+    let now = crate::text::now();
     let top = |ws: &mut dyn Iterator<Item = f64>| ws.fold(0.0, f64::max);
     let top_file = top(&mut data.files.iter().map(|f| f.weight_at(now)));
     let top_end = top(&mut data.dead_ends.iter().map(|d| d.weight_at(now)));
@@ -348,7 +348,7 @@ fn subagents(app: &App) -> Page {
                 ToolState::Running => (Span::styled(spinner(app.sqwrtik.tick), theme::fg(ACCENT)), "at work"),
             };
             let uses = if calls == 1 { "1 tool use".to_owned() } else { format!("{calls} tool uses") };
-            Row::new(Target::Task(i), vec![Cell::Name(crate::run::brief(input))]).lead(vec![glyph, Span::raw(" ")]).tag(format!("{said} · {uses}"))
+            Row::new(Target::Task(i), vec![Cell::Name(crate::front::brief(input))]).lead(vec![glyph, Span::raw(" ")]).tag(format!("{said} · {uses}"))
         })
         .collect();
     Page {
@@ -463,7 +463,7 @@ fn detail(app: &App, s: &Screen, target: &Target, width: usize) -> Vec<Line<'sta
             Some(EntryKind::Tool { output, state: ToolState::Done { .. }, .. }) => wrapped(output.clone(), theme::fg(MUTED), DETAIL_LINES),
             Some(EntryKind::Tool { call_id, .. }) => {
                 let last = app.entries.iter().rev().find_map(|e| match &e.kind {
-                    EntryKind::Tool { tool, input, owner: Some(o), .. } if o == call_id => Some(format!("{tool}  {}", crate::run::brief(input))),
+                    EntryKind::Tool { tool, input, owner: Some(o), .. } if o == call_id => Some(format!("{tool}  {}", crate::front::brief(input))),
                     _ => None,
                 });
                 last.map_or(Vec::new(), |l| vec![plain(l)])
@@ -480,7 +480,7 @@ fn detail(app: &App, s: &Screen, target: &Target, width: usize) -> Vec<Line<'sta
         Target::Fact(scope, fact) if fact.width() + scope.name().width() + 6 > width => wrapped(fact.clone(), theme::fg(MUTED), DETAIL_LINES),
         Target::Fact(..) => Vec::new(),
         Target::File(path) => {
-            let now = crate::trail::now();
+            let now = crate::text::now();
             app.trail().files.iter().find(|f| f.path == *path).map_or(Vec::new(), |f| vec![plain(format!("{} · last {}", f.path, age(now, f.at)))])
         }
         Target::DeadEnd(kind, what) => app.trail().dead_ends.iter().find(|d| d.kind == *kind && d.what == *what).map_or(Vec::new(), |d| {

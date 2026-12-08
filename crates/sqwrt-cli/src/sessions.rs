@@ -21,9 +21,6 @@ use sqwrt_llm::{ContentBlock, Message, Role, Tokens};
 use sqwrt_protocol::SessionId;
 
 use crate::text::now;
-// Where the resume tab (tui/tabs.rs) still looks for it; the rest of the
-// TUI uses crate::text.
-pub use crate::text::ago;
 
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]

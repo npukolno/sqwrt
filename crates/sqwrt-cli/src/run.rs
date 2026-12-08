@@ -14,8 +14,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 use crate::agent::{self, StoreResolver};
 use crate::front::{Family, Whose, question, title};
 
-/// The task tab reads a call the way the line mode tells it.
-pub(crate) use crate::front::brief;
+use crate::front::brief;
 
 const MCP_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 
