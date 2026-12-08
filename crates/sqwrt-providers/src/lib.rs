@@ -124,6 +124,20 @@ fn explain(body: &str, signed_in: bool) -> Option<String> {
     signed_in.then(plan).flatten().or_else(|| google::explain(body)).or_else(|| kiro::explain(body))
 }
 
+/// The conversation in turns whose roles alternate, as Anthropic and
+/// Gemini insist: an interrupted turn can leave two user messages in a
+/// row, and they go as one. The blocks are borrowed, not copied.
+fn merge_consecutive(messages: &[sqwrt_llm::Message]) -> Vec<(sqwrt_llm::Role, Vec<&sqwrt_llm::ContentBlock>)> {
+    let mut out: Vec<(sqwrt_llm::Role, Vec<&sqwrt_llm::ContentBlock>)> = Vec::with_capacity(messages.len());
+    for m in messages {
+        match out.last_mut() {
+            Some((role, blocks)) if *role == m.role => blocks.extend(&m.content),
+            _ => out.push((m.role, m.content.iter().collect())),
+        }
+    }
+    out
+}
+
 /// Assemble a streamed tool call. Malformed JSON is passed through as a string
 /// so the tool reports a readable input error to the model instead of the
 /// whole turn failing.

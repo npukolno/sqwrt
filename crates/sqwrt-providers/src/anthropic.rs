@@ -6,18 +6,18 @@ use async_stream::try_stream;
 use futures::StreamExt;
 use futures::stream::BoxStream;
 use sqwrt_llm::{
-    ContentBlock, LlmError, Message, Reasoning, ReasoningFormat, Request, Source, StopReason, StreamEvent, Tokens,
+    ContentBlock, LlmError, Reasoning, ReasoningFormat, Request, Source, StopReason, StreamEvent, Tokens,
 };
 use serde_json::{Value, json};
 
-use crate::{PartialCall, Sse};
+use crate::{PartialCall, Sse, merge_consecutive};
 
 pub(crate) fn body(req: &Request) -> Value {
     let messages: Vec<Value> = merge_consecutive(&req.messages)
-        .iter()
-        .filter_map(|m| {
-            let content: Vec<Value> = m.content.iter().filter_map(|b| block(b, &req.model)).collect();
-            (!content.is_empty()).then(|| json!({ "role": m.role, "content": content }))
+        .into_iter()
+        .filter_map(|(role, blocks)| {
+            let content: Vec<Value> = blocks.into_iter().filter_map(|b| block(b, &req.model)).collect();
+            (!content.is_empty()).then(|| json!({ "role": role, "content": content }))
         })
         .collect();
     // Automatic caching puts the breakpoint on the last block and moves it
@@ -72,18 +72,6 @@ fn block(b: &ContentBlock, model: &str) -> Option<Value> {
             json!({ "type": "image", "source": { "type": "base64", "media_type": i.media_type, "data": i.data } })
         }
     })
-}
-
-/// Roles must alternate; an interrupted turn can leave two user messages in a row.
-fn merge_consecutive(messages: &[Message]) -> Vec<Message> {
-    let mut out: Vec<Message> = Vec::with_capacity(messages.len());
-    for m in messages {
-        match out.last_mut() {
-            Some(prev) if prev.role == m.role => prev.content.extend(m.content.iter().cloned()),
-            _ => out.push(m.clone()),
-        }
-    }
-    out
 }
 
 /// `model` is the one asked, recorded on the thinking it returns.
@@ -242,7 +230,7 @@ fn read_usage(u: &Value, usage: &mut Tokens) {
 
 #[cfg(test)]
 mod tests {
-    use sqwrt_llm::{Role, ToolSpec};
+    use sqwrt_llm::{Message, Role, ToolSpec};
 
     use super::*;
     use crate::{collect, sse};

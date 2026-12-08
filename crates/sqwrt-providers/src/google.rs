@@ -626,9 +626,9 @@ pub(crate) fn body(req: &Request, project: &str) -> Value {
     }
 
     let mut contents = Vec::new();
-    for m in &req.messages {
+    for (role, blocks) in crate::merge_consecutive(&req.messages) {
         let mut parts = Vec::new();
-        for block in &m.content {
+        for block in blocks {
             match block {
                 ContentBlock::Text { text } => parts.push(json!({ "text": text })),
                 ContentBlock::ToolUse { name, input, .. } => {
@@ -658,7 +658,7 @@ pub(crate) fn body(req: &Request, project: &str) -> Value {
             continue;
         }
         contents.push(json!({
-            "role": match m.role { Role::User => "user", Role::Assistant => "model" },
+            "role": match role { Role::User => "user", Role::Assistant => "model" },
             "parts": parts,
         }));
     }
@@ -1034,6 +1034,15 @@ mod tests {
         let body = "data: {\"error\":{\"status\":\"RESOURCE_EXHAUSTED\",\"message\":\"Quota exceeded\"}}\n\n";
         let events = crate::collect(parse(crate::sse(body).await)).await;
         assert!(matches!(&events[..], [Err(e)] if e.starts_with("api error 429")), "{events:?}");
+    }
+
+    #[test]
+    fn roles_alternate_after_an_interrupted_turn() {
+        let req = Request { messages: vec![Message::user_text("first"), Message::user_text("again")], ..request() };
+        let contents = &body(&req, "p")["request"]["contents"];
+        assert_eq!(contents.as_array().unwrap().len(), 1, "{contents}");
+        assert_eq!(contents[0]["role"], "user");
+        assert_eq!(contents[0]["parts"], json!([{ "text": "first" }, { "text": "again" }]));
     }
 
     #[test]
