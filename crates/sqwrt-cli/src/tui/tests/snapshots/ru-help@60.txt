@@ -4,20 +4,20 @@
   │  Команды   Клавиши                                   │
   │                                                      │
   │                                                      │
-  │  › /model      switch model                          │
-  │    /effort     how hard the model thinks (ctrl+t)    │
-  │    /providers  add and manage providers              │
-  │    /resume     pick up a past session from this fo…  │
-  │    /new        start a fresh session                 │
-  │    /compact    summarize the conversation to free …  │
-  │    /expand     show full tool output (ctrl+o)        │
-  │    /help       keys and commands                     │
-  │    /memory     instructions and remembered facts     │
-  │    /trail      files the agent worked with and wha…  │
-  │    /skills     skills this folder can use            │
-  │    /agents     subagents the model can hand work to  │
-  │    ↓ ещё 11                                          │
-  │  a unique beginning is enough: /mo is /model         │
+  │  › /model      сменить модель                        │
+  │    /effort     насколько усердно думает модель (ct…  │
+  │    /providers  добавить провайдеров и управлять ими  │
+  │    /resume     продолжить прошлую сессию в этой па…  │
+  │    /new        начать новую сессию                   │
+  │    /compact    сжать разговор, чтобы освободить ко…  │
+  │    /expand     показать полный вывод инструментов …  │
+  │    /help       клавиши и команды                     │
+  │    /memory     инструкции и запомненные факты        │
+  │    /trail      файлы, с которыми работал агент, и …  │
+  │    /skills     скиллы, доступные в этой папке        │
+  │    /agents     субагенты, которым модель может пор…  │
+  │    ↓ ещё 12                                          │
+  │  хватит уникального начала: /mo — это /model         │
  ╭│  enter запустить · f фильтр · ← → вкладки            │╮
  ││                                                      ││
  ╰╰──────────────────────────────────────────────────────╯╯

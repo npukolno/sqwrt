@@ -9,14 +9,14 @@
 
 
  ╭ команды ───────────────────────────────────────────────╮
- │ › /model       switch model                            │
- │   /effort      how hard the model thinks (ctrl+t)      │
- │   /providers   add and manage providers                │
- │   /resume      pick up a past session from this folder │
- │   /new         start a fresh session                   │
- │   /compact     summarize the conversation to free con… │
- │   /expand      show full tool output (ctrl+o)          │
- │   /help        keys and commands                       │
+ │ › /model       сменить модель                          │
+ │   /effort      насколько усердно думает модель (ctrl+… │
+ │   /providers   добавить провайдеров и управлять ими    │
+ │   /resume      продолжить прошлую сессию в этой папке  │
+ │   /new         начать новую сессию                     │
+ │   /compact     сжать разговор, чтобы освободить конте… │
+ │   /expand      показать полный вывод инструментов (ct… │
+ │   /help        клавиши и команды                       │
  ╰────────── ↑↓ выбрать · enter запустить · tab дополнить ╯
  ╭────────────────────────────────────────────────────────╮
  │ › /                                                    │

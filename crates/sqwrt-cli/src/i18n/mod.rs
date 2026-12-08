@@ -128,7 +128,8 @@ fn table() -> &'static Table {
         let mut templates = Vec::new();
         for &(en, ru) in ru::TABLES.iter().flat_map(|t| t.iter()) {
             whole.insert(en, ru);
-            if en.contains("{}") {
+            // A plural's three forms are for `plural`, not for matching.
+            if en.contains("{}") && !ru.contains('|') {
                 templates.push((en.split("{}").collect::<Vec<_>>(), ru));
             }
         }

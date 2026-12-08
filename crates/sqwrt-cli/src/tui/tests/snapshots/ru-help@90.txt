@@ -5,24 +5,24 @@
          │  Команды   Клавиши                                                   │
   or/clau│                                                                      │
   /help —│                                                                      │
-         │  › /model      switch model                                          │
-         │    /effort     how hard the model thinks (ctrl+t)                    │
-         │    /providers  add and manage providers                              │
-         │    /resume     pick up a past session from this folder               │
-         │    /new        start a fresh session                                 │
-         │    /compact    summarize the conversation to free context            │
-         │    /expand     show full tool output (ctrl+o)                        │
-         │    /help       keys and commands                                     │
-         │    /memory     instructions and remembered facts                     │
-         │    /trail      files the agent worked with and what failed           │
-         │    /skills     skills this folder can use                            │
-         │    /agents     subagents the model can hand work to                  │
-         │    /mcp        MCP servers and their tools                           │
-         │    /hooks      commands run at points of the agent loop              │
-         │    /discover   find skills and MCP servers, and install them         │
-         │    /rewind     go back to before a prompt: conversation, files or …  │
-         │    ↓ ещё 7                                                           │
-         │  a unique beginning is enough: /mo is /model                         │
+         │  › /model      сменить модель                                        │
+         │    /effort     насколько усердно думает модель (ctrl+t)              │
+         │    /providers  добавить провайдеров и управлять ими                  │
+         │    /resume     продолжить прошлую сессию в этой папке                │
+         │    /new        начать новую сессию                                   │
+         │    /compact    сжать разговор, чтобы освободить контекст             │
+         │    /expand     показать полный вывод инструментов (ctrl+o)           │
+         │    /help       клавиши и команды                                     │
+         │    /memory     инструкции и запомненные факты                        │
+         │    /trail      файлы, с которыми работал агент, и неудачи            │
+         │    /skills     скиллы, доступные в этой папке                        │
+         │    /agents     субагенты, которым модель может поручить работу       │
+         │    /mcp        MCP-серверы и их инструменты                          │
+         │    /hooks      команды на этапах цикла агента                        │
+         │    /discover   найти и установить скиллы и MCP-серверы               │
+         │    /rewind     откат к моменту до запроса: разговор, файлы или всё   │
+         │    ↓ ещё 8                                                           │
+         │  хватит уникального начала: /mo — это /model                         │
          │  enter запустить · f фильтр · ← → вкладки · esc закрыть              │
  ╭───────│                                                                      │───────╮
  │ › спро╰──────────────────────────────────────────────────────────────────────╯       │

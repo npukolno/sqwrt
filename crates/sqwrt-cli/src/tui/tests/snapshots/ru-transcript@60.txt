@@ -1,11 +1,10 @@
   › why does the build fail?
-        end  1 вызов
 
     ⣾ script  return tools.read_file{ path = 'Cargo.toml' }
-        (esc — отменить)  1 вызов
+        (esc — отменить)  1 вызов инструмента
       ⎿ ✓ read_file  Cargo.toml
 
-    connection dropped · retrying 2/5 · 403 Forbidden:
+    соединение прервалось · повтор 2/5 · 403 Forbidden:
     TOS_VIOLATION: This account is not allowed.  ctrl+o —
     показать всё
 
@@ -13,6 +12,7 @@
     allowed.  ×2  ctrl+o — показать всё
 
     ⣾ task  explore · find auth  (esc — отменить)  2 вызова
+        инструментов
       ⎿ ✓ grep  login
       ⎿ ⣾ read_file  src/auth.rs  (esc — отменить)
 

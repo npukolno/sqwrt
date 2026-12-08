@@ -8,7 +8,7 @@
 
     ? edit_file  src/main.rs
 
- ╭ allow edit_file? ──────────────────────────────────────╮
+ ╭ разрешить edit_file? ──────────────────────────────────╮
  │ src/main.rs                                            │
  │ - fn main() {}                                         │
  │ + fn main() {                                          │
