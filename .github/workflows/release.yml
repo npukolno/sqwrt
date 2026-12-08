@@ -1,0 +1,151 @@
+name: release
+
+# A tag vX.Y.Z builds sqwrt for every platform and publishes the archives as
+# that tag's GitHub Release. Run by hand, it builds the same archives and
+# keeps them as the run's artifacts, publishing nothing.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: version
+        name: The tag is the workspace's version
+        shell: bash
+        run: |
+          version=$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)
+          if [ -z "$version" ]; then
+            echo "::error file=Cargo.toml::no version in [workspace.package]"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error file=Cargo.toml::tag $GITHUB_REF_NAME does not match version $version in Cargo.toml"
+            exit 1
+          fi
+          echo "version $version"
+      - name: Cargo.lock has the version too
+        run: cargo metadata --locked --format-version 1 > /dev/null
+
+  build:
+    needs: version
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: x86_64-unknown-linux-musl, os: ubuntu-24.04 }
+          - { target: aarch64-unknown-linux-musl, os: ubuntu-24.04-arm }
+          # Both Macs build on Apple silicon; Apple's toolchain targets Intel too.
+          - { target: aarch64-apple-darwin, os: macos-15 }
+          - { target: x86_64-apple-darwin, os: macos-15, cross: true }
+          - { target: x86_64-pc-windows-msvc, os: windows-2025 }
+    runs-on: ${{ matrix.os }}
+    env:
+      TARGET: ${{ matrix.target }}
+      # Static binaries: musl links everything in, and on Windows the C
+      # runtime is built in so that no Visual C++ redistributable is needed.
+      CC_x86_64_unknown_linux_musl: musl-gcc
+      CC_aarch64_unknown_linux_musl: musl-gcc
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - if: contains(matrix.target, 'musl')
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - run: rustup toolchain install stable --profile minimal --target "$TARGET" && rustup default stable
+      - run: cargo build --release --locked -p sqwrt-cli --target "$TARGET"
+      - name: Package
+        run: |
+          exe=sqwrt
+          case "$TARGET" in *windows*) exe=sqwrt.exe ;; esac
+          bin="target/$TARGET/release/$exe"
+          case "$TARGET" in
+            *musl*)
+              file "$bin"
+              file "$bin" | grep -Eq 'statically linked|static-pie linked' || { echo "::error::$bin is not static"; exit 1; }
+              ;;
+          esac
+          if [ "${{ matrix.cross }}" != true ]; then
+            "$bin" --version
+          fi
+          name="sqwrt-$TARGET"
+          mkdir -p "dist/$name"
+          cp "$bin" LICENSE-MIT LICENSE-APACHE README.md "dist/$name/"
+          cd dist
+          case "$TARGET" in
+            *windows*) asset="$name.zip"; 7z a -tzip "$asset" "$name" > /dev/null ;;
+            *) asset="$name.tar.gz"; tar -czf "$asset" "$name" ;;
+          esac
+          if command -v sha256sum > /dev/null; then sum=$(sha256sum "$asset"); else sum=$(shasum -a 256 "$asset"); fi
+          printf '%s  %s\n' "${sum%% *}" "$asset" > "$asset.sha256"
+          cat "$asset.sha256"
+          ls -l "$asset"
+          echo "ASSET=$asset" >> "$GITHUB_ENV"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sqwrt-${{ matrix.target }}
+          path: |
+            dist/${{ env.ASSET }}
+            dist/${{ env.ASSET }}.sha256
+          if-no-files-found: error
+
+  publish:
+    needs: [version, build]
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          pattern: sqwrt-*
+          merge-multiple: true
+      - name: Release notes
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          # The section of CHANGELOG.md whose heading names the version:
+          # "## 1.2.0", "## v1.2.0" or "## [1.2.0] - 2025-01-31".
+          if [ -f CHANGELOG.md ]; then
+            awk -v version="$VERSION" '
+              /^## / {
+                if (found) exit
+                name = $2
+                gsub(/[][]/, "", name)
+                sub(/^v/, "", name)
+                found = name == version
+                next
+              }
+              found
+            ' CHANGELOG.md > notes.md
+          fi
+          touch notes.md
+          cat notes.md
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          ls -l dist
+          set -- --title "$TAG" --verify-tag
+          if grep -q '[^[:space:]]' notes.md; then
+            set -- "$@" --notes-file notes.md
+          else
+            set -- "$@" --generate-notes
+          fi
+          case "$TAG" in *-*) set -- "$@" --prerelease ;; esac
+          gh release create "$TAG" "$@" dist/*

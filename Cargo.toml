@@ -50,3 +50,10 @@ toml = "0.8"
 unicode-segmentation = "1.13"
 unicode-width = "0.2"
 uuid = { version = "1", features = ["v4", "v7", "serde"] }
+
+# What a release build ships: smaller and faster, no symbols. Panics still
+# unwind, as in a debug build.
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
