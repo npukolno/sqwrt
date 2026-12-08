@@ -27,7 +27,7 @@ use sqwrt_protocol::SessionId;
 use tokio::io::AsyncWriteExt;
 
 use crate::sessions::project_dir;
-use crate::trust::{Kind, Trust};
+use crate::trust::{Kind, Trust, project_root};
 
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(60);
 const EVENTS: [&str; 7] =
@@ -111,7 +111,7 @@ pub struct HookRunner {
 
 impl HookRunner {
     pub fn load(home: &Path, cwd: &Path) -> Self {
-        let root = cwd.ancestors().find(|d| d.join(".git").exists()).unwrap_or(cwd).to_owned();
+        let root = project_root(cwd).to_owned();
         let runner = Self { home: home.to_owned(), cwd: cwd.to_owned(), root, loaded: RwLock::default() };
         runner.reload();
         runner

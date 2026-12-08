@@ -50,7 +50,7 @@ pub fn discover(home: &Path, cwd: &Path) -> Vec<AgentDef> {
 }
 
 fn discover_in(home: &Path, cwd: &Path, user_home: Option<PathBuf>) -> Vec<AgentDef> {
-    let root = cwd.ancestors().find(|d| d.join(".git").exists()).unwrap_or(cwd);
+    let root = crate::trust::project_root(cwd);
     let mut places: Vec<(PathBuf, &'static str)> = Vec::new();
     if let Some(h) = &user_home {
         places.push((h.join(".claude/agents"), "claude"));
