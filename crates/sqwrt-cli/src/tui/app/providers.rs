@@ -1,6 +1,7 @@
 //! The providers dialog: adding, signing in and out, keys and model lists.
 
 use super::*;
+use crate::signin::Progress;
 
 impl App {
     pub fn on_bg(&mut self, bg: Bg) {
@@ -160,31 +161,17 @@ impl App {
         self.cancel_sign_in();
         let previous = again.as_deref().and_then(|l| crate::signin::saved(&self.store, &provider, l));
         let (store, tx) = (self.store.clone(), self.bg_tx.clone());
-        let (paste_tx, mut pasted) = tokio::sync::mpsc::unbounded_channel::<String>();
+        let (paste_tx, pasted) = tokio::sync::mpsc::unbounded_channel::<String>();
         let who = provider.clone();
         let task = tokio::spawn(async move {
-            let run = async {
-                let login = crate::signin::Pending::start(&who, store.dir(), previous.as_ref()).await?;
-                let _ = tx.send(Bg::SignInUrl {
-                    url: login.url().to_owned(),
-                    code: login.user_code().map(str::to_owned),
-                    polls: login.polls(),
-                    paste_only: login.wants_paste(),
+            let told = tx.clone();
+            let progress = move |p| {
+                let _ = told.send(match p {
+                    Progress::Url { url, code, polls, paste_only } => Bg::SignInUrl { url, code, polls, paste_only },
+                    Progress::BadPaste(error) => Bg::SignInBadPaste { error },
                 });
-                let callback = loop {
-                    tokio::select! {
-                        cb = login.callback() => break cb?,
-                        Some(url) = pasted.recv() => match login.pasted(&url) {
-                            Ok(cb) => break cb,
-                            // A bad paste is not the end: the browser may still come back.
-                            Err(e) => { let _ = tx.send(Bg::SignInBadPaste { error: format!("{e:#}") }); }
-                        },
-                    }
-                };
-                let secret = login.finish(&client(), callback).await?;
-                crate::signin::save(&store, &who, secret).await
             };
-            let result = run.await.map_err(|e: anyhow::Error| format!("{e:#}"));
+            let result = crate::signin::drive(&store, &who, previous.as_ref(), progress, pasted).await.map_err(|e| format!("{e:#}"));
             let _ = tx.send(Bg::SignedIn { result });
         });
         self.sign_in = Some((task, paste_tx));
