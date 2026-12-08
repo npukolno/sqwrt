@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::SystemTime;
 
 use anyhow::{Context, Result};
 use base64::Engine;
@@ -19,6 +19,10 @@ use sha2::{Digest, Sha256};
 use sqwrt_core::Journal;
 use sqwrt_llm::{ContentBlock, Message, Role, Tokens};
 use sqwrt_protocol::SessionId;
+
+use crate::text::now;
+// Where the TUI looks for them.
+pub use crate::text::{age, ago};
 
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -174,10 +178,6 @@ impl Journal for Sessions {
             let _ = self.append(session, &Record::Spent { at: now(), model: model.to_owned(), tokens });
         }
     }
-}
-
-fn now() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
 impl Sessions {
@@ -483,21 +483,6 @@ fn homed(path: &str) -> String {
     match sqwrt_tools::platform::home().map(|h| sqwrt_tools::platform::shown(&h)) {
         Some(h) if !h.is_empty() && path.starts_with(&h) && path[h.len()..].starts_with('/') => format!("~{}", &path[h.len()..]),
         _ => path.to_owned(),
-    }
-}
-
-/// `42s ago`, `5m ago`, `3h ago`, `2d ago`.
-pub fn ago(t: SystemTime) -> String {
-    age(SystemTime::now().duration_since(t).map_or(0, |d| d.as_secs()))
-}
-
-/// [`ago`] for an age in seconds.
-pub fn age(s: u64) -> String {
-    match s {
-        0..60 => "just now".into(),
-        60..3600 => format!("{}m ago", s / 60),
-        3600..86400 => format!("{}h ago", s / 3600),
-        _ => format!("{}d ago", s / 86400),
     }
 }
 

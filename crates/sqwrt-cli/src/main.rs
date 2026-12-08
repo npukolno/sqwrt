@@ -12,6 +12,7 @@ mod sandbox;
 mod sessions;
 mod signin;
 mod skills;
+mod text;
 mod trail;
 mod trust;
 mod tui;

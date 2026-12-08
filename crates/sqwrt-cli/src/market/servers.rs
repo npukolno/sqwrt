@@ -4,7 +4,6 @@
 //! version the registry lists.
 
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
 use serde_json::{Map, Value, json};
@@ -353,7 +352,7 @@ pub async fn offer(store: &Store, name: &str, alias: Option<String>, project: bo
     if field("status").is_some_and(|s| s != "active") {
         warnings.push(format!("warning: the registry marks it {}", brief(field("status").unwrap_or_default(), 40)));
     }
-    let today = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64 / 86_400);
+    let today = crate::text::now() as i64 / 86_400;
     if let Some(age) = field("publishedAt").and_then(day_of).map(|day| today - day)
         && age < FRESH_DAYS
     {

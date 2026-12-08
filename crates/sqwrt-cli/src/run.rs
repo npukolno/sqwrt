@@ -12,6 +12,7 @@ use tokio::io::{AsyncBufReadExt, BufReader, Lines, Stdin};
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
 use crate::agent::{self, StoreResolver};
+use crate::text::cut;
 
 const MCP_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 
@@ -164,6 +165,9 @@ async fn drive(
     }
 }
 
+/// The most of a call that [`brief`] shows, in characters.
+const BRIEF_LEN: usize = 121;
+
 pub(crate) fn brief(input: &serde_json::Value) -> String {
     let field = |k: &str| input.get(k).and_then(|v| v.as_str());
     // A subagent's task: `explore · find the auth code`.
@@ -177,7 +181,7 @@ pub(crate) fn brief(input: &serde_json::Value) -> String {
     }
     // A script: its first line.
     if let Some(code) = field("code") {
-        return clip(code.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or_default());
+        return cut(code.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or_default(), BRIEF_LEN);
     }
     let s = match (field("command"), field("pattern"), field("path")) {
         // Like a shell's trailing `&`.
@@ -191,12 +195,5 @@ pub(crate) fn brief(input: &serde_json::Value) -> String {
         // web_fetch, web_search, bash_output and kill_shell.
         _ => field("url").or(field("query")).or(field("id")).map_or_else(|| input.to_string(), str::to_owned),
     };
-    clip(&s)
-}
-
-fn clip(s: &str) -> String {
-    match s.char_indices().nth(120) {
-        Some((i, _)) => format!("{}…", &s[..i]),
-        None => s.to_owned(),
-    }
+    cut(&s, BRIEF_LEN)
 }

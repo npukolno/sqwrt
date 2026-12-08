@@ -90,7 +90,7 @@ impl Context {
     }
 
     pub fn remember(&self, scope: Scope, fact: &str) -> Result<()> {
-        let fact = fact.split_whitespace().collect::<Vec<_>>().join(" ");
+        let fact = crate::text::squash(fact);
         anyhow::ensure!(!fact.is_empty(), "nothing to remember");
         if self.memories(scope).contains(&fact) {
             return Ok(());

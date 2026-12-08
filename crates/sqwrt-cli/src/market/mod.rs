@@ -66,9 +66,6 @@ fn write(path: &Path, text: &str) -> Result<()> {
 /// is a stranger's, and may not steer the terminal.
 fn brief(text: &str, max: usize) -> String {
     let text: String = text.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
-    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    match line.char_indices().nth(max) {
-        Some((cut, _)) => format!("{}…", &line[..cut]),
-        None => line,
-    }
+    // `max` characters and then the `…` of a cut.
+    crate::text::cut(&crate::text::squash(&text), max + 1)
 }
