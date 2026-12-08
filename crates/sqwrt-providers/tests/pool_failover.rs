@@ -84,3 +84,71 @@ async fn discovers_base_url_and_fails_over_past_rate_limited_key() {
     let _: Vec<_> = pool.stream(request).collect().await;
     assert_eq!(*seen.lock().unwrap(), ["/v1/chat/completions good"]);
 }
+
+fn one_account(base_url: String, key: &str) -> Pool {
+    let config = ProviderConfig {
+        id: "fake".into(),
+        protocol: Protocol::OpenAi,
+        base_url,
+        strategy: Strategy::FillFirst,
+        accounts: vec!["a".into()],
+        models: vec![],
+    };
+    let mut creds = Credentials::default();
+    creds.set("fake", "a", Secret::ApiKey { key: key.into() });
+    Pool::new(reqwest::Client::new(), &config, &creds).unwrap()
+}
+
+fn ask() -> Request {
+    Request {
+        model: "m1".into(),
+        system: None,
+        messages: vec![Message::user_text("go")].into(),
+        tools: vec![],
+        max_tokens: 100,
+        effort: None,
+        cache_key: None,
+        web_search: false,
+    }
+}
+
+/// What the stream failed with.
+async fn failure(pool: &Pool) -> String {
+    let events: Vec<_> = pool.stream(ask()).collect().await;
+    events.into_iter().find_map(Result::err).expect("an error").to_string()
+}
+
+#[tokio::test]
+async fn a_server_not_reached_is_asked_again_and_not_called_rate_limited() {
+    // Nothing listens on the discard port.
+    let pool = one_account("http://127.0.0.1:9/v1".into(), "k");
+    let first = failure(&pool).await;
+    assert!(first.starts_with("transport error: [a] "), "{first}");
+    // The session's retry comes a second later, well inside the cooldown.
+    let again = failure(&pool).await;
+    assert!(again.starts_with("transport error: [a] "), "{again}");
+    assert!(!again.contains("rate-limited"), "{again}");
+}
+
+#[tokio::test]
+async fn a_server_that_failed_is_asked_again_and_a_limit_is_waited_out() {
+    let seen = Arc::new(Mutex::new(0));
+    let count = seen.clone();
+    let base = common::serve(move |r| {
+        *count.lock().unwrap() += 1;
+        match r.header("authorization") {
+            "Bearer down" => common::reply(503, "text/plain", "down for a moment"),
+            _ => common::reply(429, "text/plain", "slow").header("retry-after", "30"),
+        }
+    });
+    let down = one_account(format!("{base}/v1"), "down");
+    assert_eq!(failure(&down).await, "api error 503: [a] down for a moment");
+    assert_eq!(failure(&down).await, "api error 503: [a] down for a moment", "asked again, and it says so");
+    assert_eq!(*seen.lock().unwrap(), 2);
+
+    let limited = one_account(format!("{base}/v1"), "limited");
+    assert_eq!(failure(&limited).await, "api error 429: [a] slow");
+    let waited = failure(&limited).await;
+    assert!(waited.contains("all accounts in `fake` are rate-limited; next one frees up in"), "{waited}");
+    assert_eq!(*seen.lock().unwrap(), 3, "the limit is not asked about again");
+}

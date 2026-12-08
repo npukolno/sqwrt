@@ -189,13 +189,25 @@ pub async fn account_add(store: &Store, provider: &str, label: Option<String>, k
         None => prompt_key(t!("API key"))?,
     };
 
-    list_models(&client(), p.protocol, &p.base_url, &key, "")
-        .await
-        .with_context(|| t!("key rejected by {}", p.base_url))?;
+    if let Err(e) = list_models(&client(), p.protocol, &p.base_url, &key, "").await {
+        let why = checked(&e, &p.base_url);
+        return Err(anyhow::Error::new(e).context(why));
+    }
 
     let pool_size = save_account(store, provider, &label, key)?;
     eprintln!("✓ {}", t!("`{}` added to `{}` — pool now has {} accounts", label, provider, pool_size));
     Ok(())
+}
+
+/// What a failed check of a key at `url` says about it: a server that was
+/// not reached has not rejected anything.
+fn checked(e: &sqwrt_llm::LlmError, url: &str) -> String {
+    use sqwrt_llm::LlmError;
+    match e {
+        LlmError::Transport(_) => t!("could not reach {}", url),
+        LlmError::Api { status: 401 | 403, .. } => t!("key rejected by {}", url),
+        LlmError::Api { .. } | LlmError::Decode(_) => t!("{} did not list its models with this key", url),
+    }
 }
 
 /// Add an already checked key to a provider's pool; returns the pool size.
@@ -372,7 +384,8 @@ pub fn use_model(store: &Store, model_ref: &str) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{id_from_url, mask_key};
+    use super::{account_add, id_from_url, mask_key};
+    use sqwrt_providers::{Config, ModelInfo, Protocol, ProviderConfig, Store, Strategy};
 
     #[test]
     fn masks_keys() {
@@ -389,5 +402,36 @@ mod tests {
         assert_eq!(id_from_url("http://localhost:11434/v1"), "local");
         assert_eq!(id_from_url("http://127.0.0.1:8080"), "local");
         assert_eq!(id_from_url("https://llm.corp.example.com/v1"), "example");
+    }
+
+    #[tokio::test]
+    async fn a_server_that_is_not_there_has_not_rejected_the_key() {
+        let dir = std::env::temp_dir().join(format!("sqwrt-account-add-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = Store::at(dir.clone());
+        // Nothing listens on the discard port.
+        let provider = ProviderConfig {
+            id: "far".into(),
+            protocol: Protocol::OpenAi,
+            base_url: "http://127.0.0.1:9/v1".into(),
+            strategy: Strategy::FillFirst,
+            accounts: vec![],
+            models: vec![ModelInfo { id: "m".into(), ..Default::default() }],
+        };
+        store.save_config(&Config { providers: vec![provider], ..Default::default() }).unwrap();
+        let e = account_add(&store, "far", Some("b".into()), Some("sk-test-0123456789abcd".into())).await.unwrap_err();
+        let said = format!("{e:#}");
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(said.starts_with("could not reach http://127.0.0.1:9/v1: transport error"), "{said}");
+        assert!(!said.contains("rejected"), "{said}");
+    }
+
+    #[test]
+    fn a_refusal_is_told_by_what_the_server_said() {
+        use sqwrt_llm::LlmError;
+        let url = "https://example.com/v1";
+        assert_eq!(super::checked(&LlmError::Api { status: 401, body: String::new() }, url), "key rejected by https://example.com/v1");
+        assert_eq!(super::checked(&LlmError::Api { status: 404, body: String::new() }, url), "https://example.com/v1 did not list its models with this key");
+        assert_eq!(super::checked(&LlmError::Transport("refused".into()), url), "could not reach https://example.com/v1");
     }
 }

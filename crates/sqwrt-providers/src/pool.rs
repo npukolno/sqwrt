@@ -60,9 +60,20 @@ struct Account {
 enum Health {
     #[default]
     Ok,
-    CoolingUntil(Instant),
+    CoolingUntil(Instant, Cooling),
     /// Bad key, no credit, signed out: no point retrying this session.
     Disabled(String),
+}
+
+/// Why an account rests, which decides whether it is tried before its
+/// time is up and what the pool says when every account rests.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Cooling {
+    /// Rate-limited: waited out, since asking again only extends it.
+    Limited,
+    /// Not reached, or the server failed: the other accounts go first, but
+    /// when none is ready it is tried again rather than said to be limited.
+    Failed,
 }
 
 /// What to do after a failed attempt.
@@ -341,26 +352,36 @@ impl Inner {
         let mut last_err = None;
         let mut soonest: Option<Instant> = None;
         let mut disabled = Vec::new();
+        let (mut ready, mut failed) = (Vec::new(), Vec::new());
 
         for i in self.order() {
             let account = &self.accounts[i];
-            {
-                let mut health = account.health.lock().unwrap();
-                match &*health {
-                    Health::Disabled(why) => {
-                        disabled.push(format!("{} ({why})", account.label));
-                        continue;
-                    }
-                    Health::CoolingUntil(t) if *t > Instant::now() => {
-                        soonest = Some(soonest.map_or(*t, |s| s.min(*t)));
-                        continue;
-                    }
-                    Health::CoolingUntil(_) => *health = Health::Ok,
-                    Health::Ok => {}
+            let mut health = account.health.lock().unwrap();
+            match &*health {
+                Health::Disabled(why) => disabled.push(format!("{} ({why})", account.label)),
+                Health::CoolingUntil(t, Cooling::Limited) if *t > Instant::now() => {
+                    soonest = Some(soonest.map_or(*t, |s| s.min(*t)));
                 }
+                Health::CoolingUntil(t, Cooling::Failed) if *t > Instant::now() => failed.push(i),
+                Health::CoolingUntil(..) => {
+                    *health = Health::Ok;
+                    ready.push(i);
+                }
+                Health::Ok => ready.push(i),
             }
+        }
+        // An account that just failed is no rate-limited one: with nothing
+        // else to try it is asked again, and says what is wrong itself.
+        if ready.is_empty() {
+            ready = failed;
+        }
+        for i in ready {
+            let account = &self.accounts[i];
             match self.attempt(account, req).await {
-                Ok(resp) => return Ok((resp, account.label.clone())),
+                Ok(resp) => {
+                    *account.health.lock().unwrap() = Health::Ok;
+                    return Ok((resp, account.label.clone()));
+                }
                 Err(Next::Stop(e)) => return Err(e),
                 Err(Next::Rotate(e)) => last_err = Some(e),
             }
@@ -385,7 +406,7 @@ impl Inner {
             let resp = match self.request(account, &key, req).send().await {
                 Ok(resp) => resp,
                 Err(e) => {
-                    account.cool_for(TRANSPORT_COOLDOWN);
+                    account.cool_for(TRANSPORT_COOLDOWN, Cooling::Failed);
                     return Err(Next::Rotate(LlmError::Transport(format!("[{}] {e}", account.label))));
                 }
             };
@@ -415,7 +436,7 @@ impl Inner {
             return Err(match status {
                 // A plan's limit is what the next account is for.
                 StatusCode::TOO_MANY_REQUESTS => {
-                    account.cool_for(retry_after.unwrap_or(RATE_LIMIT_COOLDOWN));
+                    account.cool_for(retry_after.unwrap_or(RATE_LIMIT_COOLDOWN), Cooling::Limited);
                     Next::Rotate(err)
                 }
                 StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN | StatusCode::PAYMENT_REQUIRED => {
@@ -423,7 +444,7 @@ impl Inner {
                     Next::Rotate(err)
                 }
                 s if s.is_server_error() || s.as_u16() == 529 => {
-                    account.cool_for(retry_after.unwrap_or(SERVER_ERROR_COOLDOWN));
+                    account.cool_for(retry_after.unwrap_or(SERVER_ERROR_COOLDOWN), Cooling::Failed);
                     Next::Rotate(err)
                 }
                 // 4xx other than the above means the request itself is bad;
@@ -524,8 +545,8 @@ impl Secret {
 }
 
 impl Account {
-    fn cool_for(&self, d: Duration) {
-        *self.health.lock().unwrap() = Health::CoolingUntil(Instant::now() + d);
+    fn cool_for(&self, d: Duration, why: Cooling) {
+        *self.health.lock().unwrap() = Health::CoolingUntil(Instant::now() + d, why);
     }
 }
 

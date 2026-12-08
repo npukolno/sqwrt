@@ -157,6 +157,8 @@ pub(super) const T: &[(&str, &str)] = &[
     ("Account label", "Метка аккаунта"),
     ("`{}` already has an account `{}`", "у `{}` уже есть аккаунт `{}`"),
     ("key rejected by {}", "{} отклонил ключ"),
+    ("could not reach {}", "не удалось связаться с {}"),
+    ("{} did not list its models with this key", "{} не выдал список моделей с этим ключом"),
     ("`{}` added to `{}` — pool now has {} accounts", "`{}` добавлен в `{}` — аккаунтов в пуле: {}"),
     ("no key", "нет ключа"),
     ("`{}` has no account `{}`", "у `{}` нет аккаунта `{}`"),
