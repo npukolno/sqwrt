@@ -60,7 +60,7 @@ fn block_len(b: &ContentBlock) -> usize {
 pub fn is_overflow(e: &LlmError) -> bool {
     let LlmError::Api { status, body } = e else { return false };
     let body = body.to_lowercase();
-    matches!(status, 400 | 413 | 422 | 200)
+    matches!(status, 400 | 413 | 422)
         && [
             "context length",
             "context_length",

@@ -49,7 +49,7 @@ ChatGPT, Antigravity and Kiro each have a module of their own in
 subscription that signs in through its vendor's client is an entry in
 `SERVICES` in `sqwrt-providers/src/oauth.rs`, with its `Kind` arms there for
 the sign-in, renewal, headers and model list, and one `Secret::OAuth` token
-for all of them. A new one also gets a `signed_in(&SERVICES[i])` line in
+for all of them. A new one also gets a `signed_in("<id>")` line in
 `catalog.rs`. `tests/oauth_plan.rs` plays every vendor from one fake server
 (`oauth::use_server_for_tests`).
 
