@@ -42,6 +42,9 @@ pub async fn run(store: &Store, model: Option<String>, prompt: Option<String>, y
     if mcp.untrusted() {
         eprintln!("mcp: this project's servers are off until you trust them — review them with /mcp in the TUI");
     }
+    if crate::agents::Agents::load(store.dir(), &cwd).untrusted() {
+        eprintln!("agents: this project's subagents are off until you trust them — review them with /agents in the TUI");
+    }
     for s in mcp.servers() {
         match &s.status {
             sqwrt_mcp::Status::Failed(why) => {
