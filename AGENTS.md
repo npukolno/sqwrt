@@ -11,6 +11,10 @@ cargo test --workspace --locked
 
 `cargo test -p sqwrt-cli --bin sqwrt` runs the TUI's tests alone.
 
+Releases: `.github/workflows/release.yml` builds and publishes a pushed
+`vX.Y.Z` tag (README, "Releasing"); `install.sh` and `install.ps1` at the
+root install what it publishes, so asset names stay as they are.
+
 ## The TUI's snapshots
 
 `crates/sqwrt-cli/src/tui/tests/snapshots.rs` draws every screen at three
@@ -71,7 +75,7 @@ and turns `<tool>{…}</tool>` envelopes in its answer into tool calls.
 
 ## Platforms
 
-CI runs the checks on Linux and Windows. What differs between systems
+CI runs the checks on Linux, macOS and Windows. What differs between systems
 lives in `sqwrt-tools/src/platform.rs`: the shell (`Shell::get()`, Git
 Bash or PowerShell on Windows), `find_program`/`resolve` (PATHEXT, so
 `npx.cmd` starts), `kill_tree`, `home()`, and `shown()`, which every path
