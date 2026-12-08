@@ -1007,6 +1007,32 @@ async fn subagent_calls_hang_under_their_task_and_fold_when_done() {
 }
 
 #[tokio::test]
+async fn a_subagents_calls_fold_when_a_cancel_ends_its_task() {
+    use serde_json::json;
+    use sqwrt_protocol::{Event, EventKind, SessionId};
+
+    let store = store(&[("openrouter", &["default"], &["claude"])]);
+    let mut config = store.load_config().unwrap();
+    config.default_model = Some("openrouter/claude".into());
+    store.save_config(&config).unwrap();
+    let mut app = app(store);
+    let main = app.session_id().unwrap();
+    let child = SessionId::new();
+    let ev = |app: &mut App, session, kind| app.on_event(Event { session, kind });
+    let task = json!({ "description": "find auth", "prompt": "where is auth?", "subagent_type": "explore" });
+    ev(&mut app, main, EventKind::ToolCallBegin { call_id: "t1".into(), tool: "task".into(), input: task });
+    ev(&mut app, child, EventKind::SessionStarted { parent: Some(main), call_id: Some("t1".into()) });
+    ev(&mut app, child, EventKind::ToolCallBegin { call_id: "x".into(), tool: "grep".into(), input: json!({ "pattern": "login" }) });
+    ev(&mut app, child, EventKind::ToolCallEnd { call_id: "x".into(), output: "src/auth.rs:3".into(), is_error: false });
+    assert!(screen(&mut app).contains("⎿ ✓ grep  login"));
+
+    // The turn's end cuts the task off without a word to its calls' cards.
+    ev(&mut app, main, EventKind::TurnAborted { reason: "interrupted".into() });
+    let s = screen(&mut app);
+    assert!(s.contains("explore · find auth  1 tool use") && !s.contains("grep  login"), "folded with the task:\n{s}");
+}
+
+#[tokio::test]
 async fn chatgpt_accounts_show_as_signed_in_with_an_active_one() {
     use sqwrt_providers::chatgpt::PlanToken;
 

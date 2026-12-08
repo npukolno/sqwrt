@@ -303,14 +303,26 @@ pub struct Outline {
 
 #[derive(Default)]
 pub struct Cached {
+    /// Whether the lines were made at all: a card folded away has none.
+    pub drawn: bool,
     pub rev: u64,
     pub width: usize,
     pub expand: bool,
+    pub around: Around,
     pub lines: Vec<Line<'static>>,
     /// Pictures that go over blank lines left for them.
     pub pictures: Vec<Placed>,
     /// Lines that answer a click, by their number.
     pub links: Vec<(usize, Hit)>,
+}
+
+/// What a tool card's lines show of the cards around it: for a subagent's
+/// card whether its task has finished and is open, for a task's card how
+/// many calls its subagent made.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub struct Around {
+    pub task: (bool, bool),
+    pub uses: usize,
 }
 
 /// Where a picture of an entry goes among its lines.
@@ -408,8 +420,9 @@ pub struct App {
     pub hits: Vec<(Rect, Hit)>,
     /// Where the open popup was drawn.
     pub popup: Option<Rect>,
-    /// Where the transcript was drawn and the text of its rows, for selecting.
-    pub transcript: (Rect, Vec<String>),
+    /// Where the transcript was drawn and what each of its rows is, for
+    /// selecting: an entry and a line of it in `cache`, or a blank between.
+    pub transcript: (Rect, Vec<(usize, usize)>),
     /// Text being selected with the mouse in the transcript.
     pub selection: Option<Selection>,
     /// A click in the transcript waits for the release: a drag selects instead.

@@ -14,11 +14,12 @@ use unicode_width::UnicodeWidthStr;
 
 use sqwrt_protocol::Mode;
 
-use super::app::{APPROVAL_CHOICES, App, Cached, EntryKind, Hit, Level, Outline, Placed, ToolState};
+use super::app::{APPROVAL_CHOICES, App, Around, Cached, EntryKind, Hit, Level, Outline, Placed, ToolState};
 use super::keymap::{self, Place};
 use super::mascot::{self, Mood, SPINNER};
 use super::theme::{self, *};
-use super::{errors, markdown, pictures, popup, side, wrap::wrap};
+use super::wrap::{text_of, wrap};
+use super::{errors, markdown, pictures, popup, side};
 use crate::run::brief;
 use sqwrt_tools::builtin::{TodoStatus, todos};
 
@@ -125,16 +126,16 @@ fn draw_transcript(f: &mut Frame, app: &mut App, area: Rect, hits: &mut Hits) ->
 
     let mut cache = std::mem::take(&mut app.cache);
     cache.resize_with(app.entries.len(), Cached::default);
-    for (i, entry) in app.entries.iter().enumerate() {
+    let around = arounds(&app.entries);
+    for ((entry, c), around) in app.entries.iter().zip(&mut cache).zip(around) {
         let animated = matches!(
             entry.kind,
             EntryKind::Welcome | EntryKind::Tool { state: ToolState::Running, .. } | EntryKind::Thought { since: Some(_), .. }
         );
-        let c = &mut cache[i];
-        if animated || c.rev != entry.rev || c.width != width || c.expand != app.expand_tools || c.lines.is_empty() {
+        if animated || !c.drawn || c.rev != entry.rev || c.width != width || c.expand != app.expand_tools || c.around != around {
             let (mut pictures, mut links) = (Vec::new(), Vec::new());
-            let lines = entry_lines(&entry.kind, app, width, &mut pictures, &mut links);
-            *c = Cached { rev: entry.rev, width, expand: app.expand_tools, lines, pictures, links };
+            let lines = entry_lines(&entry.kind, app, around, width, &mut pictures, &mut links);
+            *c = Cached { drawn: true, rev: entry.rev, width, expand: app.expand_tools, around, lines, pictures, links };
         }
     }
     app.cache = cache;
@@ -237,9 +238,8 @@ fn draw_transcript(f: &mut Frame, app: &mut App, area: Rect, hits: &mut Hits) ->
             (at.bottom() <= area.bottom() && at.right() <= area.right()).then_some((at, *i, p.image))
         })
         .collect();
-    let lines: Vec<Line> = visible.into_iter().map(|(_, _, l)| l.clone()).collect();
-    let rows = lines.iter().map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect()).collect();
-    f.render_widget(Paragraph::new(lines), area);
+    f.render_widget(Paragraph::new(visible.iter().map(|(_, _, l)| borrowed(l)).collect::<Vec<_>>()), area);
+    app.transcript = (area, visible.iter().map(|(i, j, _)| (*i, *j)).collect());
     for (at, entry, image) in shown {
         if let Some(EntryKind::Tool { images, .. }) = app.entries.get(entry).map(|e| &e.kind)
             && let Some(picture) = images.get(image)
@@ -248,12 +248,11 @@ fn draw_transcript(f: &mut Frame, app: &mut App, area: Rect, hits: &mut Hits) ->
             hits.push((at, Hit::Picture(entry, image)));
         }
     }
-    app.transcript = (area, rows);
     // What is searched for stands out wherever it is in view.
     if let Some(q) = &query {
         let buf = f.buffer_mut();
-        for (y, row) in app.transcript.1.iter().enumerate() {
-            for (x, w) in finds(row, q) {
+        for (y, (_, _, line)) in visible.iter().enumerate() {
+            for (x, w) in finds(&text_of(line), q) {
                 for x in x..x + w {
                     if let Some(cell) = buf.cell_mut((area.x + x, area.y + y as u16)).filter(|_| x < area.width) {
                         cell.set_style(theme::fg(ratatui::style::Color::Black).bg(ACCENT));
@@ -294,8 +293,35 @@ fn draw_transcript(f: &mut Frame, app: &mut App, area: Rect, hits: &mut Hits) ->
     header_seen
 }
 
-fn text_of(line: &Line) -> String {
-    line.spans.iter().map(|s| s.content.as_ref()).collect()
+/// What each entry's card shows of the cards around it, found in one
+/// pass over the entries rather than one per card.
+fn arounds(entries: &[super::app::Entry]) -> Vec<Around> {
+    use std::collections::HashMap;
+    let mut tasks: HashMap<&str, (bool, bool)> = HashMap::new();
+    let mut uses: HashMap<&str, usize> = HashMap::new();
+    for e in entries {
+        match &e.kind {
+            EntryKind::Tool { call_id, owner: None, state, open, .. } => {
+                tasks.entry(call_id).or_insert((matches!(state, ToolState::Done { .. }), *open));
+            }
+            EntryKind::Tool { owner: Some(task), .. } => *uses.entry(task).or_default() += 1,
+            _ => {}
+        }
+    }
+    entries
+        .iter()
+        .map(|e| match &e.kind {
+            // A task whose card is gone counts as finished and closed.
+            EntryKind::Tool { owner: Some(task), .. } => Around { task: tasks.get(task.as_str()).copied().unwrap_or((true, false)), uses: 0 },
+            EntryKind::Tool { call_id, owner: None, .. } => Around { task: (false, false), uses: uses.get(call_id.as_str()).copied().unwrap_or(0) },
+            _ => Around::default(),
+        })
+        .collect()
+}
+
+/// `line` again, with its text borrowed instead of copied.
+fn borrowed<'a>(line: &'a Line) -> Line<'a> {
+    Line { spans: line.spans.iter().map(|s| Span::styled(s.content.as_ref(), s.style)).collect(), ..*line }
 }
 
 /// Where `query`, in lower case, is in `row` whatever the case there: the
@@ -318,7 +344,14 @@ fn finds(row: &str, query: &str) -> Vec<(u16, u16)> {
 /// The entry's lines; pictures it shows are put in `placed`, each over
 /// as many blank lines as it is tall, and lines that answer a click in
 /// `links`.
-fn entry_lines(kind: &EntryKind, app: &App, width: usize, placed: &mut Vec<Placed>, links: &mut Vec<(usize, Hit)>) -> Vec<Line<'static>> {
+fn entry_lines(
+    kind: &EntryKind,
+    app: &App,
+    around: Around,
+    width: usize,
+    placed: &mut Vec<Placed>,
+    links: &mut Vec<(usize, Hit)>,
+) -> Vec<Line<'static>> {
     let mut out = Vec::new();
     let count_lines = std::cell::Cell::new(0);
     let mut add = |line: Line<'static>, indent: usize| {
@@ -440,9 +473,9 @@ fn entry_lines(kind: &EntryKind, app: &App, width: usize, placed: &mut Vec<Place
                 }
             }
         }
-        EntryKind::Tool { owner: Some(task), tool, input, state, output, open, .. } => {
+        EntryKind::Tool { owner: Some(_), tool, input, state, output, open, .. } => {
             // A finished subagent folds into its task's card.
-            let (task_done, task_open) = app.task_card(task);
+            let (task_done, task_open) = around.task;
             if task_done && !task_open && !app.expand_tools {
                 return out;
             }
@@ -471,7 +504,7 @@ fn entry_lines(kind: &EntryKind, app: &App, width: usize, placed: &mut Vec<Place
                 }
             }
         }
-        EntryKind::Tool { tool, input, state, output, open, call_id, images, .. } => {
+        EntryKind::Tool { tool, input, state, output, open, images, .. } => {
             let expanded = app.expand_tools || *open;
             let failed = matches!(state, ToolState::Done { ok: false });
             let done = matches!(state, ToolState::Done { .. });
@@ -504,7 +537,7 @@ fn entry_lines(kind: &EntryKind, app: &App, width: usize, placed: &mut Vec<Place
                 return out;
             }
             let line_count = output.lines().count();
-            let uses = app.subagent_calls(call_id);
+            let uses = around.uses;
             if uses > 0 {
                 let s = if uses == 1 { "" } else { "s" };
                 header.push(Span::styled(format!("  {uses} tool use{s}"), theme::fg(MUTED)));

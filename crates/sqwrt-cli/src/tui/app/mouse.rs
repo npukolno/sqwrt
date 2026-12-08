@@ -92,7 +92,7 @@ impl App {
             MouseEventKind::Up(MouseButton::Left) => match self.selection {
                 Some(s) if s.dragged => {
                     self.pending_click = None;
-                    let text = s.text(&self.transcript);
+                    let text = s.text(self.transcript.0, &self.transcript_rows());
                     if !text.trim().is_empty() {
                         if !cfg!(test) {
                             copy(&text);
@@ -111,6 +111,12 @@ impl App {
             },
             _ => {}
         }
+    }
+
+    /// The text of the transcript's rows as the last frame showed them.
+    fn transcript_rows(&self) -> Vec<String> {
+        let line = |&(i, j): &(usize, usize)| self.cache.get(i).and_then(|c| c.lines.get(j));
+        self.transcript.1.iter().map(|at| line(at).map(crate::tui::wrap::text_of).unwrap_or_default()).collect()
     }
 
     pub(super) fn click(&mut self, hit: Hit) {
@@ -236,7 +242,7 @@ impl Selection {
 
     /// The selected text of the transcript's rows, without the indent the
     /// transcript adds and without trailing blanks.
-    pub fn text(&self, (area, rows): &(Rect, Vec<String>)) -> String {
+    pub fn text(&self, area: Rect, rows: &[String]) -> String {
         let ((sx, sy), (ex, ey)) = self.ordered();
         let mut lines = Vec::new();
         for y in sy..=ey {
