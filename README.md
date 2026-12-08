@@ -150,6 +150,15 @@ terminal's title tells whether sqwrt is at work or waits for you, and when
 the terminal is out of focus a notice goes to the desktop (OSC 9 and the
 bell) once it needs an answer or is done.
 
+### Language
+
+sqwrt speaks English or Russian. `/lang` picks one and saves it as
+`"lang"` in `$SQWRT_HOME/settings.json`; `SQWRT_LANG=ru` overrides it for
+one run, and with neither sqwrt follows `LC_ALL`, `LC_MESSAGES` or `LANG`.
+The TUI, line mode, ACP, `--help` and the errors sqwrt shows follow it.
+What the model reads (prompts, tool descriptions and results) stays
+English.
+
 ### Line mode
 
 `sqwrt "prompt"` runs once with plain output, for scripts and pipes: the
@@ -900,7 +909,7 @@ to the same bus as their parent.
 ## Roadmap
 
 - [x] agent loop: streaming, tool calls, approvals, interrupt
-- [x] approval policy: allow / ask / deny per risk class and per tool
+- [x] approval policy: allow / ask / deny per risk class, and saved rules (`bash(npm test *)`) in `/permissions`
 - [x] built-in tools: `read_file`, `bash`
 - [x] wire protocols: OpenAI-compatible, Anthropic
 - [x] providers as data: URL + key, protocol and models auto-detected
@@ -931,6 +940,10 @@ to the same bus as their parent.
 - [ ] sandbox on macOS (Seatbelt) and Windows
 - [x] auto mode keeps track of secrets read and asks before anything could send them out
 - [x] headless mode: `sqwrt acp`, the Agent Client Protocol on stdio
+- [x] line mode for scripts: `--json`, `--resume`/`--continue`, exit codes
+- [x] logs with `--debug`, secrets redacted
+- [x] English and Russian (`/lang`)
+- [ ] releases: prebuilt binaries, install script, package managers
 
 ## Development
 

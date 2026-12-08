@@ -115,3 +115,14 @@ tables of the tests at the bottom of risk.rs.
   with its table test), so do not format one in a way it cannot see.
 - The sandbox's write list is `TOOL_DIRS` in `sqwrt-cli/src/sandbox.rs`;
   what stays read-only inside it is `KEPT`.
+
+## Language
+
+What the user reads is English or Russian (`/lang`); `sqwrt-cli/src/i18n/`
+has the helpers and `i18n/ru/` the Russian, a table per part of the
+harness. English text is its own key: wrap a literal in `t!("…")` (filled
+with `t!("wrote {}", path)`), text made in another crate in `tr(&text)`,
+counts in `plural(n, "{} file", "{} files")`, and add the Russian to the
+table of the part you changed. What reaches the model stays English and is
+not wrapped. One English text has one Russian text in all tables (a test
+checks); `ru-*` snapshots show the screens in Russian.
