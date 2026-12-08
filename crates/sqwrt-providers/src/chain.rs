@@ -51,9 +51,21 @@ impl Provider for Chain {
             let last = links.len().saturating_sub(1);
             for (i, (provider, model, model_ref)) in links.into_iter().enumerate() {
                 let mut events = provider.stream(Request { model, ..request.clone() });
+                // Which account answers and its limits come before the
+                // answer (a pool tells them as soon as the request is
+                // taken), so they are held until it is clear the answer
+                // comes from here: a stream that fails before saying
+                // anything still goes on to the next model.
+                let mut held = Vec::new();
+                let first = loop {
+                    match events.next().await {
+                        Some(Ok(e @ (StreamEvent::Account(_) | StreamEvent::Limits(_)))) => held.push(e),
+                        first => break first,
+                    }
+                };
                 // Only before anything was said: half an answer cannot be
                 // taken back and started over elsewhere.
-                let first = match events.next().await {
+                let first = match first {
                     Some(Err(e)) if i < last && passes_on(&e) => continue,
                     first => first,
                 };
@@ -62,6 +74,9 @@ impl Provider for Chain {
                     StreamEvent::Account(account) if i > 0 => StreamEvent::Account(format!("{account} · {model_ref}")),
                     event => event,
                 };
+                for event in held {
+                    yield named(event);
+                }
                 if let Some(first) = first {
                     yield named(first?);
                 }
@@ -100,7 +115,8 @@ mod tests {
         fn stream(&self, request: Request) -> BoxStream<'static, Result<StreamEvent, LlmError>> {
             self.asked.lock().unwrap().push(request.model.clone());
             let events = match self.error {
-                Some(status) => vec![Err(LlmError::Api { status, body: "no".into() })],
+                // As a pool does it: the account first, then what went wrong.
+                Some(status) => vec![Ok(StreamEvent::Account("key".into())), Err(LlmError::Api { status, body: "no".into() })],
                 None => vec![
                     Ok(StreamEvent::Account("key".into())),
                     Ok(StreamEvent::TextDelta(format!("from {}", request.model))),
@@ -169,12 +185,16 @@ mod tests {
         let (_, bad) = link(Some(400), "first");
         let (spare, b) = link(None, "second");
         let events = run(&Chain::new("main", vec![bad, b])).await;
-        assert_eq!(events, [Err("api error 400: no".into())], "the request is at fault; the next would refuse it too");
+        assert_eq!(
+            events,
+            [Ok(StreamEvent::Account("key".into())), Err("api error 400: no".into())],
+            "the request is at fault; the next would refuse it too"
+        );
         assert!(spare.asked.lock().unwrap().is_empty());
 
         let (_, a) = link(Some(503), "first");
         let (_, b) = link(Some(429), "second");
-        assert_eq!(run(&Chain::new("main", vec![a, b])).await, [Err("api error 429: no".into())]);
+        assert_eq!(run(&Chain::new("main", vec![a, b])).await, [Ok(StreamEvent::Account("key · p/second".into())), Err("api error 429: no".into())]);
     }
 
     #[test]

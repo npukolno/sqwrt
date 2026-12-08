@@ -7,6 +7,9 @@ use sqwrt_providers::{
 pub(crate) fn client() -> reqwest::Client {
     reqwest::Client::builder()
         .user_agent(concat!("sqwrt/", env!("CARGO_PKG_VERSION")))
+        // A server that takes no connection would hold the turn forever.
+        // Answers stream for as long as they take, so only connecting is timed.
+        .connect_timeout(std::time::Duration::from_secs(20))
         .build()
         .expect("http client")
 }
