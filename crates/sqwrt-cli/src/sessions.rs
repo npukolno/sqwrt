@@ -71,23 +71,20 @@ impl Sessions {
                 let id = path.file_stem()?.to_str()?.parse().ok().map(SessionId)?;
                 let modified = e.metadata().ok()?.modified().ok()?;
                 // Titles and counts come from everything ever typed, compacted or not.
-                let mut named = None;
-                let mut spent = Tokens::default();
-                let history: Vec<Message> = records(&path).ok()?.into_iter().filter_map(|r| match r {
-                    Record::Message { message, .. } => Some(message),
-                    Record::Title { title, .. } => {
-                        named = Some(title);
-                        None
+                let (mut named, mut first, mut prompts, mut spent) = (None, None, 0, Tokens::default());
+                for line in lines(&path).ok()? {
+                    match line.kind.as_str() {
+                        "title" => named = line.title.or(named),
+                        "spent" => spent += line.tokens.unwrap_or_default(),
+                        "message" if line.message.as_ref().is_some_and(Said::typed) => {
+                            prompts += 1;
+                            first = first.or_else(|| line.message?.content.into_iter().next()?.text);
+                        }
+                        _ => {}
                     }
-                    Record::Spent { tokens, .. } => {
-                        spent += tokens;
-                        None
-                    }
-                    Record::Compact { .. } | Record::Rewind { .. } => None,
-                }).collect();
-                let mut prompts = history.iter().filter_map(prompt);
-                let first = prompts.next()?.lines().next().unwrap_or_default().trim().to_owned();
-                Some(Summary { id, title: named.unwrap_or(first), prompts: 1 + prompts.count(), spent, modified })
+                }
+                let first = first?.lines().next().unwrap_or_default().trim().to_owned();
+                Some(Summary { id, title: named.unwrap_or(first), prompts, spent, modified })
             })
             .collect();
         out.sort_by_key(|s| std::cmp::Reverse(s.modified));
@@ -206,6 +203,12 @@ fn records(path: &Path) -> Result<Vec<Record>> {
     Ok(BufReader::new(f).lines().map_while(Result::ok).filter_map(|l| serde_json::from_str::<Record>(&l).ok()).collect())
 }
 
+/// The lines of a session file, read light; a torn one is skipped.
+fn lines(path: &Path) -> std::io::Result<impl Iterator<Item = Line>> {
+    let f = fs::File::open(path)?;
+    Ok(BufReader::new(f).lines().map_while(Result::ok).filter_map(|l| serde_json::from_str(&l).ok()))
+}
+
 /// The conversation as the model last saw it: after the latest compaction,
 /// without what a rewind took back.
 fn read(path: &Path) -> Result<Vec<Message>> {
@@ -276,7 +279,8 @@ pub struct Folder {
     pub spent: Tokens,
 }
 
-/// A line of a session, read for no more than what `/stats` counts.
+/// A line of a session, read for no more than what `/stats` and the resume
+/// list show: what tools sent back and what a compaction kept are skipped.
 #[derive(Deserialize)]
 struct Line {
     #[serde(rename = "type")]
@@ -286,6 +290,7 @@ struct Line {
     message: Option<Said>,
     model: Option<String>,
     tokens: Option<Tokens>,
+    title: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -298,6 +303,7 @@ struct Said {
 struct Block {
     #[serde(rename = "type")]
     kind: String,
+    text: Option<String>,
 }
 
 impl Said {
@@ -330,10 +336,9 @@ impl Activity {
                 if path.extension().is_none_or(|e| e != "jsonl") {
                     continue;
                 }
-                let Ok(f) = fs::File::open(&path) else { continue };
+                let Ok(lines) = lines(&path) else { continue };
                 let (mut first, mut last, mut prompts) = (u64::MAX, 0, 0);
-                for line in BufReader::new(f).lines().map_while(Result::ok) {
-                    let Ok(line) = serde_json::from_str::<Line>(&line) else { continue };
+                for line in lines {
                     if line.at > 0 {
                         (first, last) = (first.min(line.at), last.max(line.at));
                     }
