@@ -169,7 +169,7 @@ fn notify(out: &mut impl io::Write, text: &str) -> io::Result<()> {
 fn edit(text: &str, keyboard_enhanced: bool) -> Result<String> {
     use anyhow::Context;
     let editor = ["VISUAL", "EDITOR"].iter().find_map(|v| std::env::var(v).ok().filter(|e| !e.trim().is_empty()));
-    let editor = editor.context("set $EDITOR to write the prompt in it")?;
+    let editor = editor.context(crate::i18n::t!("set $EDITOR to write the prompt in it"))?;
     let file = std::env::temp_dir().join(format!("sqwrt-prompt-{}.md", std::process::id()));
     std::fs::write(&file, text)?;
     restore(keyboard_enhanced);
@@ -184,8 +184,8 @@ fn edit(text: &str, keyboard_enhanced: bool) -> Result<String> {
     let written = std::fs::read_to_string(&file);
     let _ = std::fs::remove_file(&file);
     back?;
-    let status = ran.with_context(|| format!("running {editor}"))?;
-    anyhow::ensure!(status.success(), "{editor} ended with {status}; the prompt is as it was");
+    let status = ran.with_context(|| crate::i18n::t!("running {}", editor))?;
+    anyhow::ensure!(status.success(), crate::i18n::t!("{} ended with {}; the prompt is as it was", editor, status));
     Ok(written?)
 }
 

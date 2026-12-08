@@ -337,9 +337,13 @@ pub fn action(places: &[Place], key: KeyEvent) -> Option<Action> {
     places.iter().find_map(|p| BINDINGS.iter().find(|b| b.place == *p && b.chords.contains(&chord))?.action)
 }
 
-/// The keys of `place` that are worth telling, with what they do.
+/// The keys of `place` that are worth telling, with what they do in the
+/// user's language; the keys keep their names.
 pub fn told_in(place: Place) -> impl Iterator<Item = (&'static str, &'static str)> {
-    BINDINGS.iter().filter(move |b| b.place == place && !b.key.is_empty() && !b.does.is_empty()).map(|b| (b.key, b.does))
+    BINDINGS
+        .iter()
+        .filter(move |b| b.place == place && !b.key.is_empty() && !b.does.is_empty())
+        .map(|b| (b.key, crate::i18n::tr_static(b.does)))
 }
 
 /// One line of hints for `places`, the first ones first, as many as fit
@@ -410,6 +414,14 @@ mod tests {
     fn hints_keep_to_the_width_and_start_with_the_row() {
         assert_eq!(hint(&[P::Session, P::List], 80), "enter resume · f filter · ← → tabs · esc close");
         assert_eq!(hint(&[P::Session, P::List], 30), "enter resume · f filter");
+    }
+
+    #[test]
+    fn hints_speak_russian_and_keep_the_key_names() {
+        let _ru = crate::i18n::scoped(crate::i18n::Lang::Ru);
+        assert_eq!(hint(&[P::Session, P::List], 80), "enter продолжить · f фильтр · ← → вкладки · esc закрыть");
+        let untold: Vec<&str> = BINDINGS.iter().filter(|b| !b.does.is_empty() && crate::i18n::tr_static(b.does) == b.does).map(|b| b.does).collect();
+        assert!(untold.is_empty(), "no Russian for {untold:?}");
     }
 
     #[test]

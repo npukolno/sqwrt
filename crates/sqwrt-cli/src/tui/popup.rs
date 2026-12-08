@@ -15,6 +15,7 @@ use super::keymap::{self, Place};
 use super::mascot::spinner;
 use super::theme::{self, *};
 use super::{screen, tabs, wrap};
+use crate::i18n::{plural, t, tr, tr_static};
 
 const WIDTH: u16 = 72;
 /// A screen of tabs is this tall whatever its tabs hold, when it fits.
@@ -40,11 +41,11 @@ pub fn draw(f: &mut Frame, app: &App, area: Rect, hits: &mut Hits) -> Option<Rec
         return Some(pager(f, p, area, hits));
     }
     let (title, body) = match app.overlay.as_ref()? {
-        Overlay::Models(p) => (plain("model"), models(p, app)),
-        Overlay::Effort(p) => (plain("effort"), effort(p, inner_w)),
+        Overlay::Models(p) => (plain(t!("model")), models(p, app)),
+        Overlay::Effort(p) => (plain(t!("effort")), effort(p, inner_w)),
         Overlay::Providers(d) => (title(d), providers(d, app.sqwrtik.tick, inner_w)),
         Overlay::Picture(_) | Overlay::Pager(_) => unreachable!("drawn above"),
-        Overlay::Palette(p) => (plain("go to"), palette(p, inner_w)),
+        Overlay::Palette(p) => (plain(t!("go to")), palette(p, inner_w)),
         Overlay::Screen(s) => {
             // Border and padding, top and bottom.
             let tall = if s.kind == screen::Kind::Usage { USAGE_HEIGHT } else { SCREEN_HEIGHT };
@@ -101,13 +102,13 @@ fn picture(f: &mut Frame, app: &App, image: &sqwrt_llm::Image, area: Rect, hits:
     let block = Block::bordered()
         .border_type(BorderType::Rounded)
         .border_style(theme::fg(MUTED))
-        .title(Line::from(Span::styled(" picture ", theme::bold(TEXT))))
+        .title(Line::from(Span::styled(format!(" {} ", t!("picture")), theme::bold(TEXT))))
         .title(Line::from(Span::styled(esc, theme::fg(MUTED))).right_aligned());
     let inner = block.inner(rect);
     f.render_widget(Clear, rect);
     f.render_widget(block, rect);
     if size.height == 0 {
-        f.render_widget(Paragraph::new(Line::from(dim("this picture cannot be shown"))), inner.inner(Margin { horizontal: 1, vertical: 0 }));
+        f.render_widget(Paragraph::new(Line::from(dim(t!("this picture cannot be shown")))), inner.inner(Margin { horizontal: 1, vertical: 0 }));
     } else {
         let at = Rect { x: inner.x + inner.width.saturating_sub(size.width) / 2, width: size.width.min(inner.width), ..inner };
         app.pictures.draw(f, image, Rect { height: size.height.min(inner.height), ..at }, true);
@@ -126,7 +127,7 @@ fn pager(f: &mut Frame, p: &Pager, area: Rect, hits: &mut Hits) -> Rect {
     // No further than leaves the last line at the bottom.
     let top = p.top.min(p.lines.len().saturating_sub(rows));
     let esc = " esc ";
-    let place = format!(" {}–{} of {} ", top + 1, (top + rows).min(p.lines.len()), p.lines.len());
+    let place = format!(" {} ", t!("{}–{} of {}", top + 1, (top + rows).min(p.lines.len()), p.lines.len()));
     let width = rect.width.saturating_sub(4) as usize;
     let block = Block::bordered()
         .border_type(BorderType::Rounded)
@@ -218,7 +219,7 @@ fn short_protocol(p: Protocol) -> &'static str {
 
 fn models(p: &Picker, app: &App) -> Body {
     let mut b = Body::default();
-    let query = if p.query.is_empty() { dim("search…") } else { Span::raw(p.query.clone()) };
+    let query = if p.query.is_empty() { dim(t!("search…")) } else { Span::raw(p.query.clone()) };
     b.line(Line::from(query));
     b.cursor = Some((p.query.width() as u16, 0));
     b.blank();
@@ -244,7 +245,7 @@ fn models(p: &Picker, app: &App) -> Body {
         rows.push((Line::from(spans), Some(i)));
     }
     if rows.is_empty() {
-        b.line(Line::from(dim("nothing matches")));
+        b.line(Line::from(dim(t!("nothing matches"))));
         return b;
     }
 
@@ -269,23 +270,24 @@ fn models(p: &Picker, app: &App) -> Body {
 /// and at the right edge what kind of thing it is.
 fn palette(p: &Palette, width: usize) -> Body {
     let mut b = Body::default();
-    let query = if p.query.is_empty() { dim("a command, a skill, a model, a session…") } else { Span::raw(p.query.clone()) };
+    let query = if p.query.is_empty() { dim(t!("a command, a skill, a model, a session…")) } else { Span::raw(p.query.clone()) };
     b.line(Line::from(query));
     b.cursor = Some((p.query.width() as u16, 0));
     b.blank();
     let found = p.matches();
     if found.is_empty() {
-        b.line(Line::from(dim("nothing matches")));
+        b.line(Line::from(dim(t!("nothing matches"))));
         return b;
     }
     let first = p.selected.saturating_sub(MODEL_ROWS - 1);
     for (i, found) in found.iter().enumerate().skip(first).take(MODEL_ROWS) {
         let sel = i == p.selected;
-        let room = width.saturating_sub(2 + found.kind.width() + 2);
+        let kind = tr_static(found.kind);
+        let room = width.saturating_sub(2 + kind.width() + 2);
         let label = cut(&found.label, room);
         let note = cut(&found.note, room.saturating_sub(label.width() + 2));
         let pad = room.saturating_sub(label.width() + 2 + note.width()) + 2;
-        b.row(Line::from(vec![marker(sel), item(label, sel), dim(format!("  {note}")), Span::raw(" ".repeat(pad)), dim(found.kind)]), Hit::Row(i));
+        b.row(Line::from(vec![marker(sel), item(label, sel), dim(format!("  {note}")), Span::raw(" ".repeat(pad)), dim(kind)]), Hit::Row(i));
     }
     b.blank();
     b.line(Line::from(dim(keymap::hint(&[Place::Picker], width))));
@@ -311,11 +313,11 @@ pub fn effort_glyph(e: sqwrt_llm::Effort) -> char {
 fn effort_note(e: sqwrt_llm::Effort) -> &'static str {
     use sqwrt_llm::Effort::*;
     match e {
-        Low => "quick and terse: little thinking, few tool calls",
-        Medium => "a balance of speed and depth for everyday work",
-        High => "thinks hard problems through and checks its work",
-        XHigh => "for long agentic runs · much more thinking, up to 32k out",
-        Max => "no holding back · slowest and costliest, up to 64k out",
+        Low => t!("quick and terse: little thinking, few tool calls"),
+        Medium => t!("a balance of speed and depth for everyday work"),
+        High => t!("thinks hard problems through and checks its work"),
+        XHigh => t!("for long agentic runs · much more thinking, up to 32k out"),
+        Max => t!("no holding back · slowest and costliest, up to 64k out"),
     }
 }
 
@@ -327,9 +329,9 @@ fn effort(p: &EffortPicker, width: usize) -> Body {
     b.line(Line::from(vec![Span::styled(provider.to_owned(), theme::fg(ACCENT)), dim(" / "), Span::raw(model.to_owned())]));
     b.blank();
     if p.levels.is_empty() {
-        b.line(Line::from(dim("this model takes no effort setting; it thinks as it likes")));
+        b.line(Line::from(dim(t!("this model takes no effort setting; it thinks as it likes"))));
         b.blank();
-        b.line(Line::from(dim("esc close")));
+        b.line(Line::from(dim(t!("esc close"))));
         return b;
     }
 
@@ -361,7 +363,7 @@ fn effort(p: &EffortPicker, width: usize) -> Body {
         }
         b.line(Line::from(spans));
     }
-    let names = std::iter::once("auto").chain(p.levels.iter().map(|l| l.name()));
+    let names = std::iter::once(t!("auto")).chain(p.levels.iter().map(|l| l.name()));
     let mut labels = Vec::new();
     let mut marks = Vec::new();
     for (i, name) in names.enumerate() {
@@ -384,12 +386,17 @@ fn effort(p: &EffortPicker, width: usize) -> Body {
         Some(e) => vec![Span::styled(e.name(), theme::bold(TEXT)), Span::raw(format!(" · {}", effort_note(e)))],
         None => {
             let default = p.default.map_or(String::new(), |d| format!(" ({d})"));
-            vec![Span::styled("auto", theme::bold(TEXT)), Span::raw(format!(" · the model's own default{default}; sqwrt sends nothing"))]
+            vec![Span::styled(t!("auto"), theme::bold(TEXT)), Span::raw(t!(" · the model's own default{}; sqwrt sends nothing", default))]
         }
     };
-    b.line(Line::from(note));
+    // A long note goes on to the next line rather than off the edge.
+    for line in wrap::wrap(Line::from(note), width, 0) {
+        b.line(line);
+    }
     b.blank();
-    b.line(Line::from(dim(format!("{} · kept for this model", keymap::hint(&[Place::Effort], width)))));
+    // The keys give way to what is said after them.
+    let kept = t!("{} · kept for this model", "").width();
+    b.line(Line::from(dim(t!("{} · kept for this model", keymap::hint(&[Place::Effort], width.saturating_sub(kept))))));
     b
 }
 
@@ -436,14 +443,15 @@ pub fn cut(s: &str, width: usize) -> String {
 
 fn title(d: &Providers) -> Vec<Span<'static>> {
     let crumb = |a: String, b: String| vec![Span::styled(format!(" {a}"), theme::fg(MUTED)), Span::styled(format!(" › {b} "), theme::bold(TEXT))];
+    let providers = || t!("providers").to_owned();
     match &d.view {
-        View::List => vec![Span::styled(" providers ", theme::bold(TEXT))],
-        View::Detail(id) => crumb("providers".into(), id.clone()),
-        View::Catalog(_) | View::AddProvider(_, None) => crumb("providers".into(), "add".into()),
-        View::AddProvider(_, Some(p)) => crumb("providers".into(), p.name.into()),
-        View::AddKey(id, _) => crumb(id.clone(), "add key".into()),
-        View::SignIn(s) => crumb("providers".into(), sign_in_as(&s.provider).into()),
-        View::Risk(_) => crumb("providers".into(), "before you sign in".into()),
+        View::List => vec![Span::styled(format!(" {} ", providers()), theme::bold(TEXT))],
+        View::Detail(id) => crumb(providers(), id.clone()),
+        View::Catalog(_) | View::AddProvider(_, None) => crumb(providers(), t!("add").into()),
+        View::AddProvider(_, Some(p)) => crumb(providers(), p.name.into()),
+        View::AddKey(id, _) => crumb(id.clone(), t!("add key").into()),
+        View::SignIn(s) => crumb(providers(), sign_in_as(&s.provider).into()),
+        View::Risk(_) => crumb(providers(), t!("before you sign in").into()),
     }
 }
 
@@ -463,7 +471,7 @@ fn providers(d: &Providers, tick: usize, inner_w: usize) -> Body {
         View::List => list(&mut b, d),
         View::Detail(id) => match d.provider(id) {
             Some(p) => detail(&mut b, d, p),
-            None => b.line(Line::from(dim(format!("`{id}` is gone")))),
+            None => b.line(Line::from(dim(t!("`{}` is gone", id)))),
         },
         View::Catalog(q) => catalog(&mut b, d, q),
         View::AddProvider(form, preset) => {
@@ -472,24 +480,24 @@ fn providers(d: &Providers, tick: usize, inner_w: usize) -> Body {
                     b.line(Line::from(vec![Span::raw("  "), dim(p.url)]));
                     b.blank();
                     match p.key_url {
-                        Some(url) => format!("get a key: {url}"),
-                        None => format!("start {} first; no key needed", p.name),
+                        Some(url) => t!("get a key: {}", url),
+                        None => t!("start {} first; no key needed", p.name),
                     }
                 }
-                None => "OpenAI-compatible or Anthropic · models are fetched automatically".to_owned(),
+                None => t!("OpenAI-compatible or Anthropic · models are fetched automatically").to_owned(),
             };
             fields(&mut b, form);
             b.blank();
             footer(&mut b, d, tick, &tip);
             b.blank();
-            button(&mut b, "connect", "tab next · enter connect · esc back");
+            button(&mut b, t!("connect"), t!("tab next · enter connect · esc back"));
         }
         View::AddKey(_, form) => {
             fields(&mut b, form);
             b.blank();
-            footer(&mut b, d, tick, "the key joins the pool; requests fail over between keys");
+            footer(&mut b, d, tick, t!("the key joins the pool; requests fail over between keys"));
             b.blank();
-            button(&mut b, "add key", "tab next · enter add · esc back");
+            button(&mut b, t!("add key"), t!("tab next · enter add · esc back"));
         }
         View::SignIn(s) => sign_in(&mut b, d, s, tick, inner_w),
         View::Risk(r) => risk(&mut b, r, inner_w),
@@ -498,15 +506,15 @@ fn providers(d: &Providers, tick: usize, inner_w: usize) -> Body {
         b.blank();
         let hint = match &d.view {
             View::Detail(id) if Providers::signs_in(id) => match d.rows(id).get(d.selected) {
-                Some(Row::Key(_)) => "enter use · s sign in again · d sign out · a add account",
-                _ => "enter select · a add account · esc back",
+                Some(Row::Key(_)) => t!("enter use · s sign in again · d sign out · a add account"),
+                _ => t!("enter select · a add account · esc back"),
             },
             View::Detail(id) => match d.rows(id).get(d.selected) {
-                Some(Row::Strategy) => "enter switch · esc back",
-                Some(Row::Key(_)) => "d remove key · a add key · esc back",
-                _ => "enter select · esc back",
+                Some(Row::Strategy) => t!("enter switch · esc back"),
+                Some(Row::Key(_)) => t!("d remove key · a add key · esc back"),
+                _ => t!("enter select · esc back"),
             },
-            _ => "enter open · a add · d remove",
+            _ => t!("enter open · a add · d remove"),
         };
         footer(&mut b, d, tick, hint);
     }
@@ -521,13 +529,13 @@ fn footer(b: &mut Body, d: &Providers, tick: usize, hint: &str) {
             dim(busy.clone()),
         ]));
     } else if let Some(err) = &d.error {
-        for l in err.lines() {
+        for l in tr(err).lines() {
             b.line(Line::from(Span::styled(l.to_owned(), theme::fg(ERR))));
         }
     } else if let Some(info) = &d.info {
         b.line(Line::from(Span::styled(info.clone(), theme::bold(ACCENT))));
     } else if d.confirm.is_some() {
-        b.line(Line::from(Span::styled("press again to remove", theme::fg(ERR))));
+        b.line(Line::from(Span::styled(t!("press again to remove"), theme::fg(ERR))));
     } else {
         b.line(Line::from(dim(hint.to_owned())));
     }
@@ -536,7 +544,7 @@ fn footer(b: &mut Body, d: &Providers, tick: usize, hint: &str) {
 const CATALOG_ROWS: usize = 12;
 
 fn catalog(b: &mut Body, d: &Providers, query: &str) {
-    let q = if query.is_empty() { dim("search…") } else { Span::raw(query.to_owned()) };
+    let q = if query.is_empty() { dim(t!("search…")) } else { Span::raw(query.to_owned()) };
     b.cursor = Some((query.width() as u16, b.y()));
     b.line(Line::from(q));
     b.blank();
@@ -550,23 +558,23 @@ fn catalog(b: &mut Body, d: &Providers, query: &str) {
         let line = match presets.get(i) {
             Some(p) => {
                 let how = match p.id {
-                    "chatgpt" => "Continue with ChatGPT".to_owned(),
-                    id if p.sign_in => format!("sign in with {}", crate::signin::name(id)),
-                    _ if p.local() => "local, no key".to_owned(),
-                    _ => "api key".to_owned(),
+                    "chatgpt" => t!("Continue with ChatGPT").to_owned(),
+                    id if p.sign_in => t!("sign in with {}", crate::signin::name(id)),
+                    _ if p.local() => t!("local, no key").to_owned(),
+                    _ => t!("api key").to_owned(),
                 };
                 Line::from(vec![marker(sel), item(format!("{:<w$}  ", p.name), sel), dim(how)])
             }
             None => Line::from(vec![
                 marker(sel),
-                Span::styled("+ custom URL", if sel { theme::bold(ACCENT) } else { theme::fg(ACCENT) }),
-                dim("  any OpenAI-compatible or Anthropic endpoint"),
+                Span::styled(t!("+ custom URL"), if sel { theme::bold(ACCENT) } else { theme::fg(ACCENT) }),
+                dim(t!("  any OpenAI-compatible or Anthropic endpoint")),
             ]),
         };
         b.row(line, Hit::Row(i));
     }
     b.blank();
-    footer(b, d, 0, "type to search · enter pick · esc back");
+    footer(b, d, 0, t!("type to search · enter pick · esc back"));
 }
 
 fn list(b: &mut Body, d: &Providers) {
@@ -574,29 +582,25 @@ fn list(b: &mut Body, d: &Providers) {
     for (i, p) in d.list.iter().enumerate() {
         let sel = i == d.selected;
         let local = p.accounts.iter().all(|a| d.keys.get(&(p.id.clone(), a.clone())).is_none_or(|k| k == "no key"));
-        let keys = match p.accounts.len() {
-            1 if Providers::signs_in(&p.id) => "1 account".to_owned(),
-            n if Providers::signs_in(&p.id) => format!("{n} accounts"),
-            _ if local => "local".to_owned(),
-            1 => "1 key".to_owned(),
-            n => format!("{n} keys"),
+        let n = p.accounts.len() as u64;
+        let keys = match () {
+            _ if Providers::signs_in(&p.id) => plural(n, "{} account", "{} accounts"),
+            _ if local => t!("local").to_owned(),
+            _ => plural(n, "{} key", "{} keys"),
         };
-        let models = match p.models.len() {
-            1 => "1 model".to_owned(),
-            n => format!("{n} models"),
-        };
+        let models = plural(p.models.len() as u64, "{} model", "{} models");
         let info = format!("{} · {keys} · {models}", short_protocol(p.protocol));
         b.row(Line::from(vec![marker(sel), item(format!("{:<w$}  ", p.id), sel), dim(info)]), Hit::Row(i));
     }
     let i = d.list.len();
     let sel = d.selected == i;
-    b.row(Line::from(vec![marker(sel), Span::styled("+ add provider", if sel { theme::bold(ACCENT) } else { theme::fg(ACCENT) })]), Hit::Row(i));
+    b.row(Line::from(vec![marker(sel), Span::styled(t!("+ add provider"), if sel { theme::bold(ACCENT) } else { theme::fg(ACCENT) })]), Hit::Row(i));
 }
 
 fn detail(b: &mut Body, d: &Providers, p: &ProviderConfig) {
     let rows = d.rows(&p.id);
     let sel = |r: &Row| rows.get(d.selected) == Some(r);
-    let field = |k: &str| dim(format!("{k:<10}"));
+    let field = |k: &'static str| dim(format!("{:<10}", tr_static(k)));
 
     let plan = Providers::signs_in(&p.id);
     b.line(Line::from(vec![Span::raw("  "), field("url"), Span::raw(p.base_url.clone())]));
@@ -617,7 +621,7 @@ fn detail(b: &mut Body, d: &Providers, p: &ProviderConfig) {
         );
     }
     b.blank();
-    b.line(Line::from(vec![Span::raw("  "), dim(if plan { "accounts · the first one is used" } else { "keys" })]));
+    b.line(Line::from(vec![Span::raw("  "), dim(if plan { t!("accounts · the first one is used") } else { t!("keys") })]));
     let w = p.accounts.iter().map(|a| a.width()).max().unwrap_or(0).max(8);
     for (i, row) in rows.iter().enumerate() {
         match row {
@@ -627,17 +631,18 @@ fn detail(b: &mut Body, d: &Providers, p: &ProviderConfig) {
                 let mut line = vec![marker(s), item(format!("{label:<w$}  "), s)];
                 if plan {
                     let active = p.accounts.first() == Some(label);
-                    let status = masked.rsplit(" · ").next().unwrap_or_default().to_owned();
-                    line.push(if active { Span::styled("● active  ", theme::fg(ACCENT)) } else { dim("          ") });
+                    let status = tr(masked.rsplit(" · ").next().unwrap_or_default()).into_owned();
+                    let active_w = t!("● active").width().max(8) + 2;
+                    line.push(if active { Span::styled(format!("{:<active_w$}", t!("● active")), theme::fg(ACCENT)) } else { dim(" ".repeat(active_w)) });
                     line.push(dim(status));
                 } else {
-                    line.push(dim(masked));
+                    line.push(dim(tr(&masked).into_owned()));
                 }
                 b.row(Line::from(line), Hit::Row(i));
             }
             Row::AddKey => {
                 let s = sel(row);
-                let label = if plan { format!("+ add account · Continue with {}", sign_in_as(&p.id)) } else { "+ add key".to_owned() };
+                let label = if plan { t!("+ add account · Continue with {}", sign_in_as(&p.id)) } else { t!("+ add key").to_owned() };
                 b.row(Line::from(vec![marker(s), Span::styled(label, if s { theme::bold(ACCENT) } else { theme::fg(ACCENT) })]), Hit::Row(i));
             }
             _ => {}
@@ -649,8 +654,8 @@ fn detail(b: &mut Body, d: &Providers, p: &ProviderConfig) {
     let refresh_i = rows.iter().position(|r| *r == Row::Refresh).unwrap_or(0);
     let remove_i = rows.iter().position(|r| *r == Row::Remove).unwrap_or(0);
     let (rs, xs) = (sel(&Row::Refresh), sel(&Row::Remove));
-    let refresh = format!("↻ refresh models ({})", p.models.len());
-    let remove = if plan { "✕ sign out all" } else { "✕ remove provider" };
+    let refresh = t!("↻ refresh models ({})", p.models.len());
+    let remove = if plan { t!("✕ sign out all") } else { t!("✕ remove provider") };
     let y = b.y();
     let gap = "    ";
     let refresh_w = 2 + refresh.width() as u16;
@@ -668,37 +673,37 @@ fn detail(b: &mut Body, d: &Providers, p: &ProviderConfig) {
 fn sign_in(b: &mut Body, d: &Providers, s: &dialog::SignIn, tick: usize, inner_w: usize) {
     let who = sign_in_as(&s.provider);
     let what = match &s.again {
-        Some(label) => format!("Sign {label} in again with {who}."),
-        None => format!("Continue with {who} to use your plan in sqwrt."),
+        Some(label) => t!("Sign {} in again with {}.", label, who),
+        None => t!("Continue with {} to use your plan in sqwrt.", who),
     };
     b.line(Line::from(Span::styled(what, theme::bold(TEXT))));
-    b.line(Line::from(dim("Requests then use your plan; its limits apply.")));
+    b.line(Line::from(dim(t!("Requests then use your plan; its limits apply."))));
     b.blank();
     match &s.url {
-        None => b.line(Line::from(vec![Span::styled(format!("{} ", spinner(tick)), theme::fg(ACCENT)), dim("starting…")])),
+        None => b.line(Line::from(vec![Span::styled(format!("{} ", spinner(tick)), theme::fg(ACCENT)), dim(t!("starting…"))])),
         Some(_) => {
-            let how = if s.opened { "Opened in your browser" } else { "Could not open a browser" };
+            let how = if s.opened { t!("Opened in your browser") } else { t!("Could not open a browser") };
             b.line(Line::from(vec![
                 Span::styled(format!("{} ", spinner(tick)), theme::fg(ACCENT)),
-                Span::raw(format!("{how} · waiting for you to sign in")),
+                Span::raw(format!("{how} · {}", t!("waiting for you to sign in"))),
             ]));
-            b.line(Line::from(vec![dim("  ctrl+y copies the link · it also opens in another browser")]));
+            b.line(Line::from(vec![dim(t!("  ctrl+y copies the link · it also opens in another browser"))]));
         }
     }
     b.blank();
     if s.polls {
         // A device sign-in: the page asks for the code, and sqwrt notices by itself.
         if let Some(code) = &s.code {
-            b.line(Line::from(vec![dim("The page asks for this code:  "), Span::styled(code.clone(), theme::bold(ACCENT))]));
+            b.line(Line::from(vec![dim(t!("The page asks for this code:  ")), Span::styled(code.clone(), theme::bold(ACCENT))]));
             b.blank();
         }
-        b.line(Line::from(dim("Sign in on any device; this finishes by itself.")));
+        b.line(Line::from(dim(t!("Sign in on any device; this finishes by itself."))));
         b.blank();
-        footer(b, d, tick, "esc cancels");
+        footer(b, d, tick, t!("esc cancels"));
     } else {
         fields(b, &s.paste);
         b.blank();
-        footer(b, d, tick, "enter uses a pasted address · esc cancels");
+        footer(b, d, tick, t!("enter uses a pasted address · esc cancels"));
     }
     // Last, so a short terminal clips the tail of a long link rather than the
     // controls. It is here whole so it can be selected by hand when neither
@@ -714,11 +719,14 @@ fn sign_in(b: &mut Body, d: &Providers, s: &dialog::SignIn, tick: usize, inner_w
 fn fields(b: &mut Body, form: &Form) {
     for (i, f) in form.fields.iter().enumerate() {
         let focused = i == form.focus;
-        let value = if f.value.is_empty() { dim(f.placeholder.clone()) } else { Span::raw(f.shown()) };
+        let value = if f.value.is_empty() { dim(tr(&f.placeholder).into_owned()) } else { Span::raw(f.shown()) };
+        let label = tr_static(f.label);
+        // A label longer than the column pushes its value along.
+        let room = LABEL.max(label.width() + 1);
         if focused {
-            b.cursor = Some((2 + LABEL as u16 + f.shown().width() as u16, b.y()));
+            b.cursor = Some((2 + room as u16 + f.shown().width() as u16, b.y()));
         }
-        let label = Span::styled(format!("{:<LABEL$}", f.label), if focused { theme::bold(TEXT) } else { theme::fg(MUTED) });
+        let label = Span::styled(format!("{label:<room$}"), if focused { theme::bold(TEXT) } else { theme::fg(MUTED) });
         b.row(Line::from(vec![marker(focused), label, value]), Hit::Field(i));
     }
 }
@@ -732,7 +740,7 @@ fn button(b: &mut Body, label: &str, hint: &str) {
 /// The notice a provider's sign-in has to clear first: red heading, what it
 /// risks, and two buttons.
 fn risk(b: &mut Body, r: &dialog::Risk, inner_w: usize) {
-    b.line(Line::from(Span::styled("!!! ACCOUNT BAN RISK !!!", theme::bold(ERR))));
+    b.line(Line::from(Span::styled(t!("!!! ACCOUNT BAN RISK !!!"), theme::bold(ERR))));
     b.blank();
     for para in dialog::risk_notice(&r.provider).unwrap_or_default().lines() {
         for line in wrap::wrap(Line::from(Span::styled(para.to_owned(), theme::fg(TEXT))), inner_w, 0) {
@@ -740,7 +748,7 @@ fn risk(b: &mut Body, r: &dialog::Risk, inner_w: usize) {
         }
         b.blank();
     }
-    let (yes, no) = (" continue ", " cancel ");
+    let (yes, no) = (format!(" {} ", t!("continue")), format!(" {} ", t!("cancel")));
     let (w1, w2) = (yes.width() as u16, no.width() as u16);
     let y = b.y();
     b.hits.push((y, 0, w1, Hit::Submit));

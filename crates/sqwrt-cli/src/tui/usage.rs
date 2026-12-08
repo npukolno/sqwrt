@@ -18,6 +18,7 @@ use sqwrt_providers::usage::amount;
 use sqwrt_llm::Tokens;
 
 use super::side::tokens;
+use crate::i18n::{plural, t, tr, tr_static};
 use crate::sessions::Activity;
 
 const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -31,14 +32,20 @@ fn now() -> u64 {
 
 /// `<1m`, `45m`, `2h 13m`, `4d 3h`.
 fn span(s: u64) -> String {
+    let (m, h, d) = (t!("m"), t!("h"), t!("d"));
     match s {
-        0..60 => "<1m".into(),
-        60..3600 => format!("{}m", s / 60),
-        3600..86_400 if s % 3600 < 60 => format!("{}h", s / 3600),
-        3600..86_400 => format!("{}h {}m", s / 3600, s % 3600 / 60),
-        _ if s % 86_400 < 3600 => format!("{}d", s / 86_400),
-        _ => format!("{}d {}h", s / 86_400, s % 86_400 / 3600),
+        0..60 => format!("<1{m}"),
+        60..3600 => format!("{}{m}", s / 60),
+        3600..86_400 if s % 3600 < 60 => format!("{}{h}", s / 3600),
+        3600..86_400 => format!("{}{h} {}{m}", s / 3600, s % 3600 / 60),
+        _ if s % 86_400 < 3600 => format!("{}{d}", s / 86_400),
+        _ => format!("{}{d} {}{h}", s / 86_400, s % 86_400 / 3600),
     }
+}
+
+/// A count with its word, the count as `amount` writes it: `1,234 prompts`.
+fn counted(n: usize, one: &'static str, many: &'static str) -> String {
+    plural(n as u64, one, many).replacen(&n.to_string(), &amount(n as f64), 1)
 }
 
 /// Each signed-in account, with a meter for every limit its vendor told.
@@ -53,7 +60,7 @@ pub fn limits(app: &App, width: usize) -> Page {
         .enumerate()
         .map(|(i, p)| {
             let (plan, rows, empty) = match &p.answer {
-                Answer::Asking => (p.plan.clone(), Vec::new(), format!("{} asking…", spinner(app.sqwrtik.tick))),
+                Answer::Asking => (p.plan.clone(), Vec::new(), t!("{} asking…", spinner(app.sqwrtik.tick))),
                 Answer::Told(u) => {
                     let rows = u
                         .limits
@@ -61,18 +68,21 @@ pub fn limits(app: &App, width: usize) -> Page {
                         .enumerate()
                         .map(|(n, l)| {
                             let when = l.resets_at.map(|at| {
-                                let (verb, s) = (if l.ends { "ends" } else { "resets" }, at.saturating_sub(now));
-                                match (s, narrow) {
-                                    (0, _) => format!("{verb} now"),
-                                    (s, true) => format!("in {}", span(s)),
-                                    (s, false) => format!("{verb} in {}", span(s)),
+                                let s = at.saturating_sub(now);
+                                match (s, narrow, l.ends) {
+                                    (0, _, true) => t!("ends now").to_owned(),
+                                    (0, _, false) => t!("resets now").to_owned(),
+                                    (s, true, _) => format!("{} {}", t!("in"), span(s)),
+                                    (s, false, true) => t!("ends in {}", span(s)),
+                                    (s, false, false) => t!("resets in {}", span(s)),
                                 }
                             });
-                            let info = [l.note.clone(), when].into_iter().flatten().collect::<Vec<_>>().join(" · ");
-                            meter(Target::Limit(i, Some(n)), &l.name, l.used, info, width)
+                            let note = l.note.as_deref().map(|n| tr(n).into_owned());
+                            let info = [note, when].into_iter().flatten().collect::<Vec<_>>().join(" · ");
+                            meter(Target::Limit(i, Some(n)), &tr(&l.name), l.used, info, width)
                         })
                         .collect();
-                    (p.plan.clone(), rows, "it names no limits".to_owned())
+                    (p.plan.clone(), rows, t!("it names no limits").to_owned())
                 }
                 Answer::Silent => {
                     // What the last answer's headers said is all there is to go by.
@@ -81,20 +91,20 @@ pub fn limits(app: &App, width: usize) -> Page {
                         .flatten()
                         .and_then(|l| l.percent_left());
                     let row = match used {
-                        Some(left) => meter(Target::Limit(i, None), "Rate limit", 100.0 - f64::from(left), "as the last answer said".into(), width),
-                        None => Row::new(Target::Limit(i, None), vec![Cell::dim("the vendor gives apps no figures")]).tag("enter opens its page"),
+                        Some(left) => meter(Target::Limit(i, None), t!("Rate limit"), 100.0 - f64::from(left), t!("as the last answer said").into(), width),
+                        None => Row::new(Target::Limit(i, None), vec![Cell::dim(t!("the vendor gives apps no figures"))]).tag(t!("enter opens its page")),
                     };
                     (p.plan.clone(), vec![row], String::new())
                 }
-                Answer::Failed(why) => (p.plan.clone(), vec![Row::new(Target::Limit(i, None), vec![Cell::Text(why.clone(), theme::fg(ERR))])], String::new()),
+                Answer::Failed(why) => (p.plan.clone(), vec![Row::new(Target::Limit(i, None), vec![Cell::Text(tr(why).into_owned(), theme::fg(ERR))])], String::new()),
             };
             Section::new(format!("{plan} · {}", p.label), rows, empty).uncounted()
         })
         .collect();
     if sections.is_empty() {
-        sections.push(Section::new("", Vec::new(), "no signed-in plans — sign in to one in /providers; an API key has no plan limits to show"));
+        sections.push(Section::new("", Vec::new(), t!("no signed-in plans — sign in to one in /providers; an API key has no plan limits to show")));
     }
-    Page { sections, about: "as each vendor's own client shows it", ..Default::default() }
+    Page { sections, about: t!("as each vendor's own client shows it"), ..Default::default() }
 }
 
 /// A limit's row: its name and what it says beside it, and under them a
@@ -134,14 +144,14 @@ pub fn limit_detail(app: &App, account: usize, limit: Option<usize>, width: usiz
     let mut lines = Vec::new();
     // Models that share a quota are named; an error is told whole.
     let said = match (&p.answer, limit) {
-        (Answer::Told(u), Some(n)) => u.limits.get(n).filter(|l| !l.shared.is_empty()).map(|l| (format!("shared by {}", l.shared.join(", ")), theme::fg(TEXT))),
-        (Answer::Failed(why), _) => Some((why.clone(), theme::fg(ERR))),
+        (Answer::Told(u), Some(n)) => u.limits.get(n).filter(|l| !l.shared.is_empty()).map(|l| (t!("shared by {}", l.shared.join(", ")), theme::fg(TEXT))),
+        (Answer::Failed(why), _) => Some((tr(why).into_owned(), theme::fg(ERR))),
         _ => None,
     };
     if let Some((text, style)) = said {
         lines.extend(wrap(Line::from(Span::styled(text, style)), width, 0).into_iter().take(DETAIL_LINES - 1));
     }
-    let asked = app.plans.asked.map_or(String::new(), |t| format!(" · asked {}", crate::text::age(t.elapsed().as_secs())));
+    let asked = app.plans.asked.map_or(String::new(), |at| format!(" · {}", t!("asked {}", crate::text::age(at.elapsed().as_secs()))));
     let url = crate::signin::usage_url(&p.provider);
     let page = if url.is_empty() { String::new() } else { format!(" · {}", url.trim_start_matches("https://")) };
     lines.push(Line::from(dim(cut(&format!("{}{page}{asked}", p.provider), width))));
@@ -170,7 +180,7 @@ fn weekday(day: i64) -> usize {
 /// `Tue 3 Nov`.
 fn date(day: i64) -> String {
     let (_, m, d) = civil(day);
-    format!("{} {d} {}", WEEKDAYS[weekday(day)], MONTHS[m - 1])
+    format!("{} {d} {}", tr_static(WEEKDAYS[weekday(day)]), tr_static(MONTHS[m - 1]))
 }
 
 /// How green a day is, by its prompts against the busiest day shown.
@@ -197,13 +207,13 @@ fn grid(a: &Activity, width: usize) -> Vec<Line<'static>> {
         let start = prev.is_some() || d <= 7;
         if Some(m) != prev && start && months.width() <= LABELS + c {
             months.push_str(&" ".repeat(LABELS + c - months.width()));
-            months.push_str(MONTHS[m - 1]);
+            months.push_str(tr_static(MONTHS[m - 1]));
         }
         prev = Some(m);
     }
     let mut lines = vec![Line::from(dim(cut(&months, width)))];
     for (row, name) in WEEKDAYS.iter().enumerate() {
-        let name = if row % 2 == 1 { name } else { "" };
+        let name = if row % 2 == 1 { tr_static(name) } else { "" };
         let mut spans = vec![dim(format!("{name:<LABELS$}"))];
         for c in 0..weeks {
             let day = first + 7 * c as i64 + row as i64;
@@ -232,34 +242,35 @@ fn spread(left: String, right: Vec<Span<'static>>, width: usize) -> Line<'static
 
 /// The grid of the year's prompts, the counts under it, and the folders.
 pub fn activity(s: &Screen, width: usize) -> Page {
-    let about = "the prompts you typed, in every folder's saved sessions";
+    let about = t!("the prompts you typed, in every folder's saved sessions");
     let Some(a) = &s.activity else {
-        let head = vec![Line::from(dim("counting the prompts of every folder's sessions…"))];
+        let head = vec![Line::from(dim(t!("counting the prompts of every folder's sessions…")))];
         return Page { head, sections: vec![Section::new("", Vec::new(), "")], about, ..Default::default() };
     };
     let mut head = grid(a, width);
-    let plural = |n: usize, one: &str| if n == 1 { format!("1 {one}") } else { format!("{} {one}s", amount(n as f64)) };
     let total = if a.sessions == 0 {
-        "no prompts yet".to_owned()
+        t!("no prompts yet").to_owned()
     } else {
-        format!("{} in {} · {} active", plural(a.prompts() as usize, "prompt"), plural(a.sessions, "session"), plural(a.days.len(), "day"))
+        let prompts = counted(a.prompts() as usize, "{} prompt", "{} prompts");
+        t!("{} in {} · {} active", prompts, counted(a.sessions, "{} session", "{} sessions"), counted(a.days.len(), "{} day", "{} days"))
     };
-    let mut legend = vec![dim("less ")];
+    let mut legend = vec![dim(t!("less "))];
     legend.extend((0..=4).map(|l| Span::styled("■", theme::heat(l))));
-    legend.push(dim(" more"));
+    legend.push(dim(t!(" more")));
     head.push(Line::default());
     head.push(spread(total, legend, width));
     if a.sessions > 0 {
         let (current, longest) = a.streaks();
-        let mut parts = vec![format!("streak {}", plural(current as usize, "day"))];
+        let days = |n: usize| counted(n, "{} day", "{} days");
+        let mut parts = vec![t!("streak {}", days(current as usize))];
         if longest > current {
-            parts.push(format!("longest {}", plural(longest as usize, "day")));
+            parts.push(t!("longest {}", days(longest as usize)));
         }
         if let Some((day, n)) = a.busiest() {
-            parts.push(format!("busiest {}: {n}", date(day)));
+            parts.push(t!("busiest {}: {}", date(day), n));
         }
         if a.longest >= 60 {
-            parts.push(format!("longest session {}", span(a.longest)));
+            parts.push(t!("longest session {}", span(a.longest)));
         }
         // As many as fit, the first first.
         let mut line = String::new();
@@ -274,29 +285,29 @@ pub fn activity(s: &Screen, width: usize) -> Page {
     }
     let spent = a.spent();
     if spent != Tokens::default() {
-        let mut parts = vec![format!("{} tokens", tokens(spent.input + spent.output))];
+        let mut parts = vec![t!("{} tokens", tokens(spent.input + spent.output))];
         // Plans have no price per token; what is told is what was priced.
         if let Some(usd) = a.usd() {
             let some = if a.models.iter().any(|s| s.usd.is_none()) { "≥ " } else { "" };
             parts.push(format!("{some}{}", dollars(usd)));
         }
         if spent.cache_read > 0 {
-            parts.push(format!("{}% from cache", spent.cache_read * 100 / spent.input.max(1)));
+            parts.push(t!("{}% from cache", spent.cache_read * 100 / spent.input.max(1)));
         }
         if let Some(top) = a.models.first() {
-            parts.push(format!("mostly {}", top.model));
+            parts.push(t!("mostly {}", top.model));
         }
         head.push(Line::from(dim(cut(&parts.join(" · "), width))));
     }
     let now = now();
-    let used = |t: &Tokens| if *t == Tokens::default() { String::new() } else { format!(" · {} tokens", tokens(t.input + t.output)) };
+    let used = |spent: &Tokens| if *spent == Tokens::default() { String::new() } else { format!(" · {}", t!("{} tokens", tokens(spent.input + spent.output))) };
     let folders = a
         .folders
         .iter()
         .enumerate()
         .map(|(i, f)| {
             Row::new(Target::Folder(i), vec![Cell::Name(f.path.clone())])
-                .tag(format!("{}{} · {}", plural(f.prompts, "prompt"), used(&f.spent), crate::text::age(now.saturating_sub(f.last))))
+                .tag(format!("{}{} · {}", counted(f.prompts, "{} prompt", "{} prompts"), used(&f.spent), crate::text::age(now.saturating_sub(f.last))))
         })
         .collect();
     let models = a
@@ -305,12 +316,12 @@ pub fn activity(s: &Screen, width: usize) -> Page {
         .enumerate()
         .map(|(i, s)| {
             let cost = s.usd.map_or(String::new(), dollars);
-            Row::new(Target::Spend(i), vec![Cell::Name(s.model.clone()), Cell::dim(format!("{} tokens", tokens(s.tokens.input + s.tokens.output)))]).tag(cost)
+            Row::new(Target::Spend(i), vec![Cell::Name(s.model.clone()), Cell::dim(t!("{} tokens", tokens(s.tokens.input + s.tokens.output)))]).tag(cost)
         })
         .collect();
     Page {
         head,
-        sections: vec![Section::new("folders", folders, ""), Section::new("models", models, "")],
+        sections: vec![Section::new(t!("folders"), folders, ""), Section::new(t!("models"), models, "")],
         about,
         ..Default::default()
     }

@@ -17,6 +17,7 @@ use super::mascot::{self, spinner};
 use super::popup::{Body, cut, dim};
 use super::theme::{self, *};
 use super::wrap::wrap;
+use crate::i18n::t;
 
 /// Columns the panel takes, border included.
 pub const WIDTH: u16 = 32;
@@ -120,8 +121,8 @@ pub fn draw(f: &mut Frame, app: &App, area: Rect, with_mascot: bool, hits: &mut 
 /// The session's title, or "new session" and when it began.
 fn title(b: &mut Body, app: &App, w: usize) {
     let Some(text) = app.title() else {
-        b.line(Line::from(Span::styled("new session", theme::bold(TEXT))));
-        b.line(Line::from(dim(format!("started {}", crate::text::ago(app.started)))));
+        b.line(Line::from(Span::styled(t!("new session"), theme::bold(TEXT))));
+        b.line(Line::from(dim(t!("started {}", crate::text::ago(app.started)))));
         return;
     };
     let mut lines = wrap(Line::from(Span::styled(text.to_owned(), theme::bold(TEXT))), w, 0);
@@ -137,7 +138,7 @@ fn title(b: &mut Body, app: &App, w: usize) {
 }
 
 fn context(b: &mut Body, app: &App, w: usize) {
-    header(b, app, "Context", None, String::new(), w);
+    header(b, app, t!("Context"), None, String::new(), w);
     match app.context.filter(|(_, window)| *window > 0) {
         Some((used, window)) => {
             let pct = (used * 100 / window).min(100);
@@ -145,7 +146,7 @@ fn context(b: &mut Body, app: &App, w: usize) {
             let shown = if pct < 10 { format!("{:.1}%", used as f64 * 100.0 / window as f64) } else { format!("{pct}%") };
             let hot = pct >= 70;
             b.line(spread(
-                vec![Span::raw(format!("{} / {}", tokens(used), tokens(window))), dim(" tokens")],
+                vec![Span::raw(format!("{} / {}", tokens(used), tokens(window))), dim(t!(" tokens"))],
                 vec![Span::styled(shown, theme::fg(if hot { ACCENT } else { MUTED }))],
                 w,
             ));
@@ -155,7 +156,7 @@ fn context(b: &mut Body, app: &App, w: usize) {
                 Span::styled("─".repeat(w - filled), theme::fg(MUTED)),
             ]));
         }
-        None => b.line(Line::from(dim("nothing sent yet"))),
+        None => b.line(Line::from(dim(t!("nothing sent yet")))),
     }
 }
 
@@ -171,10 +172,10 @@ fn mcp(b: &mut Body, app: &App, w: usize) {
     }
     for (i, s) in servers.iter().enumerate() {
         let (dot, state) = match &s.status {
-            Status::Ready => (Span::styled("●", theme::fg(OK)), dim("connected")),
-            Status::Untrusted | Status::Off => (Span::styled("○", theme::fg(MUTED)), dim("off")),
-            Status::Connecting => (Span::styled(spinner(app.sqwrtik.tick), theme::fg(ACCENT)), dim("connecting…")),
-            Status::Failed(_) => (Span::styled("●", theme::fg(ERR)), Span::styled("error", theme::fg(ERR))),
+            Status::Ready => (Span::styled("●", theme::fg(OK)), dim(t!("connected"))),
+            Status::Untrusted | Status::Off => (Span::styled("○", theme::fg(MUTED)), dim(t!("off"))),
+            Status::Connecting => (Span::styled(spinner(app.sqwrtik.tick), theme::fg(ACCENT)), dim(t!("connecting…"))),
+            Status::Failed(_) => (Span::styled("●", theme::fg(ERR)), Span::styled(t!("error"), theme::fg(ERR))),
         };
         let room = w.saturating_sub(2 + 1 + state.content.width());
         b.row(spread(vec![dot, Span::raw(" "), Span::raw(cut(&s.name, room))], vec![state], w), Hit::McpServer(i));
@@ -188,7 +189,7 @@ fn todo(b: &mut Body, app: &App, w: usize) {
     }
     b.blank();
     let done = todos.iter().filter(|(_, s)| *s == TodoStatus::Completed).count();
-    if header(b, app, "Todo", Some(Section::Todo), format!("{done}/{}", todos.len()), w) {
+    if header(b, app, t!("Todo"), Some(Section::Todo), format!("{done}/{}", todos.len()), w) {
         return;
     }
     for (text, status) in &todos {
@@ -213,18 +214,18 @@ fn spent(b: &mut Body, app: &App, w: usize) {
         Some(usd) if usd > 0.0 => "<$0.01".into(),
         _ => tokens(spent.input + spent.output),
     };
-    header(b, app, "Spent", None, total, w);
+    header(b, app, t!("Spent"), None, total, w);
     b.line(Line::from(vec![
         Span::raw(tokens(spent.input)),
-        dim(" in · "),
+        dim(t!(" in · ")),
         Span::raw(tokens(spent.output)),
-        dim(" out"),
+        dim(t!(" out")),
     ]));
     if spent.cache_read > 0 {
-        b.line(Line::from(vec![Span::raw(tokens(spent.cache_read)), dim(" from cache")]));
+        b.line(Line::from(vec![Span::raw(tokens(spent.cache_read)), dim(t!(" from cache"))]));
     }
     if let Some(left) = app.limits.and_then(|l| l.percent_left()) {
-        b.line(Line::from(vec![Span::raw(format!("{left}%")), dim(" of the rate limit left")]));
+        b.line(Line::from(vec![Span::raw(format!("{left}%")), dim(t!(" of the rate limit left"))]));
     }
 }
 

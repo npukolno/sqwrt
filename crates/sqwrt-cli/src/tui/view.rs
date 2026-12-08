@@ -23,6 +23,7 @@ use super::theme::{self, *};
 use super::wrap::{text_of, wrap};
 use super::{errors, markdown, pictures, popup, side};
 use crate::front::{About, about, brief, question};
+use crate::i18n::{plural, t, tr};
 use sqwrt_tools::builtin::{TodoStatus, todos};
 
 /// Lines of a failed tool's output shown without expanding.
@@ -374,7 +375,7 @@ fn entry_lines(
 
     match kind {
         EntryKind::Welcome => {
-            let model = app.model.as_deref().unwrap_or("no model");
+            let model = app.model.as_deref().unwrap_or(t!("no model"));
             add(Line::default(), 0);
             // The wordmark only fits next to the mascot on a wide enough terminal;
             // the version sits small at its baseline.
@@ -407,22 +408,22 @@ fn entry_lines(
             } else {
                 add(Line::default(), 0);
             }
-            let model = if app.has_providers { model.to_owned() } else { "no provider yet — /providers".to_owned() };
+            let model = if app.has_providers { model.to_owned() } else { t!("no provider yet — /providers").to_owned() };
             let sandbox = match &app.sandbox {
-                Ok(_) => " · sandboxed",
+                Ok(_) => t!(" · sandboxed"),
                 Err(crate::sandbox::Off::Disabled) => "",
-                Err(crate::sandbox::Off::Unsupported(_)) => " · no sandbox on this system",
+                Err(crate::sandbox::Off::Unsupported(_)) => t!(" · no sandbox on this system"),
             };
             add(Line::from(Span::styled(format!(" {model} · {}{sandbox}", popup::home_relative(&app.cwd)), theme::fg(MUTED))), 1);
             // Until something is asked: where the folder stands, what is
             // connected, and what was last worked on here.
             let fresh = app.title().is_none();
-            let count = |n: usize, one: &str, many: &str| (n > 0).then(|| format!("{n} {}", if n == 1 { one } else { many }));
+            let count = |n: usize, one, many| (n > 0).then(|| plural(n as u64, one, many));
             let around: Vec<String> = [
-                app.branch.as_ref().map(|b| format!("on {b}")),
-                count(app.mcp.servers().len(), "MCP server", "MCP servers"),
-                count(app.skills.len(), "skill", "skills"),
-                count(app.hooks.hooks().len(), "hook", "hooks"),
+                app.branch.as_ref().map(|b| format!("{} {b}", t!("on"))),
+                count(app.mcp.servers().len(), "{} MCP server", "{} MCP servers"),
+                count(app.skills.len(), "{} skill", "{} skills"),
+                count(app.hooks.hooks().len(), "{} hook", "{} hooks"),
             ]
             .into_iter()
             .flatten()
@@ -430,10 +431,10 @@ fn entry_lines(
             if fresh && !around.is_empty() {
                 add(Line::from(Span::styled(format!(" {}", around.join(" · ")), theme::fg(MUTED))), 1);
             }
-            add(Line::from(Span::styled(" /help for commands · ctrl+k goes anywhere", theme::fg(MUTED))), 1);
+            add(Line::from(Span::styled(t!(" /help for commands · ctrl+k goes anywhere"), theme::fg(MUTED))), 1);
             if fresh && !app.recent.is_empty() {
                 add(Line::default(), 0);
-                add(Line::from(Span::styled(" last here", theme::fg(MUTED))), 1);
+                add(Line::from(Span::styled(t!(" last here"), theme::fg(MUTED))), 1);
                 for (i, s) in app.recent.iter().enumerate() {
                     let when = crate::text::ago(s.modified);
                     let room = width.saturating_sub(3 + when.width() + 2);
@@ -468,12 +469,12 @@ fn entry_lines(
             let head = match (since, took) {
                 (Some(at), _) => vec![
                     Span::styled(format!("   {} ", spinner(app.sqwrtik.tick)), theme::fg(ACCENT)),
-                    Span::styled("Thinking", theme::bold(TEXT)),
-                    Span::styled(format!("  {}s", at.elapsed().as_secs()), theme::fg(MUTED)),
+                    Span::styled(t!("Thinking"), theme::bold(TEXT)),
+                    Span::styled(format!("  {}", seconds(at.elapsed().as_secs())), theme::fg(MUTED)),
                 ],
                 (None, took) => vec![
                     Span::styled("   ✻ ", theme::fg(MUTED)),
-                    Span::styled("Thought", theme::fg(MUTED)),
+                    Span::styled(t!("Thought"), theme::fg(MUTED)),
                     Span::styled(took.map_or(String::new(), |t| format!(" · {}", lasted(t))), theme::fg(MUTED)),
                 ],
             };
@@ -498,7 +499,7 @@ fn entry_lines(
                     Span::styled(format!("{icon} "), icon_style),
                     Span::styled(tool.clone(), theme::fg(MUTED)),
                     Span::styled(told(input), theme::fg(MUTED)),
-                    Span::styled(if *state == ToolState::Running { "  (esc to cancel)" } else { "" }, theme::fg(MUTED)),
+                    Span::styled(if *state == ToolState::Running { t!("  (esc to cancel)") } else { "" }, theme::fg(MUTED)),
                 ]),
                 11,
             );
@@ -523,7 +524,7 @@ fn entry_lines(
             ];
             // Esc stops the turn, and with it whatever is running.
             if *state == ToolState::Running {
-                header.push(Span::styled("  (esc to cancel)", theme::fg(MUTED)));
+                header.push(Span::styled(t!("  (esc to cancel)"), theme::fg(MUTED)));
             }
             // A task list draws as a checklist instead of its JSON and the tool's reply.
             if let Some(todos) = (tool == "todo_write" && !failed).then(|| todos(input)).flatten() {
@@ -541,11 +542,9 @@ fn entry_lines(
             let line_count = output.lines().count();
             let uses = around.uses;
             if uses > 0 {
-                let s = if uses == 1 { "" } else { "s" };
-                header.push(Span::styled(format!("  {uses} tool use{s}"), theme::fg(MUTED)));
+                header.push(Span::styled(format!("  {}", plural(uses as u64, "{} tool use", "{} tool uses")), theme::fg(MUTED)));
             } else if done && !failed && line_count > 0 && !expanded {
-                let s = if line_count == 1 { "" } else { "s" };
-                header.push(Span::styled(format!("  {line_count} line{s}"), theme::fg(MUTED)));
+                header.push(Span::styled(format!("  {}", plural(line_count as u64, "{} line", "{} lines")), theme::fg(MUTED)));
             }
             add(Line::from(header), 7);
             // What it saw: a screenshot, an image it read.
@@ -572,7 +571,7 @@ fn entry_lines(
                 add(Line::from(vec![Span::styled("     │ ", theme::fg(MUTED)), Span::styled(l.to_owned(), style)]), 7);
             }
             if failed && shown < line_count {
-                add(Line::from(Span::styled(format!("     │ … {} more", line_count - shown), theme::fg(MUTED))), 7);
+                add(Line::from(Span::styled(format!("     │ {}", t!("… {} more", line_count - shown)), theme::fg(MUTED))), 7);
             }
         }
         EntryKind::Notice { text, level, times } => {
@@ -586,7 +585,7 @@ fn entry_lines(
                     spans.push(Span::styled(format!("  ×{times}"), theme::bold(TEXT)));
                 }
                 if i == 0 && brief.is_some() {
-                    spans.push(Span::styled("  ctrl+o for all of it", theme::fg(MUTED)));
+                    spans.push(Span::styled(t!("  ctrl+o for all of it"), theme::fg(MUTED)));
                 }
                 add(Line::from(spans), 3);
             }
@@ -614,9 +613,14 @@ fn told(input: &Value) -> String {
 /// `3.3s`, `1m 05s`.
 fn lasted(t: std::time::Duration) -> String {
     match t.as_secs() {
-        0..60 => format!("{:.1}s", t.as_secs_f64()),
-        s => format!("{}m {:02}s", s / 60, s % 60),
+        0..60 => format!("{:.1}{}", t.as_secs_f64(), t!("s")),
+        s => format!("{}{} {:02}{}", s / 60, t!("m"), s % 60, t!("s")),
     }
+}
+
+/// `12s`: seconds as the status line and a thought count them.
+fn seconds(s: u64) -> String {
+    format!("{s}{}", t!("s"))
 }
 
 
@@ -626,9 +630,9 @@ fn lasted(t: std::time::Duration) -> String {
 pub fn mode_style(mode: Mode) -> (&'static str, ratatui::style::Color) {
     match mode {
         Mode::Default => ("", MUTED),
-        Mode::Auto => ("⏵ auto", ACCENT),
-        Mode::Plan => ("⏸ plan", PLAN),
-        Mode::Bypass => ("⏵⏵ bypass permissions", ERR),
+        Mode::Auto => (t!("⏵ auto"), ACCENT),
+        Mode::Plan => (t!("⏸ plan"), PLAN),
+        Mode::Bypass => (t!("⏵⏵ bypass permissions"), ERR),
     }
 }
 
@@ -666,7 +670,7 @@ fn draw_input(f: &mut Frame, app: &App, area: Rect, show_cursor: bool, hits: &mu
     f.render_widget(Paragraph::new(Span::styled("›", theme::bold(if ready { ACCENT } else { MUTED }))), gutter);
 
     if app.input.is_empty() {
-        let hint = if app.busy() { "queue a follow-up" } else { "ask anything  ·  / for commands" };
+        let hint = if app.busy() { t!("queue a follow-up") } else { t!("ask anything  ·  / for commands") };
         f.render_widget(Paragraph::new(Span::styled(hint, theme::fg(MUTED))), text_area);
     }
     let (rows, (crow, ccol)) = app.input.layout(text_area.width as usize);
@@ -688,21 +692,21 @@ fn draw_status(f: &mut Frame, app: &App, area: Rect, tiny: bool, hits: &mut Hits
     let dim = |s: String| Span::styled(s, theme::fg(MUTED));
 
     let left: Vec<Span> = match app.mood() {
-        Mood::Asking => vec![Span::styled("● ", theme::fg(ACCENT)), dim("waiting for you".into())],
+        Mood::Asking => vec![Span::styled("● ", theme::fg(ACCENT)), dim(t!("waiting for you").into())],
         Mood::Working => vec![
             spin,
-            Span::raw(match app.running_tool().unwrap_or("tool") {
-                t @ "compacting context" => t.to_owned(),
-                t => format!("running {t}"),
+            Span::raw(match app.running_tool().unwrap_or(t!("tool")) {
+                "compacting context" => t!("compacting context").to_owned(),
+                tool => t!("running {}", tool),
             }),
-            dim(format!(" {elapsed}s · esc to stop")),
+            dim(format!(" {} · {}", seconds(elapsed), t!("esc to stop"))),
         ],
         Mood::Thinking => {
-            let queued = if app.turns_pending > 1 { format!(" · {} queued", app.turns_pending - 1) } else { String::new() };
-            vec![spin, Span::raw("thinking"), dim(format!(" {elapsed}s{queued} · esc to stop"))]
+            let queued = if app.turns_pending > 1 { format!(" · {}", t!("{} queued", app.turns_pending - 1)) } else { String::new() };
+            vec![spin, Span::raw(t!("thinking")), dim(format!(" {}{queued} · {}", seconds(elapsed), t!("esc to stop")))]
         }
-        Mood::Idle | Mood::Happy | Mood::Sad if app.mode == Mode::Default => vec![dim("/help · shift+tab mode".into())],
-        Mood::Idle | Mood::Happy | Mood::Sad => vec![dim("shift+tab to cycle".into())],
+        Mood::Idle | Mood::Happy | Mood::Sad if app.mode == Mode::Default => vec![dim(t!("/help · shift+tab mode").into())],
+        Mood::Idle | Mood::Happy | Mood::Sad => vec![dim(t!("shift+tab to cycle").into())],
     };
     // Small Sqwrtik, then the mode's badge, lead the line; both are clickable.
     let mut lead: Vec<Span> = Vec::new();
@@ -726,7 +730,7 @@ fn draw_status(f: &mut Frame, app: &App, area: Rect, tiny: bool, hits: &mut Hits
         lead.extend(left);
         lead
     };
-    let model = app.model.as_deref().unwrap_or("no model").to_owned();
+    let model = app.model.as_deref().unwrap_or(t!("no model")).to_owned();
     let w = (model.width() as u16).min(area.width);
     hits.push((Rect { x: area.right() - w, y: area.y, width: w, height: 1 }, Hit::Model));
     // The effort, when one is set, right before the model; the costly
@@ -745,7 +749,7 @@ fn draw_status(f: &mut Frame, app: &App, area: Rect, tiny: bool, hits: &mut Hits
         let pct = (used * 100 / window).min(100);
         // A million-token window fills by tenths of a percent at first.
         let shown = if pct < 10 { format!("{:.1}", used as f64 * 100.0 / window as f64) } else { pct.to_string() };
-        right.push(Span::styled(format!("{shown}% context"), theme::fg(if pct >= 70 { ACCENT } else { MUTED })));
+        right.push(Span::styled(t!("{}% context", shown), theme::fg(if pct >= 70 { ACCENT } else { MUTED })));
         right.push(dim(" · ".into()));
     }
     // OpenAI asks apps to say when a request uses the ChatGPT plan; the
@@ -793,12 +797,12 @@ fn draw_panel(f: &mut Frame, panel: &Panel, area: Rect, hits: &mut Hits) {
     match panel {
         Panel::Find { query, at, count } => {
             let keys = keymap::hint(&[Place::Find], area.width.saturating_sub(6) as usize);
-            let block = frame("search the transcript", false).title_bottom(hint(&keys));
+            let block = frame(t!("search the transcript"), false).title_bottom(hint(&keys));
             let inner = block.inner(area).inner(Margin { horizontal: 1, vertical: 0 });
             f.render_widget(block, area);
             let tally = match (query.is_empty(), count) {
                 (true, _) => String::new(),
-                (false, 0) => "nothing".to_owned(),
+                (false, 0) => t!("nothing").to_owned(),
                 (false, n) => format!("{}/{n}", at + 1),
             };
             f.render_widget(Paragraph::new(Line::from(vec![Span::styled("/ ", theme::fg(ACCENT)), Span::raw(query.to_string())])), inner);
@@ -815,14 +819,14 @@ fn draw_panel(f: &mut Frame, panel: &Panel, area: Rect, hits: &mut Hits) {
             f.render_widget(block, area);
             let mut lines: Vec<Line> = command.iter().map(|l| Line::raw(l.as_str())).collect();
             if let Some(why) = reason {
-                lines.push(Line::from(Span::styled(format!("⚠ {why}"), theme::fg(ERR))));
+                lines.push(Line::from(Span::styled(format!("⚠ {}", tr(why)), theme::fg(ERR))));
             }
             lines.push(Line::default());
             // Filled buttons, the highlighted one in the accent; y / a / n still work.
             let y = inner.y + lines.len() as u16;
             let mut spans = Vec::new();
             let mut x = inner.x;
-            let labels = [" Allow ".to_owned(), format!(" Always allow {tool} "), " Deny ".to_owned()];
+            let labels = [format!(" {} ", t!("Allow")), format!(" {} ", t!("Always allow {}", tool)), format!(" {} ", t!("Deny"))];
             for (i, (label, decision)) in labels.iter().zip(APPROVAL_CHOICES).enumerate() {
                 let w = label.width() as u16;
                 hits.push((Rect { x, y, width: w.min(inner.right().saturating_sub(x)), height: 1 }, Hit::Approve(decision)));
@@ -834,7 +838,7 @@ fn draw_panel(f: &mut Frame, panel: &Panel, area: Rect, hits: &mut Hits) {
         }
         Panel::Commands { cmds, choice } => {
             let keys = keymap::hint(&[Place::Commands], area.width.saturating_sub(6) as usize);
-            let title = if cmds.iter().all(|(_, does)| does.is_empty()) { "files" } else { "commands" };
+            let title = if cmds.iter().all(|(_, does)| does.is_empty()) { t!("files") } else { t!("commands") };
             let block = frame(title, false).title_bottom(hint(&keys));
             let inner = block.inner(area).inner(Margin { horizontal: 1, vertical: 0 });
             f.render_widget(block, area);
@@ -862,7 +866,7 @@ fn draw_panel(f: &mut Frame, panel: &Panel, area: Rect, hits: &mut Hits) {
 /// What the approval panel shows: the command, the path, or the input as JSON.
 fn command_lines(input: &Value, width: u16) -> Vec<String> {
     let text = match about(input) {
-        About::Command { command, background: true } => format!("{command}  (in the background)"),
+        About::Command { command, background: true } => format!("{command}  {}", t!("(in the background)")),
         About::Command { command, background: false } => command.to_owned(),
         // An edit reads best as a small diff.
         About::Edit { path, old, new } => {
@@ -871,7 +875,7 @@ fn command_lines(input: &Value, width: u16) -> Vec<String> {
             t.extend(new.lines().map(|l| format!("\n+ {l}")));
             t
         }
-        About::Write { path, content } => format!("{path}  ({} lines)", content.lines().count()),
+        About::Write { path, content } => format!("{path}  ({})", plural(content.lines().count() as u64, "{} line", "{} lines")),
         About::Path(path) | About::Search { path: Some(path), .. } => path.to_owned(),
         // What a fetch or a search sends out.
         About::Out(out) => out.to_owned(),
@@ -886,7 +890,7 @@ fn command_lines(input: &Value, width: u16) -> Vec<String> {
     if lines.len() > 8 {
         let more = lines.len() - 7;
         lines.truncate(7);
-        lines.push(format!("… {more} more lines"));
+        lines.push(plural(more as u64, "… {} more line", "… {} more lines"));
     }
     lines
 }

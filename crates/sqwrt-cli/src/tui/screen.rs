@@ -18,6 +18,7 @@ use super::memo::Memo;
 use super::popup::{Body, cut, dim, item, marker};
 use super::theme::{self, *};
 use crate::context::Scope;
+use crate::i18n::{t, tr_static};
 use crate::market;
 use crate::sessions::{Activity, Summary};
 use crate::trail::Kind as Failure;
@@ -58,14 +59,15 @@ pub enum Tab {
 }
 
 impl Kind {
+    /// The popup's title, in the user's language.
     pub fn title(self) -> &'static str {
-        match self {
+        tr_static(match self {
             Kind::Extensions => "extensions",
             Kind::Past => "resume",
             Kind::Tasks => "tasks",
             Kind::Usage => "usage",
             Kind::Help => "help",
-        }
+        })
     }
 
     pub fn tabs(self) -> &'static [Tab] {
@@ -80,8 +82,9 @@ impl Kind {
 }
 
 impl Tab {
+    /// The tab's name, in the user's language.
     pub fn name(self) -> &'static str {
-        match self {
+        tr_static(match self {
             Tab::Servers => "Servers",
             Tab::Skills => "Skills",
             Tab::Agents => "Agents",
@@ -95,7 +98,7 @@ impl Tab {
             Tab::Activity => "Activity",
             Tab::Commands => "Commands",
             Tab::Keys => "Keys",
-        }
+        })
     }
 }
 
@@ -519,7 +522,7 @@ pub fn body(s: &Screen, page: &Page, counts: &[Option<usize>], width: usize, hei
         foot.push((Line::from(Span::styled(cut(e, width), theme::fg(ERR))), None));
     }
     if let Some(why) = page.held {
-        let offer = Line::from(vec![dim(format!("{why} · ")), Span::styled("t", theme::bold(ACCENT)), dim(" trust")]);
+        let offer = Line::from(vec![dim(format!("{why} · ")), Span::styled("t", theme::bold(ACCENT)), dim(format!(" {}", t!("trust")))]);
         foot.push((offer, Some(Hit::Submit)));
     }
     if !foot.is_empty() {
@@ -527,7 +530,7 @@ pub fn body(s: &Screen, page: &Page, counts: &[Option<usize>], width: usize, hei
     }
     let selected = page.target(list.selected);
     let hint = if list.confirm {
-        Span::styled("press d again to forget it", theme::fg(ERR))
+        Span::styled(t!("press d again to forget it"), theme::fg(ERR))
     } else {
         dim(keymap::hint(&s.places(selected), width))
     };
@@ -562,7 +565,7 @@ pub fn body(s: &Screen, page: &Page, counts: &[Option<usize>], width: usize, hei
     };
     let (above, below) = (hidden(&lines[..top]), hidden(&lines[top + shown..]));
     if above > 0 {
-        *b.lines.last_mut().expect("the blank line") = Line::from(dim(format!("  ↑ {above} more")));
+        *b.lines.last_mut().expect("the blank line") = Line::from(dim(format!("  {}", t!("↑ {} more", above))));
     }
     for (line, row) in lines.into_iter().skip(top).take(room) {
         match row {
@@ -573,7 +576,7 @@ pub fn body(s: &Screen, page: &Page, counts: &[Option<usize>], width: usize, hei
     for _ in shown..room {
         b.blank();
     }
-    b.line(Line::from(dim(if below > 0 { format!("  ↓ {below} more") } else { String::new() })));
+    b.line(Line::from(dim(if below > 0 { format!("  {}", t!("↓ {} more", below)) } else { String::new() })));
     for (line, hit) in foot {
         match hit {
             Some(hit) => b.row(line, hit),
@@ -589,7 +592,7 @@ fn list_lines(page: &Page, selected: usize, width: usize) -> Vec<(Line<'static>,
     let mut out = Vec::new();
     let mut i = 0;
     if page.sections.is_empty() {
-        out.push((Line::from(dim("nothing matches")), None));
+        out.push((Line::from(dim(t!("nothing matches"))), None));
     }
     for (n, s) in page.sections.iter().enumerate() {
         if n > 0 {

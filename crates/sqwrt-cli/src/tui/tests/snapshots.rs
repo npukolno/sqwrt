@@ -525,3 +525,89 @@ async fn usage() {
     }));
     check("stats", &mut app);
 }
+
+/// The main screens in Russian: everything drawn here follows the language.
+#[tokio::test]
+async fn russian() {
+    let _ru = crate::i18n::scoped(crate::i18n::Lang::Ru);
+    check("ru-welcome-no-provider", &mut bare("ru-welcome-no-provider"));
+    check("ru-welcome", &mut scene("ru-welcome").0);
+
+    let mut app = conversation("ru-transcript");
+    check("ru-transcript", &mut app);
+
+    let (mut app, main) = scene("ru-approval");
+    command(&mut app, "fix it");
+    let input = json!({ "path": "src/main.rs", "old_string": "fn main() {}", "new_string": "fn main() {\n    run();\n}" });
+    let kind = EventKind::ApprovalRequest { call_id: "e1".into(), tool: "edit_file".into(), input, reason: Some("outside the project".into()) };
+    app.on_event(CoreEvent { session: main, kind });
+    check("ru-approval", &mut app);
+
+    let (mut app, _) = scene("ru-commands");
+    typed(&mut app, "/");
+    check("ru-commands", &mut app);
+
+    let (mut app, _) = scene("ru-help");
+    command(&mut app, "/help");
+    check("ru-help", &mut app);
+    key(&mut app, KeyCode::Right);
+    check("ru-help-keys", &mut app);
+
+    let (mut app, _) = scene("ru-effort");
+    app.on_terminal(Event::Key(KeyEvent::new(KeyCode::Char('t'), KeyModifiers::CONTROL)));
+    check("ru-effort", &mut app);
+
+    let (mut app, _) = scene("ru-providers");
+    command(&mut app, "/providers");
+    check("ru-providers", &mut app);
+    key(&mut app, KeyCode::Enter);
+    check("ru-providers-detail", &mut app);
+}
+
+/// Every literal the drawing wraps in `t!` or `plural` has its Russian, so
+/// a new one cannot slip through in English.
+#[test]
+fn every_literal_drawn_has_russian() {
+    let _ru = crate::i18n::scoped(crate::i18n::Lang::Ru);
+    let sources = [
+        include_str!("../view.rs"),
+        include_str!("../popup.rs"),
+        include_str!("../screen.rs"),
+        include_str!("../side.rs"),
+        include_str!("../usage.rs"),
+        include_str!("../mod.rs"),
+    ];
+    let (mut untold, mut seen) = (Vec::new(), 0);
+    for source in sources {
+        for (mark, plural) in [("t!(\"", false), ("plural(", true), ("counted(", true)] {
+            for (at, _) in source.match_indices(mark) {
+                // `format!(` ends in `t!(` too.
+                if source[..at].ends_with(|c: char| c.is_alphanumeric() || c == '_') {
+                    continue;
+                }
+                let rest = &source[at + mark.len()..];
+                let literal = if plural {
+                    // The second literal of the call is the one the Russian
+                    // is kept under; a call without literals is no call.
+                    let line = rest.lines().next().unwrap_or_default();
+                    match line.split('"').skip(1).step_by(2).nth(1) {
+                        Some(many) => many,
+                        None => continue,
+                    }
+                } else {
+                    rest.split('"').next().unwrap_or_default()
+                };
+                seen += 1;
+                if literal.is_empty() || literal.contains('{') && !literal.contains("{}") {
+                    continue;
+                }
+                let has = crate::i18n::tr_static(Box::leak(literal.to_owned().into_boxed_str())) != literal;
+                if !has && !untold.contains(&literal) {
+                    untold.push(literal);
+                }
+            }
+        }
+    }
+    assert!(seen > 150, "the literals were not found: {seen}");
+    assert!(untold.is_empty(), "no Russian for {untold:?}");
+}

@@ -12,12 +12,12 @@
   │    auto    low    medium   high   xhigh    max       │
   │   ━━━━━━                                             │
   │                                                      │
-  │  auto · the model's own default; sqwrt sends nothin  │
+  │  auto · the model's own default; sqwrt sends         │
+  │  nothing                                             │
   │                                                      │
   │  ← → choose · enter set · kept for this model        │
   │                                                      │
   ╰──────────────────────────────────────────────────────╯
-
  ╭────────────────────────────────────────────────────────╮
  │ › ask anything  ·  / for commands                      │
  ╰────────────────────────────────────────────────────────╯
