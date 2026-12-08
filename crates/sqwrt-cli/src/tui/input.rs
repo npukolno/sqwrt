@@ -146,8 +146,7 @@ impl Input {
     /// word the cursor is at the end of.
     pub fn mention(&self) -> Option<&str> {
         let before = &self.text[..self.cursor];
-        let word = &before[before.rfind(char::is_whitespace).map_or(0, |i| i + 1)..];
-        word.strip_prefix('@')
+        before[word_start(before)..].strip_prefix('@')
     }
 
     /// Put `path` in place of the file being named, ready for what comes next.
@@ -301,8 +300,7 @@ impl Input {
 
     fn word_left(&self) -> usize {
         let before = &self.text[..self.cursor];
-        let trimmed = before.trim_end();
-        trimmed.rfind(char::is_whitespace).map_or(0, |i| i + 1)
+        word_start(before.trim_end())
     }
 
     fn word_right(&self) -> usize {
@@ -355,6 +353,12 @@ impl Input {
 /// Byte offset `col` chars into `text[start..end]`, clamped to `end`.
 fn advance(text: &str, start: usize, end: usize, col: usize) -> usize {
     text[start..end].char_indices().nth(col).map_or(end, |(i, _)| start + i)
+}
+
+/// Where the last word of `text` begins: after its last whitespace, which
+/// may be more than a byte long (a no-break space).
+fn word_start(text: &str) -> usize {
+    text.char_indices().rev().find(|(_, c)| c.is_whitespace()).map_or(0, |(i, c)| i + c.len_utf8())
 }
 
 #[cfg(test)]
@@ -431,6 +435,18 @@ mod tests {
         b.handle(key(KeyCode::Char('!')));
         assert!(!b.browsing(), "an edited line is a new one");
         std::fs::remove_file(file).unwrap();
+    }
+
+    #[test]
+    fn a_no_break_space_ends_a_word_without_a_panic() {
+        let mut input = Input::default();
+        input.set("look\u{a0}@src и\u{3000}дальше");
+        input.cursor = "look\u{a0}@src".len();
+        assert_eq!(input.mention(), Some("src"));
+        input.cursor = input.text().len();
+        assert_eq!(input.word_left(), "look\u{a0}@src и\u{3000}".len());
+        input.handle(KeyEvent::new(KeyCode::Left, KeyModifiers::CONTROL));
+        input.handle(KeyEvent::new(KeyCode::Backspace, KeyModifiers::ALT));
     }
 
     #[test]

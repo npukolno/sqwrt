@@ -97,10 +97,15 @@ pub(super) fn named_images(text: &str, attached: &[(String, Image)]) -> (Vec<Ima
 pub(super) fn dropped_path(line: &str) -> Option<PathBuf> {
     let line = line.trim().trim_matches(|c| c == '\'' || c == '"');
     let line = line.strip_prefix("file://").map_or_else(|| line.to_owned(), percent_decode);
+    // `file:///C:/shot.png` names `C:/shot.png` on Windows.
+    let line = match line.strip_prefix('/') {
+        Some(rest) if cfg!(windows) && rest.as_bytes().get(1) == Some(&b':') => rest.to_owned(),
+        _ => line,
+    };
     // A shell-escaped drop: `my\ shot.png`.
     let line = line.replace("\\ ", " ");
     let path = match line.strip_prefix("~/") {
-        Some(rest) => PathBuf::from(std::env::var_os("HOME")?).join(rest),
+        Some(rest) => sqwrt_tools::platform::home()?.join(rest),
         None => PathBuf::from(line),
     };
     path.is_file().then_some(path)

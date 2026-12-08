@@ -189,7 +189,8 @@ fn edit(text: &str, keyboard_enhanced: bool) -> Result<String> {
 }
 
 fn setup(keyboard_enhanced: bool) -> Result<Term> {
-    resume(keyboard_enhanced)?;
+    // Half taken is put back: raw mode left on would leave the shell deaf.
+    resume(keyboard_enhanced).inspect_err(|_| restore(keyboard_enhanced))?;
     Ok(Terminal::new(CrosstermBackend::new(BufWriter::with_capacity(1 << 16, io::stdout())))?)
 }
 
