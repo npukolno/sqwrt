@@ -4,11 +4,10 @@ use std::time::Duration;
 use futures::future::BoxFuture;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::Command;
 
 use crate::platform::Shell;
-use crate::shells::Group;
+use crate::shells::{Group, Pipes, Stream};
 use crate::{Risk, Tool, ToolContext, ToolOutput, parse, truncate_counting};
 
 const DEFAULT_TIMEOUT_SECS: u64 = 120;
@@ -178,13 +177,6 @@ impl Head {
     }
 }
 
-async fn read(pipe: &mut Option<impl AsyncRead + Unpin>, buf: &mut [u8]) -> std::io::Result<usize> {
-    match pipe {
-        Some(p) => p.read(buf).await,
-        None => Ok(0),
-    }
-}
-
 /// Run `cmd` in a process group of its own until it exits or `limit` passes,
 /// keeping the head of what it prints. The exit is not held back by a child
 /// that keeps the pipes open: after a moment such a child is stopped.
@@ -193,28 +185,24 @@ async fn foreground(mut cmd: Command, limit: Duration) -> std::io::Result<(End, 
     // The group dies when this returns early: on a timeout, and when the
     // call itself is dropped because the user interrupted.
     let (mut child, mut group) = Group::spawn(&mut cmd)?;
-    let (mut o, mut e) = (child.stdout.take(), child.stderr.take());
+    let mut pipes = Pipes::of(&mut child);
     let (mut out, mut err) = (Head::default(), Head::default());
-    let (mut bo, mut be) = ([0u8; 8192], [0u8; 8192]);
     let mut status = None;
     let deadline = tokio::time::sleep(limit);
     let grace = tokio::time::sleep(Duration::ZERO);
     tokio::pin!(deadline, grace);
     let end = loop {
-        if let (Some(status), None, None) = (status, &o, &e) {
+        if let (Some(status), false) = (status, pipes.open()) {
             // Nothing holds the pipes any more. What is left of the group
             // detached itself on purpose.
             group.release();
             break End::Exited(status);
         }
         tokio::select! {
-            n = read(&mut o, &mut bo), if o.is_some() => match n {
-                Ok(n) if n > 0 => out.take(&bo[..n]),
-                _ => o = None,
-            },
-            n = read(&mut e, &mut be), if e.is_some() => match n {
-                Ok(n) if n > 0 => err.take(&be[..n]),
-                _ => e = None,
+            read = pipes.next(), if pipes.open() => match read {
+                Some((Stream::Out, bytes)) => out.take(bytes),
+                Some((Stream::Err, bytes)) => err.take(bytes),
+                None => {}
             },
             exit = child.wait(), if status.is_none() => {
                 status = Some(exit?);

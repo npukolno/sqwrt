@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use tokio::io::{AsyncRead, AsyncReadExt};
-use tokio::process::Command;
+use tokio::process::{Child, ChildStderr, ChildStdout, Command};
 use tokio::sync::watch;
 
 /// Unread output kept per shell. Older bytes go first: the latest lines of
@@ -79,15 +79,13 @@ impl Shells {
         #[cfg(unix)]
         cmd.process_group(0);
         let mut child = cmd.spawn()?;
-        let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
+        let mut pipes = Pipes::of(&mut child);
         let pgid = child.id();
         let out = Arc::new(Mutex::new(Output::default()));
         let (tx, exited) = watch::channel(false);
 
         let sink = out.clone();
         let task = tokio::spawn(async move {
-            let (mut o, mut e) = (pipe(stdout), pipe(stderr));
-            let (mut bo, mut be) = ([0u8; 8192], [0u8; 8192]);
             let publish = |exit| {
                 sink.lock().unwrap().exit = Some(exit);
                 let _ = tx.send(true);
@@ -98,10 +96,13 @@ impl Shells {
             let (mut waiting, mut exit) = (true, None);
             let grace = tokio::time::sleep(Duration::ZERO);
             tokio::pin!(grace);
-            while waiting || o.is_some() || e.is_some() {
+            while waiting || pipes.open() {
                 tokio::select! {
-                    n = read(&mut o, &mut bo), if o.is_some() => take(&sink, &mut o, &bo, n),
-                    n = read(&mut e, &mut be), if e.is_some() => take(&sink, &mut e, &be, n),
+                    read = pipes.next(), if pipes.open() => {
+                        if let Some((_, bytes)) = read {
+                            keep(&sink, bytes);
+                        }
+                    }
                     status = child.wait(), if waiting => {
                         waiting = false;
                         exit = Some(match status.ok().and_then(|s| s.code()) {
@@ -250,32 +251,65 @@ impl std::fmt::Debug for Shells {
     }
 }
 
-type Pipe = Option<Box<dyn AsyncRead + Unpin + Send>>;
-
-fn pipe(r: Option<impl AsyncRead + Unpin + Send + 'static>) -> Pipe {
-    r.map(|r| Box::new(r) as Box<dyn AsyncRead + Unpin + Send>)
+/// A command's stdout and stderr, read side by side until both close.
+pub(crate) struct Pipes {
+    out: Option<ChildStdout>,
+    err: Option<ChildStderr>,
+    out_buf: [u8; 8192],
+    err_buf: [u8; 8192],
 }
 
-async fn read(pipe: &mut Pipe, buf: &mut [u8]) -> std::io::Result<usize> {
+/// Which of a command's pipes printed something.
+pub(crate) enum Stream {
+    Out,
+    Err,
+}
+
+impl Pipes {
+    /// The pipes `child` was started with, taken from it.
+    pub(crate) fn of(child: &mut Child) -> Self {
+        Self { out: child.stdout.take(), err: child.stderr.take(), out_buf: [0; 8192], err_buf: [0; 8192] }
+    }
+
+    /// Something still holds one of them open.
+    pub(crate) fn open(&self) -> bool {
+        self.out.is_some() || self.err.is_some()
+    }
+
+    /// What either printed next; None once both are closed. A pipe closes
+    /// at its end or when it fails.
+    pub(crate) async fn next(&mut self) -> Option<(Stream, &[u8])> {
+        loop {
+            tokio::select! {
+                n = read(&mut self.out, &mut self.out_buf), if self.out.is_some() => match n {
+                    Ok(n) if n > 0 => return Some((Stream::Out, &self.out_buf[..n])),
+                    _ => self.out = None,
+                },
+                n = read(&mut self.err, &mut self.err_buf), if self.err.is_some() => match n {
+                    Ok(n) if n > 0 => return Some((Stream::Err, &self.err_buf[..n])),
+                    _ => self.err = None,
+                },
+                else => return None,
+            }
+        }
+    }
+}
+
+async fn read(pipe: &mut Option<impl AsyncRead + Unpin>, buf: &mut [u8]) -> std::io::Result<usize> {
     match pipe {
         Some(p) => p.read(buf).await,
         None => Ok(0),
     }
 }
 
-/// Keep what was read, or close the pipe at its end.
-fn take(out: &Mutex<Output>, pipe: &mut Pipe, buf: &[u8], n: std::io::Result<usize>) {
-    match n {
-        Ok(n) if n > 0 => {
-            let mut out = out.lock().unwrap();
-            out.unread.extend_from_slice(&buf[..n]);
-            if out.unread.len() > MAX_UNREAD {
-                let extra = out.unread.len() - MAX_UNREAD;
-                out.unread.drain(..extra);
-                out.dropped += extra;
-            }
-        }
-        _ => *pipe = None,
+/// Keep what was read, the latest of it.
+fn keep(out: &Mutex<Output>, bytes: &[u8]) {
+    let mut out = out.lock().unwrap();
+    out.unread.extend_from_slice(bytes);
+    if out.unread.len() > MAX_UNREAD {
+        let extra = out.unread.len() - MAX_UNREAD;
+        out.unread.drain(..extra);
+        out.dropped += extra;
     }
 }
 
