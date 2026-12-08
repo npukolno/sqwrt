@@ -508,8 +508,20 @@ press `t` in `/hooks`; changing them asks again.
 ### Sandbox
 
 On Linux, `bash` commands run confined by Landlock: they read anything but
-write only to the project, temp folders, `/dev` and the usual package caches
-(`~/.cache`, `~/.cargo`, `~/.npm`…). sqwrt starts itself as a small helper
+write only to the project and the git folder it commits into (elsewhere
+for a linked worktree or a submodule), temp folders, `/dev`,
+`$XDG_RUNTIME_DIR`, and what the user's tools keep at home: `~/.cache`,
+`~/.config`, `~/.local/share`, `~/.local/state`, `~/.ssh/known_hosts`,
+`~/.docker`, and the folders of cargo, npm, pnpm, bun, yarn, deno, uv,
+pipx, poetry, mise, nvm, volta, pyenv, rbenv, gem, go, gradle, maven,
+sbt, dotnet, cabal, stack, julia, mix and terraform. A tool's folder that
+is not there yet is made when the tool is installed, so its first run can
+write there. What a write would run later stays as it is, even inside
+those folders: autostart, user services, `environment.d`, git's and
+fish's config, the folders of logins, and sqwrt's own, whose settings
+could loosen the sandbox; so do shell rc files and the rest of `~/.ssh`.
+New folders right in `~/.config` or `~/.local/share` cannot be made, only
+written in the ones there. sqwrt starts itself as a small helper
 that restricts itself and then becomes the command, so nothing needs
 installing; the welcome line says `sandboxed` when the kernel enforces it.
 When a command needs more, the model can rerun it with `"sandbox": false`,
@@ -542,8 +554,10 @@ loosen its own sandbox:
                "mcp": { "enabled": true, "hidden": ["~/keys"], "unconfined": ["browser"] } } }
 ```
 
-`"network": false` also blocks TCP connections for `bash` (Landlock ABI 4,
-Linux 6.7+). `"hidden"` adds to what servers may not read.
+`"network": false` also blocks outgoing TCP connections for `bash`
+(Landlock ABI 4, Linux 6.7+). A server can still start, but Landlock
+cannot tell localhost apart, so connecting to it fails too: a test suite
+that talks to its own servers needs the network. `"hidden"` adds to what servers may not read.
 
 ### Permission modes
 
