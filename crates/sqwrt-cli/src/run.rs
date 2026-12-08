@@ -127,7 +127,7 @@ async fn drive(
                 print!("{text}");
                 std::io::stdout().flush()?;
             }
-            EventKind::ApprovalRequest { call_id, tool, input, reason } => {
+            EventKind::ApprovalRequest { call_id, tool, input, reason, .. } => {
                 let why = reason.map(|r| format!("  ({r})")).unwrap_or_default();
                 eprint!("\n? {} {}{why}  [y]es / [a]lways / [N]o: ", question(&tool), brief(&input));
                 std::io::stderr().flush()?;
@@ -139,7 +139,7 @@ async fn drive(
                 };
                 let decision = match answer.trim() {
                     "y" | "Y" | "yes" => ApprovalDecision::Approve,
-                    "a" | "A" | "always" => ApprovalDecision::ApproveForSession,
+                    "a" | "A" | "always" => ApprovalDecision::Always { rules: Vec::new(), save: false },
                     _ => ApprovalDecision::Deny,
                 };
                 session.ops.send(Op::Approval { call_id, decision })?;

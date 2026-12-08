@@ -326,7 +326,7 @@ async fn approve_for_session_skips_later_prompts() {
 
     assert!(matches!(next(&mut rx).await, EventKind::ApprovalRequest { .. }));
     s.ops
-        .send(Op::Approval { call_id: "c1".into(), decision: ApprovalDecision::ApproveForSession })
+        .send(Op::Approval { call_id: "c1".into(), decision: ApprovalDecision::Always { rules: vec![], save: false } })
         .unwrap();
 
     let events = until_turn_end(&mut rx).await;
@@ -339,6 +339,37 @@ async fn approve_for_session_skips_later_prompts() {
         })
         .collect();
     assert_eq!(outputs, ["one", "two"]);
+}
+
+#[tokio::test]
+async fn always_with_rules_allows_the_calls_they_match_and_still_asks_for_others() {
+    let (s, mut rx, _) = start(vec![
+        vec![tool_use("c1", "bash", json!({ "command": "echo one" })), done(StopReason::ToolUse)],
+        vec![tool_use("c2", "bash", json!({ "command": "echo two" })), done(StopReason::ToolUse)],
+        vec![tool_use("c3", "bash", json!({ "command": "git --version" })), done(StopReason::ToolUse)],
+        vec![text("done"), done(StopReason::EndTurn)],
+    ]);
+    next(&mut rx).await;
+    s.ops.send(Op::UserInput { text: "go".into(), images: vec![] }).unwrap();
+
+    let suggested = match next(&mut rx).await {
+        EventKind::ApprovalRequest { call_id, suggested, .. } if call_id == "c1" => suggested,
+        other => panic!("expected a question, got {other:?}"),
+    };
+    assert_eq!(suggested, ["bash(echo *)"]);
+    let decision = ApprovalDecision::Always { rules: suggested, save: true };
+    s.ops.send(Op::Approval { call_id: "c1".into(), decision }).unwrap();
+
+    let asked = loop {
+        match next(&mut rx).await {
+            EventKind::ApprovalRequest { call_id, .. } => break call_id,
+            EventKind::TurnComplete | EventKind::TurnAborted { .. } => panic!("git was not asked about"),
+            _ => {}
+        }
+    };
+    assert_eq!(asked, "c3", "echo two ran on the rule");
+    s.ops.send(Op::Approval { call_id: "c3".into(), decision: ApprovalDecision::Deny }).unwrap();
+    assert_eq!(until_turn_end(&mut rx).await.last(), Some(&EventKind::TurnComplete));
 }
 
 #[tokio::test]

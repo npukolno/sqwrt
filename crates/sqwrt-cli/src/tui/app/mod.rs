@@ -28,7 +28,7 @@ use serde_json::Value;
 use sqwrt_core::SessionHandle;
 use sqwrt_llm::{ContentBlock, Effort, Image, Message, Role, Tokens};
 use sqwrt_mcp::{Mcp, Status};
-use sqwrt_protocol::{ApprovalDecision, Event, EventKind, Mode, Op, SessionId};
+use sqwrt_protocol::{Event, EventKind, Mode, Op, SessionId};
 use sqwrt_providers::{Discovered, ModelInfo, Store};
 use tokio::sync::mpsc::UnboundedSender;
 
@@ -54,9 +54,17 @@ use crate::providers::{
     client, fetch_models, id_from_url, remove_provider, save_account, save_new_provider, set_strategy,
 };
 
+/// What the approval panel's buttons answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Choice {
+    Allow,
+    /// Allow it and calls like it from now on.
+    Always,
+    Deny,
+}
+
 /// The approval panel's buttons, left to right.
-pub const APPROVAL_CHOICES: [ApprovalDecision; 3] =
-    [ApprovalDecision::Approve, ApprovalDecision::ApproveForSession, ApprovalDecision::Deny];
+pub const APPROVAL_CHOICES: [Choice; 3] = [Choice::Allow, Choice::Always, Choice::Deny];
 
 pub const COMMANDS: [(&str, &str); 23] = [
     ("/model", "switch model"),
@@ -150,7 +158,7 @@ pub enum Hit {
     Close,
     /// A row of the command suggestions.
     Command(usize),
-    Approve(ApprovalDecision),
+    Approve(Choice),
     /// A tool card in the transcript, by entry index.
     Tool(usize),
     /// The model name in the status line.

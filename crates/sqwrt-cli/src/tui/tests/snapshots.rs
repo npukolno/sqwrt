@@ -164,7 +164,7 @@ async fn panels() {
     let (mut app, main) = scene("approval");
     command(&mut app, "fix it");
     let input = json!({ "path": "src/main.rs", "old_string": "fn main() {}", "new_string": "fn main() {\n    run();\n}" });
-    let kind = EventKind::ApprovalRequest { call_id: "e1".into(), tool: "edit_file".into(), input, reason: Some("outside the project".into()) };
+    let kind = EventKind::ApprovalRequest { call_id: "e1".into(), tool: "edit_file".into(), input, reason: Some("outside the project".into()), suggested: vec![] };
     app.on_event(CoreEvent { session: main, kind });
     check("approval", &mut app);
 

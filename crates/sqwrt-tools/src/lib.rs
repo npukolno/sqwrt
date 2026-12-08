@@ -119,8 +119,9 @@ pub struct SessionLink {
     /// pictures, for subagents on the same model.
     pub context_window: Option<u64>,
     pub vision: Option<bool>,
-    /// Tools the user allowed for the whole session.
-    pub approved: Arc<HashSet<String>>,
+    /// Rules the user allowed for the whole session, as written (a tool's
+    /// name allows all of it).
+    pub approved: Arc<Vec<String>>,
     pub children: Children,
     /// Where the tool asks the session to run another tool for it; None
     /// for a call that was itself made this way.

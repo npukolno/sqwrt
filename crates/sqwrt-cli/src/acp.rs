@@ -306,7 +306,7 @@ impl Server {
         // Anything not understood is a no.
         let decision = match (outcome["outcome"].as_str(), outcome["optionId"].as_str()) {
             (Some("selected"), Some("allow")) => ApprovalDecision::Approve,
-            (Some("selected"), Some("allow-always")) => ApprovalDecision::ApproveForSession,
+            (Some("selected"), Some("allow-always")) => ApprovalDecision::Always { rules: Vec::new(), save: false },
             _ => ApprovalDecision::Deny,
         };
         if let Some(live) = state.sessions.get(&session) {
@@ -338,7 +338,7 @@ impl Pump {
             match ev.kind {
                 EventKind::TextDelta { text: t } if !child => self.send(update(session, json!({ "sessionUpdate": "agent_message_chunk", "content": text(&t) }))),
                 EventKind::Thinking { text: t } if !child => self.send(update(session, json!({ "sessionUpdate": "agent_thought_chunk", "content": text(&t) }))),
-                EventKind::ApprovalRequest { call_id, tool, input, reason } => {
+                EventKind::ApprovalRequest { call_id, tool, input, reason, .. } => {
                     let call = self.announce(&call_id, &tool, &input, "pending", child);
                     let mut st = lock(&self.state);
                     st.next += 1;

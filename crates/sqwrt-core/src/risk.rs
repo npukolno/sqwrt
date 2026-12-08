@@ -280,6 +280,109 @@ fn run(first: &str, args: &[&str], s: &Simple, via_xargs: bool, at: &At, depth: 
     targets.iter().find(|a| !a.starts_with('-') && at.outside(a)).map(|p| format!("{name} outside the project: {p}"))
 }
 
+/// One simple command of a shell line as the permission rules read it.
+#[derive(Debug, Clone)]
+pub(crate) struct Command {
+    /// Its words past leading keywords (`do`, `then`): an allow rule
+    /// matches them joined by spaces, assignments and wrappers included.
+    pub words: Vec<String>,
+    /// What deny and ask rules match: the joined words, then the same past
+    /// each prefix in turn (assignments, `env`, `timeout`, `sudo`…) and
+    /// with the program's path cut, then the commands of a script handed
+    /// to a shell.
+    pub forms: Vec<String>,
+    /// Its output goes nowhere outside the project.
+    pub contained: bool,
+    /// Shell structure that runs nothing itself (`for x in …`, `done`),
+    /// or a `cd` that stays in the project: no rule needs to allow it.
+    pub inert: bool,
+}
+
+/// Words that start or end a compound command and run nothing.
+const STRUCTURE: &[&str] = &["for", "select", "case", "esac", "done", "fi"];
+
+/// The simple commands of a shell line and whether it puts what a command
+/// prints anywhere (`$(…)`, backticks, `<(…)`, an unquoted here-document's
+/// `$(…)`), or None when it cannot be read.
+pub(crate) fn commands(text: &str, cwd: &Path) -> Option<(Vec<Command>, bool)> {
+    let simples = simples(text, 0)?;
+    let seen = Footprint::default();
+    let mut at = At { project: cwd, here: Some(cwd.to_owned()), seen: &seen };
+    let mut substituted = false;
+    let mut out = Vec::new();
+    for s in &simples {
+        substituted |= s.words.iter().chain(&s.redirects).any(|w| w.contains(SUBSTITUTED))
+            || s.stdin.as_deref().is_some_and(|t| t.contains("$(") || t.contains('`'));
+        let words = past_keywords(s);
+        let mut inert = words.first().is_none_or(|w| STRUCTURE.contains(&w.as_str()));
+        if words.first().is_some_and(|w| matches!(w.as_str(), "cd" | "pushd")) {
+            at.cd(&words[1..].iter().map(String::as_str).collect::<Vec<_>>());
+            inert = at.here.as_ref().is_some_and(|h| h.starts_with(normalize(cwd)));
+        }
+        let contained = !s.redirects.iter().any(|t| at.outside(t));
+        out.push(Command { forms: forms(s, 0), words, contained, inert });
+    }
+    Some((out, substituted))
+}
+
+fn past_keywords(s: &Simple) -> Vec<String> {
+    s.words.iter().skip_while(|w| KEYWORDS.contains(&w.as_str())).cloned().collect()
+}
+
+/// See [`Command::forms`].
+fn forms(s: &Simple, depth: usize) -> Vec<String> {
+    let owned = past_keywords(s);
+    let mut words: Vec<&str> = owned.iter().map(String::as_str).collect();
+    let mut out: Vec<String> = Vec::new();
+    let mut add = |form: String| {
+        if !out.contains(&form) {
+            out.push(form);
+        }
+    };
+    while let Some(first) = words.first().copied() {
+        add(words.join(" "));
+        let name = program(first);
+        if name != first {
+            add(std::iter::once(name).chain(words[1..].iter().copied()).collect::<Vec<_>>().join(" "));
+        }
+        if assignment(first) {
+            words.remove(0);
+            continue;
+        }
+        if !wrapper(name) {
+            if Program::of(name).is_some_and(|p| p.shell) {
+                let scripts = shell_script(&words[1..]).into_iter().chain(s.stdin.as_deref());
+                for inner in scripts.filter_map(|script| simples(script, depth + 1)).flatten() {
+                    forms(&inner, depth + 1).into_iter().for_each(&mut add);
+                }
+            }
+            break;
+        }
+        words.remove(0);
+        while words.first().is_some_and(|w| w.starts_with('-') || w.parse::<f64>().is_ok()) {
+            words.remove(0);
+        }
+    }
+    out
+}
+
+/// Whether `name` is a shell or an interpreter the rules know: what it is
+/// handed is code.
+pub(crate) fn interpreter(name: &str) -> bool {
+    Program::of(name).is_some()
+}
+
+/// Whether `word` sets a variable for the command after it: `FOO=1`.
+pub(crate) fn assignment(word: &str) -> bool {
+    word.split_once('=').is_some_and(|(k, _)| is_name(k))
+}
+
+/// Whether `name` runs the next word as the real program, as `env` and
+/// `sudo` do.
+pub(crate) fn wrapper(name: &str) -> bool {
+    WRAPPERS.contains(&name) || matches!(name, "sudo" | "doas" | "su" | "pkexec")
+}
+
 /// Programs that talk to other machines.
 const NET: &[&str] = &[
     "curl", "wget", "nc", "ncat", "netcat", "socat", "telnet", "ssh", "scp", "sftp", "rsync", "ftp", "http", "https", "xh",
@@ -1008,7 +1111,7 @@ fn closing_quote(chars: &[char], open: usize) -> Option<usize> {
 }
 
 /// `/usr/bin/rm` → `rm`, `"rm"` → `rm`.
-fn program(word: &str) -> &str {
+pub(crate) fn program(word: &str) -> &str {
     let w = word.trim_matches(['"', '\'']);
     w.rsplit('/').next().unwrap_or(w)
 }
@@ -1042,7 +1145,7 @@ fn outside(path: &str, here: Option<&Path>, project: &Path) -> bool {
 }
 
 /// Resolve `.` and `..` without touching the disk.
-fn normalize(p: &Path) -> PathBuf {
+pub(crate) fn normalize(p: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for c in p.components() {
         match c {

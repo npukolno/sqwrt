@@ -85,12 +85,21 @@ impl Mode {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ApprovalDecision {
     Approve,
-    /// Approve this tool for the rest of the session.
-    ApproveForSession,
+    /// Approve this call and, from now on, the calls `rules` allow (see
+    /// `sqwrt_core::rules`), usually the request's `suggested`. They hold
+    /// for the rest of the session at once; `save` says the client keeps
+    /// them in the user's settings too, which is the client's to write.
+    /// No rules and no `save` allow the whole tool for the session.
+    Always {
+        #[serde(default)]
+        rules: Vec<String>,
+        #[serde(default)]
+        save: bool,
+    },
     Deny,
 }
 
@@ -126,6 +135,10 @@ pub enum EventKind {
         /// Why it needs a yes, when a rule flagged it (auto mode).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<String>,
+        /// The rules "always" would add: what lets this call, and calls
+        /// like it, run without asking. Empty when no rule could.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        suggested: Vec<String>,
     },
     ToolCallBegin {
         call_id: String,
@@ -233,4 +246,24 @@ pub enum EventKind {
     Error {
         message: String,
     },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn approvals_on_the_wire() {
+        let always = ApprovalDecision::Always { rules: vec!["bash(npm test *)".into()], save: true };
+        assert_eq!(serde_json::to_value(&always).unwrap(), json!({ "always": { "rules": ["bash(npm test *)"], "save": true } }));
+        assert_eq!(serde_json::to_value(ApprovalDecision::Approve).unwrap(), json!("approve"));
+        let bare: ApprovalDecision = serde_json::from_value(json!({ "always": {} })).unwrap();
+        assert_eq!(bare, ApprovalDecision::Always { rules: vec![], save: false }, "the whole tool, for the session");
+
+        let asked = EventKind::ApprovalRequest { call_id: "c".into(), tool: "bash".into(), input: json!({}), reason: None, suggested: vec![] };
+        let wire = serde_json::to_value(&asked).unwrap();
+        assert!(wire.get("suggested").is_none(), "{wire}");
+        assert_eq!(serde_json::from_value::<EventKind>(wire).unwrap(), asked);
+    }
 }
