@@ -210,10 +210,12 @@ impl Tool for TaskTool {
                 Err(e) => return ToolOutput::err(format!("could not start `{}`: {e}", def.name)),
             };
             agent.mode = link.mode;
-            // On the parent's model the parent's effort fits; a model of
-            // its own brings its own (set by the factory).
+            // On the parent's model the parent's effort, window and eyes
+            // fit; a model of its own brings its own (set by the factory).
             if def.model.is_none() {
                 agent.effort = link.effort;
+                agent.context_window = link.context_window;
+                agent.vision = link.vision;
             }
             agent.approved = (*link.approved).clone();
             // What it reads is in the parent's context once it reports, and

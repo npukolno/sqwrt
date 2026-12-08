@@ -105,6 +105,10 @@ pub struct SessionLink {
     pub model: String,
     /// The session's effort, for subagents on the same model.
     pub effort: Option<sqwrt_llm::Effort>,
+    /// What the session knows of its model's window and whether it takes
+    /// pictures, for subagents on the same model.
+    pub context_window: Option<u64>,
+    pub vision: Option<bool>,
     /// Tools the user allowed for the whole session.
     pub approved: Arc<HashSet<String>>,
     pub children: Children,

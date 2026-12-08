@@ -1058,6 +1058,8 @@ impl Session {
             provider: self.agent.provider.clone(),
             model: self.agent.model.clone(),
             effort: self.agent.effort,
+            context_window: self.agent.context_window,
+            vision: self.agent.vision,
             approved: self.approved_tools.clone(),
             children: self.children.clone(),
             calls,

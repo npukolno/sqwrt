@@ -1256,6 +1256,35 @@ async fn a_subagent_runs_on_another_connected_model_when_asked() {
     assert!(refused, "a model that is not connected is refused, with what there is");
 }
 
+#[tokio::test]
+async fn a_subagent_on_the_parents_model_knows_its_window() {
+    // Parent and child share the scripted queue: parent, child, parent.
+    let (mut a, _) = agent(
+        vec![
+            vec![tool_use("t1", "task", json!({ "description": "look", "prompt": "look around" })), done(StopReason::ToolUse)],
+            vec![text("looked"), done(StopReason::EndTurn)],
+            vec![text("ok"), done(StopReason::EndTurn)],
+        ],
+        None,
+    );
+    a.context_window = Some(50_000);
+    a.tools.register(task_tool(None));
+    let (tx, mut rx) = unbounded_channel();
+    let s = a.spawn(tx, None);
+    next(&mut rx).await;
+    s.ops.send(Op::UserInput { text: "look".into(), images: vec![] }).unwrap();
+    let mut windows = Vec::new();
+    loop {
+        let ev = tokio::time::timeout(Duration::from_secs(5), rx.recv()).await.expect("stuck").unwrap();
+        match ev.kind {
+            EventKind::Usage { window, .. } if ev.session != s.id => windows.push(window),
+            EventKind::TurnComplete | EventKind::TurnAborted { .. } if ev.session == s.id => break,
+            _ => {}
+        }
+    }
+    assert!(!windows.is_empty() && windows.iter().all(|w| *w == 50_000), "{windows:?}");
+}
+
 /// Have the model call `script` with `code` and return what the script
 /// came to, with every event of the turn.
 async fn script(code: &str, mode: Mode) -> ((String, bool), Vec<EventKind>) {
