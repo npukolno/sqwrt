@@ -3255,7 +3255,7 @@ dependencies = [
 
 [[package]]
 name = "sqwrt-cli"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -3291,7 +3291,7 @@ dependencies = [
 
 [[package]]
 name = "sqwrt-core"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "futures",
  "globset",
@@ -3306,7 +3306,7 @@ dependencies = [
 
 [[package]]
 name = "sqwrt-desktop"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "futures",
  "serde",
@@ -3318,7 +3318,7 @@ dependencies = [
 
 [[package]]
 name = "sqwrt-llm"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "base64 0.22.1",
  "futures",
@@ -3329,7 +3329,7 @@ dependencies = [
 
 [[package]]
 name = "sqwrt-mcp"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "anyhow",
  "eventsource-stream",
@@ -3345,7 +3345,7 @@ dependencies = [
 
 [[package]]
 name = "sqwrt-protocol"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -3355,7 +3355,7 @@ dependencies = [
 
 [[package]]
 name = "sqwrt-providers"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "anyhow",
  "async-stream",
@@ -3379,7 +3379,7 @@ dependencies = [
 
 [[package]]
 name = "sqwrt-tools"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "futures",
  "globset",

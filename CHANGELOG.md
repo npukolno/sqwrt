@@ -4,6 +4,18 @@ What changed in each version of sqwrt. Versions before 0.8.0 were tagged
 afterwards, on the commits where each step ended; their binaries were never
 released and still say `0.1.0`.
 
+## [0.8.1] - 2026-12-08
+
+### Fixed
+- On Windows, copying (ctrl+y, a selection) goes through the system's
+  clipboard. A copied sign-in link used to carry an invisible character in
+  front that browsers took for part of the address ("https//…", site not
+  found), and short Cyrillic could come out garbled.
+- MCP servers Claude Code keeps for one project (`claude mcp add` without
+  `--scope`) are found on Windows too.
+- An MCP server that never answers is explained by the last warning or error
+  it printed, not by its last line.
+
 ## [0.8.0] - 2026-12-08
 
 ### Added
@@ -141,6 +153,7 @@ sessions and `/resume`, and context compaction; `read_file`, `bash`, `edit`,
 `write_file`, `grep` and `glob`; the Landlock sandbox for `bash`; MCP servers,
 subagents, skills and hooks, compatible with Claude Code's.
 
+[0.8.1]: https://github.com/npukolno/sqwrt/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/npukolno/sqwrt/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/npukolno/sqwrt/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/npukolno/sqwrt/compare/v0.5.0...v0.6.0
