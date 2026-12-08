@@ -46,6 +46,14 @@ async fn server(seen: Arc<Mutex<Seen>>) -> String {
                         "200 OK",
                         json!({ "access_token": "fresh", "refresh_token": "new-refresh", "expires_in": 3600, "scope": "openid chatgpt.tokens.use.direct" }),
                     ),
+                    // Another process renews the same account first, saves
+                    // what it got, and spends the refresh token.
+                    ("/api/accounts/oauth/token", _) if body.contains("refresh_token=raced-refresh") => {
+                        let mut creds = Credentials::default();
+                        creds.set("chatgpt", "raced", Secret::ChatGpt(token("r@x", "fresh", "newer-refresh", u64::MAX / 2)));
+                        store("raced").save_credentials(&creds).unwrap();
+                        json_resp("400 Bad Request", json!({ "error": "refresh_token_reused" }))
+                    }
                     ("/api/accounts/oauth/token", _) => json_resp("400 Bad Request", json!({ "error": "refresh_token_reused" })),
                     ("/v1/responses", "Bearer fresh") => {
                         format!("HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\n\r\n{SSE}", SSE.len())
@@ -102,8 +110,13 @@ fn token(email: &str, access: &str, refresh: &str, expires_at: u64) -> PlanToken
     }
 }
 
+/// Where the accounts of a pool whose first account is `first` are saved.
+fn store(first: &str) -> Store {
+    Store::at(std::env::temp_dir().join(format!("sqwrt-plan-{}-{first}", std::process::id())))
+}
+
 fn setup(base: &str, accounts: &[(&str, PlanToken)]) -> (Pool, Store) {
-    let store = Store::at(std::env::temp_dir().join(format!("sqwrt-plan-{}-{}", std::process::id(), accounts[0].0)));
+    let store = store(accounts[0].0);
     let mut creds = Credentials::default();
     for (label, t) in accounts {
         creds.set("chatgpt", label, Secret::ChatGpt(t.clone()));
@@ -210,4 +223,12 @@ async fn plan_accounts_renew_save_and_stop_at_the_limit() {
     let (pool, _) = setup(&base, &[("gone", token("e@x", "revoked", "dead-refresh", far))]);
     let err = pool.stream(request()).next().await.unwrap().unwrap_err().to_string();
     assert!(err.contains("sign in again"), "{err}");
+
+    // Unless another sqwrt process renewed it at the same moment and spent
+    // the refresh token first: what it saved is used instead.
+    let (pool, store) = setup(&base, &[("raced", token("r@x", "stale", "raced-refresh", 0))]);
+    let first = pool.stream(request()).next().await.unwrap();
+    assert!(first.is_ok(), "the account stays signed in: {first:?}");
+    let Some(Secret::ChatGpt(kept)) = store.load_credentials().unwrap().get("chatgpt", "raced").cloned() else { panic!() };
+    assert_eq!(kept.refresh_token, "newer-refresh");
 }
