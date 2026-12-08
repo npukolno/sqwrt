@@ -2,7 +2,7 @@
       ▄██▄       ▄█▀▀▀▀ ▄█▀▀█▄ ██   ██ ██▀▀█▄ ▀▀██▀▀
     ▄████╭ extensions ───────────────────────────────────────────────────── esc ╮
     ▀████│                                                                      │
-         │  Servers 2   Skills 2   Agents 2   Hooks 2   Discover                │
+         │  Servers 2   Skills 2   Agents 3   Hooks 2   Discover                │
   or/clau│                                                                      │
   2 MCP s│                                                                      │
   /help f│  › ● fake  2 tools                                          project  │
