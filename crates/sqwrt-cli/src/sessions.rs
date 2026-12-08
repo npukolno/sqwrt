@@ -7,7 +7,7 @@
 
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -188,14 +188,13 @@ impl Sessions {
         fs::create_dir_all(&self.dir)?;
         let mut line = serde_json::to_string(record)?;
         line.push('\n');
-        let path = self.path(session);
+        let mut f = OpenOptions::new().create(true).read(true).append(true).open(self.path(session))?;
         // A crash can leave a torn last line; start on a fresh one so this
-        // record is not glued to it.
-        let torn = fs::read(&path).ok().is_some_and(|b| b.last().is_some_and(|c| *c != b'\n'));
-        if torn {
+        // record is not glued to it. Only the last byte tells, so only it is read.
+        let mut last = [0];
+        if f.seek(SeekFrom::End(-1)).is_ok() && f.read_exact(&mut last).is_ok() && last[0] != b'\n' {
             line.insert(0, '\n');
         }
-        let mut f = OpenOptions::new().create(true).append(true).open(&path)?;
         f.write_all(line.as_bytes())?;
         Ok(())
     }
