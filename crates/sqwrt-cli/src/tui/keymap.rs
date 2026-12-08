@@ -134,12 +134,18 @@ const fn shift(code: KeyCode) -> Chord {
 impl Chord {
     /// The chord a key event is: shift is part of a character already,
     /// terminals disagree on how shift+tab arrives, and a letter key is the
-    /// same key whichever layout is on.
+    /// same key whichever layout is on. A letter held with ctrl or alt is
+    /// that key whatever its case: without the kitty protocol ctrl+shift+p
+    /// arrives as ctrl+P.
     fn of(key: KeyEvent) -> Self {
         let mods = key.modifiers & (KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SHIFT);
         match key.code {
             KeyCode::BackTab => Chord { code: KeyCode::BackTab, mods: mods - KeyModifiers::SHIFT },
             KeyCode::Tab if mods.contains(KeyModifiers::SHIFT) => Chord { code: KeyCode::BackTab, mods: mods - KeyModifiers::SHIFT },
+            KeyCode::Char(c) if mods.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) => {
+                let c = latin(c);
+                Chord { code: KeyCode::Char(c.to_lowercase().next().unwrap_or(c)), mods: mods - KeyModifiers::SHIFT }
+            }
             KeyCode::Char(c) => Chord { code: KeyCode::Char(latin(c)), mods: mods - KeyModifiers::SHIFT },
             code => Chord { code, mods },
         }
@@ -369,6 +375,11 @@ mod tests {
         assert_eq!(action(&[P::Prompt], press(K::Enter, KeyModifiers::SHIFT)), Some(A::Newline));
         assert_eq!(action(&[P::Prompt], press(K::Char('p'), KeyModifiers::CONTROL)), Some(A::Models));
         assert_eq!(action(&[P::Prompt], press(K::Char('p'), none)), None, "a letter is typed");
+        // ctrl+shift+p as a terminal without the kitty protocol sends it, and as one with it.
+        assert_eq!(action(&[P::Prompt], press(K::Char('P'), KeyModifiers::CONTROL | KeyModifiers::SHIFT)), Some(A::Models));
+        assert_eq!(action(&[P::Prompt], press(K::Char('p'), KeyModifiers::CONTROL | KeyModifiers::SHIFT)), Some(A::Models));
+        assert_eq!(action(&[P::Prompt], press(K::Char('K'), KeyModifiers::CONTROL)), Some(A::Palette), "caps lock on");
+        assert_eq!(action(&[P::Prompt], press(K::Char('Л'), KeyModifiers::CONTROL | KeyModifiers::SHIFT)), Some(A::Palette));
         // Both of the ways terminals send shift+tab.
         assert_eq!(action(&[P::Prompt], press(K::BackTab, KeyModifiers::SHIFT)), Some(A::CycleMode));
         assert_eq!(action(&[P::Prompt], press(K::Tab, KeyModifiers::SHIFT)), Some(A::CycleMode));
