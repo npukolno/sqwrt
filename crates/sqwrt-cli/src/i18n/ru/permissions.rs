@@ -43,6 +43,8 @@ pub(super) const T: &[(&str, &str)] = &[
     ("{}: `{}`: only bash, edit, write_file, read_file and web_fetch take a pattern in brackets", "{}: `{}`: шаблон в скобках бывает только у bash, edit, write_file, read_file и web_fetch"),
     ("{}: `{}`: there is no home folder for `~`", "{}: `{}`: нет домашней папки для `~`"),
     ("the change would break it: {}", "изменение сломало бы его: {}"),
+    // /lang's chooser.
+    ("a language…", "язык…"),
 ];
 
 #[cfg(test)]

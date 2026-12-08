@@ -425,6 +425,10 @@ pub struct PaletteItem {
 
 /// One box to find anything in: commands, skills, models, sessions.
 pub struct Palette {
+    /// What the popup is called, and what its empty box says; None for
+    /// the box that finds anything.
+    pub title: Option<&'static str>,
+    pub placeholder: Option<&'static str>,
     pub query: String,
     items: Vec<PaletteItem>,
     /// What is said about each item, in lower case.
@@ -437,7 +441,13 @@ pub struct Palette {
 impl Palette {
     pub fn new(items: Vec<PaletteItem>) -> Self {
         let notes = items.iter().map(|item| item.note.to_lowercase()).collect();
-        Self { query: String::new(), items, notes, selected: 0, found: Memo::default() }
+        Self { title: None, placeholder: None, query: String::new(), items, notes, selected: 0, found: Memo::default() }
+    }
+
+    /// The same box over a few things of one kind, with a name of its own.
+    pub fn titled(mut self, title: &'static str, placeholder: &'static str) -> Self {
+        (self.title, self.placeholder) = (Some(title), Some(placeholder));
+        self
     }
 
     /// The items the query finds, the closest first; all of them, in the

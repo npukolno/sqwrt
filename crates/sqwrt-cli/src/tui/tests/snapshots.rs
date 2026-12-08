@@ -217,6 +217,10 @@ async fn pickers() {
     typed(&mut app, "mo");
     check("palette-found", &mut app);
 
+    let (mut app, _) = scene("lang");
+    command(&mut app, "/lang");
+    check("lang", &mut app);
+
     let (mut app, _) = scene("effort");
     app.on_terminal(Event::Key(KeyEvent::new(KeyCode::Char('t'), KeyModifiers::CONTROL)));
     check("effort", &mut app);
@@ -567,6 +571,10 @@ async fn russian() {
     let (mut app, _) = scene("ru-effort");
     app.on_terminal(Event::Key(KeyEvent::new(KeyCode::Char('t'), KeyModifiers::CONTROL)));
     check("ru-effort", &mut app);
+
+    let (mut app, _) = scene("ru-lang");
+    command(&mut app, "/lang");
+    check("ru-lang", &mut app);
 
     let (mut app, _) = scene("ru-providers");
     command(&mut app, "/providers");

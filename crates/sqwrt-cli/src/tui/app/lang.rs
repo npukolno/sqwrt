@@ -5,21 +5,22 @@ use super::*;
 use crate::i18n::{self, Lang};
 
 impl App {
-    /// The languages, each by its own name, in the palette: a few rows to
-    /// pick from, the one spoken now marked and selected. Picking one runs
-    /// `/lang <code>`.
+    /// The languages, each by its own name, in a small chooser of the
+    /// palette's kind, called in both: the one spoken now marked and
+    /// selected. Picking one runs `/lang <code>`.
     pub(super) fn open_lang(&mut self) {
         let now = i18n::get();
         let items = Lang::ALL
             .iter()
             .map(|&lang| PaletteItem {
-                kind: t!("language"),
+                kind: "",
                 label: lang.name().to_owned(),
                 note: if lang == now { "●".to_owned() } else { String::new() },
                 pick: Pick::Command(format!("/lang {}", lang.code())),
             })
             .collect();
-        let mut palette = Palette::new(items);
+        // Both names, so it is found whichever is spoken now.
+        let mut palette = Palette::new(items).titled("Язык / Language", t!("a language…"));
         palette.selected = Lang::ALL.iter().position(|l| *l == now).unwrap_or(0);
         self.overlay = Some(Overlay::Palette(palette));
     }

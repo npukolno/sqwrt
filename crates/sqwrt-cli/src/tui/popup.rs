@@ -45,7 +45,7 @@ pub fn draw(f: &mut Frame, app: &App, area: Rect, hits: &mut Hits) -> Option<Rec
         Overlay::Effort(p) => (plain(t!("effort")), effort(p, inner_w)),
         Overlay::Providers(d) => (title(d), providers(d, app.sqwrtik.tick, inner_w)),
         Overlay::Picture(_) | Overlay::Pager(_) => unreachable!("drawn above"),
-        Overlay::Palette(p) => (plain(t!("go to")), palette(p, inner_w)),
+        Overlay::Palette(p) => (plain(p.title.unwrap_or(t!("go to"))), palette(p, inner_w)),
         Overlay::Screen(s) => {
             // Border and padding, top and bottom.
             let tall = if s.kind == screen::Kind::Usage { USAGE_HEIGHT } else { SCREEN_HEIGHT };
@@ -270,7 +270,8 @@ fn models(p: &Picker, app: &App) -> Body {
 /// and at the right edge what kind of thing it is.
 fn palette(p: &Palette, width: usize) -> Body {
     let mut b = Body::default();
-    let query = if p.query.is_empty() { dim(t!("a command, a skill, a model, a session…")) } else { Span::raw(p.query.clone()) };
+    let placeholder = p.placeholder.unwrap_or(t!("a command, a skill, a model, a session…"));
+    let query = if p.query.is_empty() { dim(placeholder) } else { Span::raw(p.query.clone()) };
     b.line(Line::from(query));
     b.cursor = Some((p.query.width() as u16, 0));
     b.blank();

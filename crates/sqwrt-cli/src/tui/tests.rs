@@ -2441,6 +2441,7 @@ async fn lang_lists_the_languages_switches_the_screen_and_keeps_the_choice() {
     let s = screen(&mut app);
     assert!(matches!(app.overlay, Some(Overlay::Palette(_))), "{s}");
     assert!(s.contains("English  ●") && s.contains("Русский"), "each by its own name, the current one marked: {s}");
+    assert!(s.contains(" Язык / Language ") && s.contains("a language…") && !s.contains("go to"), "a chooser of its own: {s}");
 
     key(&mut app, KeyCode::Down);
     key(&mut app, KeyCode::Enter);
