@@ -248,12 +248,26 @@ impl App {
             };
             entry.rev += 1;
             let call_id = call_id.clone();
+            let suggested = self.approval_rules.remove(&call_id).unwrap_or_default();
             let decision = match choice {
                 Choice::Allow => ApprovalDecision::Approve,
-                Choice::Always => ApprovalDecision::Always { rules: Vec::new(), save: false },
+                Choice::Always => ApprovalDecision::Always { rules: suggested.clone(), save: true },
                 Choice::Deny => ApprovalDecision::Deny,
             };
             self.send(Op::Approval { call_id, decision });
+            if choice == Choice::Always {
+                self.save_rules(&suggested);
+            }
+        }
+    }
+
+    /// Keep the rules "always" added in the project's settings, so later
+    /// sessions, and those running now, allow the same calls.
+    fn save_rules(&mut self, rules: &[String]) {
+        match self.rules.allow(rules) {
+            Ok(()) if rules.is_empty() => {}
+            Ok(()) => self.toast(crate::i18n::t!("always allowed: {}", rules.join(", ")), Level::Info),
+            Err(e) => self.toast(crate::i18n::t!("could not save the rules: {}", format!("{e:#}")), Level::Error),
         }
     }
 

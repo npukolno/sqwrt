@@ -2330,3 +2330,21 @@ async fn a_long_search_keeps_the_cursor_in_its_box() {
     let at = term.get_cursor_position().unwrap();
     assert_eq!(at.x, 56, "{at:?}");
 }
+
+#[tokio::test]
+async fn always_saves_the_suggested_rules_for_the_project() {
+    use serde_json::json;
+    use sqwrt_protocol::{Event as CoreEvent, EventKind};
+
+    let (mut app, main) = app_with_model();
+    let suggested = vec!["bash(cargo build *)".to_owned()];
+    let kind = EventKind::ApprovalRequest { call_id: "c1".into(), tool: "bash".into(), input: json!({ "command": "cargo build" }), reason: None, suggested };
+    app.on_event(CoreEvent { session: main, kind });
+    key(&mut app, KeyCode::Char('a'));
+    assert!(matches!(app.entries.last().unwrap().kind, EntryKind::Tool { state: ToolState::Running, .. }));
+    assert_eq!(app.toast.as_ref().map(|t| t.text.as_str()), Some("always allowed: bash(cargo build *)"));
+    assert_eq!(app.rules.shared().read().unwrap().allow[0].text(), "bash(cargo build *)", "running sessions have it at once");
+    let settings = crate::settings::load(app.store.dir()).unwrap();
+    let root = crate::settings::project_key(app.rules.root());
+    assert_eq!(settings.permissions.projects[&root].allow, ["bash(cargo build *)"]);
+}

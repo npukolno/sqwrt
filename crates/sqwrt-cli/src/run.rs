@@ -13,6 +13,8 @@ use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
 use crate::agent::{self, StoreResolver};
 use crate::front::{Family, Whose, question, title};
+use crate::i18n::t;
+use crate::permissions::Saved;
 
 use crate::front::brief;
 
@@ -57,6 +59,7 @@ pub async fn run(store: &Store, model: Option<String>, prompt: Option<String>, y
         }
     }
     let mut agent = agent::build(resolver, &shared, &model_ref, cwd)?;
+    let rules = &shared.rules;
     if yolo {
         agent.mode = Mode::Bypass;
     }
@@ -67,7 +70,7 @@ pub async fn run(store: &Store, model: Option<String>, prompt: Option<String>, y
 
     if let Some(prompt) = prompt {
         session.ops.send(Op::UserInput { text: prompt, images: vec![] })?;
-        return drive(&session, &mut heard, &mut events, &mut stdin).await;
+        return drive(&session, rules, &mut heard, &mut events, &mut stdin).await;
     }
 
     eprintln!("sqwrt · {model_ref} · ctrl-c interrupts, ctrl-d exits");
@@ -79,7 +82,7 @@ pub async fn run(store: &Store, model: Option<String>, prompt: Option<String>, y
             continue;
         }
         session.ops.send(Op::UserInput { text: line, images: vec![] })?;
-        drive(&session, &mut heard, &mut events, &mut stdin).await?;
+        drive(&session, rules, &mut heard, &mut events, &mut stdin).await?;
     }
     Ok(true)
 }
@@ -96,6 +99,7 @@ struct Heard {
 /// rest on stderr. Whether it finished rather than was cut short.
 async fn drive(
     session: &SessionHandle,
+    rules: &Saved,
     heard: &mut Heard,
     events: &mut UnboundedReceiver<Event>,
     stdin: &mut Lines<BufReader<Stdin>>,
@@ -127,7 +131,7 @@ async fn drive(
                 print!("{text}");
                 std::io::stdout().flush()?;
             }
-            EventKind::ApprovalRequest { call_id, tool, input, reason, .. } => {
+            EventKind::ApprovalRequest { call_id, tool, input, reason, suggested } => {
                 let why = reason.map(|r| format!("  ({r})")).unwrap_or_default();
                 eprint!("\n? {} {}{why}  [y]es / [a]lways / [N]o: ", question(&tool), brief(&input));
                 std::io::stderr().flush()?;
@@ -139,7 +143,19 @@ async fn drive(
                 };
                 let decision = match answer.trim() {
                     "y" | "Y" | "yes" => ApprovalDecision::Approve,
-                    "a" | "A" | "always" => ApprovalDecision::Always { rules: Vec::new(), save: false },
+                    "a" | "A" | "always" => {
+                        // Kept for the project before the call runs, so the
+                        // next one like it already finds the rules.
+                        match rules.allow(&suggested) {
+                            Ok(()) if suggested.is_empty() => {}
+                            Ok(()) => {
+                                let root = sqwrt_tools::platform::shown(rules.root());
+                                eprintln!("{}", t!("always allowed in {}: {}", root, suggested.join(", ")))
+                            }
+                            Err(e) => eprintln!("{}", t!("could not save the rules: {}", format!("{e:#}"))),
+                        }
+                        ApprovalDecision::Always { rules: suggested, save: true }
+                    }
                     _ => ApprovalDecision::Deny,
                 };
                 session.ops.send(Op::Approval { call_id, decision })?;
