@@ -339,7 +339,7 @@ fn spec(t: &dyn Tool) -> ToolSpec {
 }
 
 /// Cut `s` to at most `max` bytes on a char boundary, noting how much was dropped.
-pub(crate) fn truncate(s: String, max: usize) -> String {
+pub fn truncate(s: String, max: usize) -> String {
     truncate_counting(s, max, 0)
 }
 

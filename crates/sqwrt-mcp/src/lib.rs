@@ -14,7 +14,7 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use futures::future::BoxFuture;
 use serde_json::{Value, json};
-use sqwrt_tools::{Image, Risk, Sandbox, Tool, ToolContext, ToolOutput, ToolSource};
+use sqwrt_tools::{Image, Risk, Sandbox, Tool, ToolContext, ToolOutput, ToolSource, truncate};
 use tokio::sync::mpsc;
 
 pub use config::{ServerConfig, Transport};
@@ -510,16 +510,7 @@ fn render(result: &Value) -> ToolOutput {
     {
         parts.push(structured.to_string());
     }
-    let mut text = parts.join("\n");
-    if text.len() > MAX_OUTPUT {
-        let mut cut = MAX_OUTPUT;
-        while !text.is_char_boundary(cut) {
-            cut -= 1;
-        }
-        let dropped = text.len() - cut;
-        text.truncate(cut);
-        text.push_str(&format!("\n… [truncated {dropped} bytes]"));
-    }
+    let text = truncate(parts.join("\n"), MAX_OUTPUT);
     let mut out = if result.get("isError").and_then(Value::as_bool) == Some(true) { ToolOutput::err(text) } else { ToolOutput::ok(text) };
     out.images = images;
     out
