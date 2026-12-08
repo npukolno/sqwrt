@@ -1,5 +1,6 @@
 use anyhow::{Context, Result, bail};
 use dialoguer::{Input, Password};
+use crate::i18n::t;
 use sqwrt_providers::{
     Credentials, Discovered, ModelInfo, Protocol, ProviderConfig, Secret, Store, Strategy, discover, list_models,
 };
@@ -16,7 +17,7 @@ pub(crate) fn client() -> reqwest::Client {
 
 fn prompt_key(what: &str) -> Result<String> {
     Ok(Password::new()
-        .with_prompt(format!("{what} (empty for none)"))
+        .with_prompt(t!("{} (empty for none)", what))
         .allow_empty_password(true)
         .interact()?)
 }
@@ -45,39 +46,39 @@ pub async fn add(
 ) -> Result<()> {
     let url = match url {
         Some(u) => u,
-        None => Input::new().with_prompt("Endpoint URL").interact_text()?,
+        None => Input::new().with_prompt(t!("Endpoint URL")).interact_text()?,
     };
     let key = match key {
         Some(k) => k,
-        None => prompt_key("API key")?,
+        None => prompt_key(t!("API key"))?,
     };
 
-    eprintln!("probing {url} …");
+    eprintln!("{}", t!("probing {} …", url));
     let mut found = discover(&client(), &url, &key, protocol).await?;
     enrich(store, true, &found.base_url, &mut found.models).await;
-    eprintln!("✓ {} at {} — {} models", found.protocol, found.base_url, found.models.len());
+    eprintln!("✓ {}", t!("{} at {} — {} models", found.protocol, found.base_url, found.models.len()));
 
     let id = match name {
         Some(n) => n,
-        None => Input::new().with_prompt("Name").default(id_from_url(&found.base_url)).interact_text()?,
+        None => Input::new().with_prompt(t!("Name")).default(id_from_url(&found.base_url)).interact_text()?,
     };
     save_new_provider(store, &id, found, key)?;
 
-    eprintln!("added `{id}`. See models with `sqwrt models {id}`, pick one with `sqwrt use {id}/<model>`");
+    eprintln!("{}", t!("added `{0}`. See models with `sqwrt models {0}`, pick one with `sqwrt use {0}/<model>`", id));
     Ok(())
 }
 
 /// Persist a freshly discovered provider with one `default` account.
 pub(crate) fn save_new_provider(store: &Store, id: &str, found: Discovered, key: String) -> Result<()> {
     if id.contains('/') || id.trim().is_empty() {
-        bail!("provider name must be non-empty and contain no `/`");
+        bail!(t!("provider name must be non-empty and contain no `/`"));
     }
     if id == sqwrt_providers::COMBO {
-        bail!("`{id}` names chains of models; pick another name for the provider");
+        bail!(t!("`{}` names chains of models; pick another name for the provider", id));
     }
     let mut config = store.load_config()?;
     if config.provider(id).is_some() {
-        bail!("provider `{id}` already exists — add more keys with `sqwrt provider account add {id}`");
+        bail!(t!("provider `{0}` already exists — add more keys with `sqwrt provider account add {0}`", id));
     }
     let mut creds = store.load_credentials()?;
     config.providers.push(ProviderConfig {
@@ -99,31 +100,25 @@ pub(crate) fn save_new_provider(store: &Store, id: &str, found: Discovered, key:
 pub fn list(store: &Store) -> Result<()> {
     let config = store.load_config()?;
     if config.providers.is_empty() {
-        println!("no providers yet — `sqwrt provider add`");
+        println!("{}", t!("no providers yet — `sqwrt provider add`"));
         return Ok(());
     }
     for p in &config.providers {
-        println!(
-            "{}  {}  {}  {} models  {:?}",
-            p.id,
-            p.protocol,
-            p.base_url,
-            p.models.len(),
-            p.strategy
-        );
+        let strategy = format!("{:?}", p.strategy);
+        println!("{}", t!("{}  {}  {}  {} models  {}", p.id, p.protocol, p.base_url, p.models.len(), strategy));
         for a in &p.accounts {
             println!("    · {a}");
         }
     }
     if let Some(m) = &config.default_model {
-        println!("\ndefault model: {m}");
+        println!("\n{}", t!("default model: {}", m));
     }
     Ok(())
 }
 
 pub fn remove(store: &Store, id: &str) -> Result<()> {
     remove_provider(store, id)?;
-    eprintln!("removed `{id}`");
+    eprintln!("{}", t!("removed `{}`", id));
     Ok(())
 }
 
@@ -132,7 +127,7 @@ pub(crate) fn remove_provider(store: &Store, id: &str) -> Result<()> {
     let before = config.providers.len();
     config.providers.retain(|p| p.id != id);
     if config.providers.len() == before {
-        bail!("no provider `{id}`");
+        bail!(t!("no provider `{}`", id));
     }
     config.models_at.remove(id);
     if config.default_model.as_deref().is_some_and(|m| m.split('/').next() == Some(id)) {
@@ -154,52 +149,52 @@ pub async fn refresh(store: &Store, only: Option<&str>) -> Result<()> {
         touched = true;
         match fetch_models(store, &p, &creds).await {
             Ok(models) => {
-                eprintln!("{}: {} models", p.id, models.len());
+                eprintln!("{}", t!("{}: {} models", p.id, models.len()));
                 config.set_models(&p.id, models);
             }
-            Err(e) => eprintln!("{}: failed — {e:#}", p.id),
+            Err(e) => eprintln!("{}: {}", p.id, t!("failed — {}", crate::run::chain(&e))),
         }
     }
     if !touched {
-        bail!("no provider `{}`", only.unwrap_or_default());
+        bail!(t!("no provider `{}`", only.unwrap_or_default()));
     }
     store.save_config(&config)
 }
 
 pub fn set_strategy(store: &Store, id: &str, strategy: Strategy) -> Result<()> {
     let mut config = store.load_config()?;
-    config.provider_mut(id).with_context(|| format!("no provider `{id}`"))?.strategy = strategy;
+    config.provider_mut(id).with_context(|| t!("no provider `{}`", id))?.strategy = strategy;
     store.save_config(&config)
 }
 
 pub async fn account_add(store: &Store, provider: &str, label: Option<String>, key: Option<String>) -> Result<()> {
     if crate::signin::signs_in(provider) {
-        bail!("`{provider}` accounts are added by signing in: `sqwrt provider login {provider}`");
+        bail!(t!("`{0}` accounts are added by signing in: `sqwrt provider login {0}`", provider));
     }
     let config = store.load_config()?;
-    let p = config.provider(provider).with_context(|| format!("no provider `{provider}`"))?;
+    let p = config.provider(provider).with_context(|| t!("no provider `{}`", provider))?;
 
     let label = match label {
         Some(l) => l,
         None => Input::new()
-            .with_prompt("Account label")
+            .with_prompt(t!("Account label"))
             .default(format!("account-{}", p.accounts.len() + 1))
             .interact_text()?,
     };
     if p.accounts.contains(&label) {
-        bail!("`{provider}` already has an account `{label}`");
+        bail!(t!("`{}` already has an account `{}`", provider, label));
     }
     let key = match key {
         Some(k) => k,
-        None => prompt_key("API key")?,
+        None => prompt_key(t!("API key"))?,
     };
 
     list_models(&client(), p.protocol, &p.base_url, &key, "")
         .await
-        .with_context(|| format!("key rejected by {}", p.base_url))?;
+        .with_context(|| t!("key rejected by {}", p.base_url))?;
 
     let pool_size = save_account(store, provider, &label, key)?;
-    eprintln!("✓ `{label}` added to `{provider}` — pool now has {pool_size} accounts");
+    eprintln!("✓ {}", t!("`{}` added to `{}` — pool now has {} accounts", label, provider, pool_size));
     Ok(())
 }
 
@@ -207,9 +202,9 @@ pub async fn account_add(store: &Store, provider: &str, label: Option<String>, k
 pub(crate) fn save_account(store: &Store, provider: &str, label: &str, key: String) -> Result<usize> {
     let mut config = store.load_config()?;
     let mut creds = store.load_credentials()?;
-    let p = config.provider_mut(provider).with_context(|| format!("no provider `{provider}`"))?;
+    let p = config.provider_mut(provider).with_context(|| t!("no provider `{}`", provider))?;
     if p.accounts.iter().any(|a| a == label) {
-        bail!("`{provider}` already has an account `{label}`");
+        bail!(t!("`{}` already has an account `{}`", provider, label));
     }
     p.accounts.push(label.to_owned());
     let pool_size = p.accounts.len();
@@ -266,7 +261,7 @@ pub(crate) async fn enrich(store: &Store, priced: bool, base_url: &str, models: 
 pub(crate) fn mask_key(key: &str) -> String {
     let chars: Vec<char> = key.chars().collect();
     match chars.len() {
-        0 => "no key".into(),
+        0 => t!("no key").into(),
         n if n < 12 => "•".repeat(n.min(8)),
         n => format!("{}…{}", chars[..5].iter().collect::<String>(), chars[n - 4..].iter().collect::<String>()),
     }
@@ -275,8 +270,8 @@ pub(crate) fn mask_key(key: &str) -> String {
 /// Make `label` the account a provider tries first.
 pub fn account_use(store: &Store, provider: &str, label: &str) -> Result<()> {
     let mut config = store.load_config()?;
-    let p = config.provider_mut(provider).with_context(|| format!("no provider `{provider}`"))?;
-    let i = p.accounts.iter().position(|a| a == label).with_context(|| format!("`{provider}` has no account `{label}`"))?;
+    let p = config.provider_mut(provider).with_context(|| t!("no provider `{}`", provider))?;
+    let i = p.accounts.iter().position(|a| a == label).with_context(|| t!("`{}` has no account `{}`", provider, label))?;
     let a = p.accounts.remove(i);
     p.accounts.insert(0, a);
     store.save_config(&config)
@@ -284,11 +279,11 @@ pub fn account_use(store: &Store, provider: &str, label: &str) -> Result<()> {
 
 pub fn account_remove(store: &Store, provider: &str, label: &str) -> Result<()> {
     let mut config = store.load_config()?;
-    let p = config.provider_mut(provider).with_context(|| format!("no provider `{provider}`"))?;
+    let p = config.provider_mut(provider).with_context(|| t!("no provider `{}`", provider))?;
     let before = p.accounts.len();
     p.accounts.retain(|a| a != label);
     if p.accounts.len() == before {
-        bail!("`{provider}` has no account `{label}`");
+        bail!(t!("`{}` has no account `{}`", provider, label));
     }
     let mut creds = store.load_credentials()?;
     creds.remove_account(provider, label);
@@ -310,7 +305,7 @@ pub fn models(store: &Store, provider: Option<&str>) -> Result<()> {
         }
     }
     if !any {
-        bail!("no matching providers — `sqwrt provider add`");
+        bail!(t!("no matching providers — `sqwrt provider add`"));
     }
     if provider.is_none() {
         for (name, models) in &config.combos {
@@ -323,12 +318,12 @@ pub fn models(store: &Store, provider: Option<&str>) -> Result<()> {
 /// Remove the chain `name`, and stop using it by default if it was.
 pub fn combo_remove(store: &Store, name: &str) -> Result<()> {
     let mut config = store.load_config()?;
-    config.combos.remove(name).with_context(|| format!("no chain `{name}`"))?;
+    config.combos.remove(name).with_context(|| t!("no chain `{}`", name))?;
     if config.default_model.as_deref() == Some(format!("{}/{name}", sqwrt_providers::COMBO).as_str()) {
         config.default_model = None;
     }
     store.save_config(&config)?;
-    eprintln!("removed the chain {name}");
+    eprintln!("{}", t!("removed the chain {}", name));
     Ok(())
 }
 
@@ -336,10 +331,10 @@ pub fn combo_remove(store: &Store, name: &str) -> Result<()> {
 pub fn combo_set(store: &Store, name: &str, models: Vec<String>) -> Result<()> {
     let mut config = store.load_config()?;
     if models.is_empty() {
-        bail!("a chain needs a model at least");
+        bail!(t!("a chain needs a model at least"));
     }
     if !name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')) || name.is_empty() {
-        bail!("a chain's name is letters, digits, `-`, `_` and `.`");
+        bail!(t!("a chain's name is letters, digits, `-`, `_` and `.`"));
     }
     for m in &models {
         // Each must be a real model of a connected provider, not a chain.
@@ -356,7 +351,7 @@ pub fn combo_list(store: &Store) -> Result<()> {
         println!("{}/{name}  {}", sqwrt_providers::COMBO, models.join(" → "));
     }
     if config.combos.is_empty() {
-        eprintln!("no chains — `sqwrt combo set NAME provider/model provider/model`");
+        eprintln!("{}", t!("no chains — `sqwrt combo set NAME provider/model provider/model`"));
     }
     Ok(())
 }
@@ -366,12 +361,12 @@ pub fn use_model(store: &Store, model_ref: &str) -> Result<()> {
     if config.chain(model_ref).is_none() {
         let (p, model) = config.resolve(model_ref)?;
         if !p.models.is_empty() && !p.models.iter().any(|m| m.id == model) {
-            eprintln!("warning: `{model}` is not in `{}`'s model list (try `sqwrt provider refresh {}`)", p.id, p.id);
+            eprintln!("{}", t!("warning: `{}` is not in `{}`'s model list (try `sqwrt provider refresh {}`)", model, p.id, p.id));
         }
     }
     config.default_model = Some(model_ref.to_owned());
     store.save_config(&config)?;
-    eprintln!("default model: {model_ref}");
+    eprintln!("{}", t!("default model: {}", model_ref));
     Ok(())
 }
 

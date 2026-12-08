@@ -249,8 +249,73 @@ fn parse_strategy(s: &str) -> Result<Strategy, String> {
     match s {
         "fill-first" | "fill_first" => Ok(Strategy::FillFirst),
         "round-robin" | "round_robin" => Ok(Strategy::RoundRobin),
-        _ => Err("expected fill-first or round-robin".into()),
+        _ => Err(i18n::t!("expected fill-first or round-robin").into()),
     }
+}
+
+/// The arguments, read by a command whose help is in the user's language.
+/// clap's own errors stay English: it words them itself.
+fn args(argv: Vec<std::ffi::OsString>) -> Cli {
+    use clap::{CommandFactory, FromArgMatches};
+    if i18n::get() == i18n::Lang::En {
+        return Cli::parse_from(argv);
+    }
+    let mut cmd = localized(Cli::command(), argv.first());
+    let mut matches = cmd.clone().get_matches_from(argv);
+    Cli::from_arg_matches_mut(&mut matches).unwrap_or_else(|e| e.format(&mut cmd).exit())
+}
+
+/// `cmd` with every text of its help, clap's own included, in the user's
+/// language. clap adds `--help`, `--version` and `help` when it builds a
+/// command, so it is built first, under the name it is run by as clap
+/// would call it.
+fn localized(cmd: clap::Command, argv0: Option<&std::ffi::OsString>) -> clap::Command {
+    let bin = argv0.and_then(|a| std::path::Path::new(a).file_name()).and_then(|f| f.to_str()).map(str::to_owned);
+    let mut cmd = match bin {
+        Some(bin) => cmd.bin_name(bin),
+        None => cmd,
+    };
+    cmd.build();
+    translate(cmd)
+}
+
+fn translate(mut cmd: clap::Command) -> clap::Command {
+    use i18n::{t, tr};
+    let text = |s: Option<&clap::builder::StyledStr>| s.map(|s| tr(&s.to_string()).into_owned());
+    if let Some(about) = text(cmd.get_about()) {
+        cmd = cmd.about(about);
+    }
+    if let Some(about) = text(cmd.get_long_about()) {
+        cmd = cmd.long_about(about);
+    }
+    let heading = cmd.get_styles().get_usage();
+    let usage = format!("{}{}{}", heading.render(), t!("Usage:"), heading.render_reset());
+    let all = cmd.get_arguments().next().is_some() || cmd.has_subcommands();
+    let template = if all {
+        format!("{{before-help}}{{about-with-newline}}\n{usage} {{usage}}\n\n{{all-args}}{{after-help}}")
+    } else {
+        format!("{{before-help}}{{about-with-newline}}\n{usage} {{usage}}{{after-help}}")
+    };
+    cmd.help_template(template)
+        .subcommand_help_heading(t!("Commands"))
+        .mut_args(|mut arg| {
+            if let Some(help) = text(arg.get_help()) {
+                arg = arg.help(help);
+            }
+            if let Some(help) = text(arg.get_long_help()) {
+                arg = arg.long_help(help);
+            }
+            // clap heads its own lists in English; a heading of our own is
+            // how they get another. Under it they would go by name, not
+            // by place.
+            if arg.is_positional() {
+                let place = arg.get_index().unwrap_or_default();
+                arg.help_heading(t!("Arguments")).display_order(place)
+            } else {
+                arg.help_heading(t!("Options"))
+            }
+        })
+        .mut_subcommands(translate)
 }
 
 fn main() -> ExitCode {
@@ -304,7 +369,7 @@ async fn cli() -> anyhow::Result<ExitCode> {
     // file that does not parse stops everything else.
     let settings = settings::check(store.dir());
     i18n::init(settings.as_ref().ok().and_then(|s| s.lang));
-    let cli = Cli::parse();
+    let cli = args(std::env::args_os().collect());
     if let Err(e) = settings {
         eprintln!("sqwrt: {}", i18n::tr(&e.to_string()));
         eprintln!("{}", i18n::t!("sqwrt does not start while its settings are broken: fix the file, or move it away to start with the defaults."));
@@ -327,7 +392,7 @@ async fn cli() -> anyhow::Result<ExitCode> {
             // A turn that did not finish fails the command, for scripts.
             let finished = tokio::select! {
                 result = run::run(&store, cli.model, cli.prompt, cli.yolo) => result?,
-                () = asked_to_stop() => anyhow::bail!("stopped by a signal"),
+                () = asked_to_stop() => anyhow::bail!(i18n::t!("stopped by a signal")),
             };
             return Ok(if finished { ExitCode::SUCCESS } else { ExitCode::FAILURE });
         }
@@ -362,22 +427,27 @@ async fn cli() -> anyhow::Result<ExitCode> {
             ProviderCmd::Add { url, key, name, protocol } => providers::add(&store, url, key, name, protocol).await,
             ProviderCmd::Login { provider, again, yes } => {
                 if !signin::signs_in(&provider) {
-                    anyhow::bail!(
-                        "no sign-in for `{provider}` (available: {}). Add other providers with `sqwrt provider add`",
+                    anyhow::bail!(i18n::t!(
+                        "no sign-in for `{}` (available: {}). Add other providers with `sqwrt provider add`",
+                        provider,
                         signin::sign_ins().join(", ")
-                    );
+                    ));
                 }
                 signin::login_command(&store, &provider, again, yes).await
             }
             ProviderCmd::Logout { provider, label } => {
                 if !signin::signs_in(&provider) {
-                    anyhow::bail!("`{provider}` has no sign-in; remove keys with `sqwrt provider account remove`");
+                    anyhow::bail!(i18n::t!("`{}` has no sign-in; remove keys with `sqwrt provider account remove`", provider));
                 }
                 let revoked = signin::sign_out(&store, &provider, &label).await?;
-                eprintln!(
-                    "signed out {label}{}",
-                    if revoked { "" } else { " here; the vendor did not confirm, disconnect sqwrt in the account's settings to be sure" }
-                );
+                if revoked {
+                    eprintln!("{}", i18n::t!("signed out {}", label));
+                } else {
+                    eprintln!(
+                        "{}",
+                        i18n::t!("signed out {} here; the vendor did not confirm, disconnect sqwrt in the account's settings to be sure", label)
+                    );
+                }
                 Ok(())
             }
             ProviderCmd::List => providers::list(&store),
@@ -392,10 +462,74 @@ async fn cli() -> anyhow::Result<ExitCode> {
             }
             ProviderCmd::Account(AccountCmd::Use { provider, label }) => {
                 providers::account_use(&store, &provider, &label)?;
-                eprintln!("`{provider}` now uses {label} first");
+                eprintln!("{}", i18n::t!("`{}` now uses {} first", provider, label));
                 Ok(())
             }
         },
     };
     done.map(|()| ExitCode::SUCCESS)
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::CommandFactory;
+
+    use super::*;
+    use crate::i18n::{Lang, scoped};
+
+    /// Every command's help, short and long, the root's first.
+    fn helps(cmd: &mut clap::Command) -> Vec<String> {
+        let mut out = vec![cmd.render_help().to_string(), cmd.render_long_help().to_string()];
+        for sub in cmd.get_subcommands_mut() {
+            out.extend(helps(sub));
+        }
+        out
+    }
+
+    fn built() -> clap::Command {
+        let mut cmd = Cli::command().bin_name("sqwrt");
+        cmd.build();
+        cmd
+    }
+
+    #[test]
+    fn help_in_english_is_clap_s_own() {
+        let _en = scoped(Lang::En);
+        let argv0 = std::ffi::OsString::from("sqwrt");
+        let ours = helps(&mut localized(Cli::command(), Some(&argv0)));
+        assert_eq!(ours, helps(&mut built()), "the translated command, in English, is the plain one");
+        assert!(ours[0].starts_with("The sqwrt command-line agent\n\nUsage: sqwrt [OPTIONS] [PROMPT]"), "{}", ours[0]);
+    }
+
+    #[test]
+    fn help_in_russian() {
+        let _ru = scoped(Lang::Ru);
+        let argv0 = std::ffi::OsString::from("sqwrt");
+        let mut cmd = localized(Cli::command(), Some(&argv0));
+        let root = cmd.render_help().to_string();
+        for said in ["Использование: sqwrt [OPTIONS] [PROMPT]", "Команды:", "Аргументы:", "Параметры:", "Провайдеры и их пулы аккаунтов", "Показать справку", "Показать версию"] {
+            assert!(root.contains(said), "{said:?} in\n{root}");
+        }
+        assert!(!root.contains("Usage:") && !root.contains("Options:") && !root.contains("Print help"), "{root}");
+        let add = cmd.find_subcommand_mut("mcp").and_then(|c| c.find_subcommand_mut("add")).unwrap().render_help().to_string();
+        assert!(add.contains("Использование: sqwrt mcp add [OPTIONS] <NAME> [-- <ARGS>...]"), "{add}");
+        // Positionals keep their order under a heading of our own.
+        let (name, rest) = (add.find("<NAME>  ").unwrap(), add.find("[ARGS]...").unwrap());
+        assert!(name < rest, "{add}");
+        // Every text of every command has its Russian.
+        for help in helps(&mut cmd) {
+            for line in help.lines().filter(|l| l.contains("  ")) {
+                let text = line.trim_start().split_once("  ").map_or("", |(_, t)| t.trim());
+                assert!(!text.is_ascii() || text.is_empty(), "left in English: {line:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn russian_help_parses_the_same() {
+        let _ru = scoped(Lang::Ru);
+        let cli = args(["sqwrt", "provider", "strategy", "x", "round-robin", "-m", "a/b"].map(Into::into).to_vec());
+        assert_eq!(cli.model.as_deref(), Some("a/b"));
+        assert!(matches!(cli.command, Some(Command::Provider(ProviderCmd::Strategy { strategy: Strategy::RoundRobin, .. }))));
+    }
 }

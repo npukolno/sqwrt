@@ -10,6 +10,7 @@ use serde_json::{Map, Value, json};
 use sqwrt_providers::Store;
 
 use super::{agreed, base, brief, get, write};
+use crate::i18n::t;
 
 const REGISTRY: &str = "https://registry.modelcontextprotocol.io";
 /// Where the registry keeps what it knows of an entry itself.
@@ -64,14 +65,14 @@ pub async fn search(query: &str) -> Result<Vec<Listed>> {
 pub async fn find(query: &str) -> Result<()> {
     let servers = search(query).await?;
     if servers.is_empty() {
-        eprintln!("nothing in the registry has `{query}` in its name");
+        eprintln!("{}", t!("nothing in the registry has `{}` in its name", query));
         return Ok(());
     }
     for s in &servers {
-        println!("{}  {}  {}", s.name, s.version, s.how.as_deref().unwrap_or("cannot be added"));
+        println!("{}  {}  {}", s.name, s.version, s.how.as_deref().unwrap_or(t!("cannot be added")));
         println!("    {}", brief(&s.description, 100));
     }
-    eprintln!("\nadd one with `sqwrt mcp add NAME`");
+    eprintln!("\n{}", t!("add one with `sqwrt mcp add NAME`"));
     Ok(())
 }
 
@@ -99,7 +100,7 @@ fn plan(server: &Value, key: &str, remote: bool, extra: &[String]) -> Result<Pla
             .filter_map(|p| p.get("registryType")?.as_str())
             .chain(list("remotes").filter_map(|r| r.get("type")?.as_str()))
             .collect();
-        format!("sqwrt cannot run it: it comes as {}", if kinds.is_empty() { "nothing".to_owned() } else { kinds.join(", ") })
+        if kinds.is_empty() { t!("sqwrt cannot run it: it comes as nothing").to_owned() } else { t!("sqwrt cannot run it: it comes as {}", kinds.join(", ")) }
     })
 }
 
@@ -153,7 +154,8 @@ fn package(p: &Value, extra: &[String]) -> Option<Plan> {
         let Some(name) = v.get("name").and_then(Value::as_str) else { continue };
         let required = v.get("isRequired").and_then(Value::as_bool) == Some(true);
         let about = v.get("description").and_then(Value::as_str).map(|d| format!(": {}", brief(d, 80))).unwrap_or_default();
-        needs.push(format!("{} {name} in the environment{about}", if required { "set" } else { "it also reads" }));
+        let what = if required { t!("set {} in the environment", name) } else { t!("it also reads {} in the environment", name) };
+        needs.push(what + &about);
     }
     Some(Plan { entry: json!({ "command": command, "args": args }), how: command.to_owned(), needs })
 }
@@ -171,9 +173,9 @@ fn arguments(list: Option<&Value>, needs: &mut Vec<String>) -> Vec<String> {
                 out.push(value.to_owned());
             }
             (given, name) if given.is_some() || a.get("isRequired").and_then(Value::as_bool) == Some(true) => {
-                let what = name.or(text("valueHint")).or(given).unwrap_or("an argument");
+                let what = name.or(text("valueHint")).or(given).unwrap_or(t!("an argument"));
                 let about = text("description").map(|d| format!(": {}", brief(d, 80))).unwrap_or_default();
-                needs.push(format!("give it {what}{about} (after `--`, or in the file)"));
+                needs.push(t!("give it {} (after `--`, or in the file)", format!("{what}{about}")));
             }
             _ => {}
         }
@@ -199,7 +201,7 @@ fn hosted(r: &Value, key: &str) -> Option<Plan> {
             None => {
                 let variable = shout(&format!("{key}_{name}"));
                 let about = text(h, "description").map(|d| format!(": {}", brief(&d, 80))).unwrap_or_default();
-                needs.push(format!("set {variable} in the environment, the `{name}` header{about}"));
+                needs.push(t!("set {} in the environment, the `{}` header", variable, name) + &about);
                 format!("${{{variable}}}")
             }
         };
@@ -224,7 +226,7 @@ fn from_environment(template: &str, needs: &mut Vec<String>) -> String {
             out.push_str(&rest[start..=start + len]);
         } else {
             let variable = shout(name);
-            needs.push(format!("set {variable} in the environment"));
+            needs.push(t!("set {} in the environment", variable));
             out.push_str(&format!("${{{variable}}}"));
         }
         rest = &rest[start + len + 1..];
@@ -267,13 +269,13 @@ fn file(store: &Store, project: bool) -> Result<PathBuf> {
 /// The file's JSON and its `mcpServers`; a file that is not there is empty.
 fn read(path: &Path) -> Result<Value> {
     let mut json = match std::fs::read_to_string(path) {
-        Ok(text) => serde_json::from_str(&text).with_context(|| format!("parsing {}", path.display()))?,
+        Ok(text) => serde_json::from_str(&text).with_context(|| t!("parsing {}", path.display()))?,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => json!({}),
-        Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
+        Err(e) => return Err(e).with_context(|| t!("reading {}", path.display())),
     };
-    let servers = json.as_object_mut().with_context(|| format!("{} is not a JSON object", path.display()))?;
+    let servers = json.as_object_mut().with_context(|| t!("{} is not a JSON object", path.display()))?;
     if !servers.entry("mcpServers").or_insert_with(|| json!({})).is_object() {
-        bail!("`mcpServers` in {} is not an object", path.display());
+        bail!(t!("`mcpServers` in {} is not an object", path.display()));
     }
     Ok(json)
 }
@@ -302,7 +304,7 @@ impl Offer {
     pub fn accept(&self) -> Result<()> {
         let mut json = read(&self.path)?;
         if json["mcpServers"].get(&self.key).is_some() {
-            bail!("{} already has a server `{}`", self.path.display(), self.key);
+            bail!(t!("{} already has a server `{}`", self.path.display(), self.key));
         }
         json["mcpServers"][&self.key] = self.entry.clone();
         save(&self.path, &json)
@@ -310,7 +312,10 @@ impl Offer {
 
     /// Said once it is in the file.
     pub fn added(&self) -> String {
-        format!("added `{}`{}", self.key, if self.project { ". A project's servers start once trusted: `t` in /mcp" } else { "" })
+        match self.project {
+            true => t!("added `{}`. A project's servers start once trusted: `t` in /mcp", self.key),
+            false => t!("added `{}`", self.key),
+        }
     }
 }
 
@@ -319,16 +324,16 @@ impl Offer {
 pub async fn offer(store: &Store, name: &str, alias: Option<String>, project: bool, remote: bool, extra: &[String]) -> Result<Offer> {
     let found = get(endpoint(&["v0.1", "servers", name, "versions", "latest"])?)
         .await
-        .with_context(|| format!("looking up `{name}` (find names with `sqwrt mcp find`)"))?;
-    let server = found.get("server").context("the registry's answer has no server")?;
+        .with_context(|| t!("looking up `{}` (find names with `sqwrt mcp find`)", name))?;
+    let server = found.get("server").context(t!("the registry's answer has no server"))?;
     let key = alias.unwrap_or_else(|| key_of(name));
     if key.is_empty() || key.contains(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))) {
-        bail!("`{key}` cannot name a server: letters, digits, `-` and `_` only (choose one with --as)");
+        bail!(t!("`{}` cannot name a server: letters, digits, `-` and `_` only (choose one with --as)", key));
     }
     let Plan { entry, needs, .. } = plan(server, &key, remote, extra)?;
     let path = file(store, project)?;
     if read(&path)?["mcpServers"].get(&key).is_some() {
-        bail!("{} already has a server `{key}`: remove it, or add this one under another name with --as", path.display());
+        bail!(t!("{} already has a server `{}`: remove it, or add this one under another name with --as", path.display(), key));
     }
 
     let text = |k: &str| server.get(k).and_then(Value::as_str).unwrap_or_default();
@@ -336,9 +341,9 @@ pub async fn offer(store: &Store, name: &str, alias: Option<String>, project: bo
     let field = |k: &str| meta.and_then(|m| m.get(k)).and_then(Value::as_str);
     let mut about = vec![format!("{} {}", brief(text("name"), 120), brief(text("version"), 40)), format!("  {}", brief(text("description"), 200))];
     if let Some(source) = server.pointer("/repository/url").and_then(Value::as_str) {
-        about.push(format!("  source: {}", brief(source, 200)));
+        about.push(format!("  {}", t!("source: {}", brief(source, 200))));
     }
-    about.extend([String::new(), format!("to {}:", path.display()), String::new()]);
+    about.extend([String::new(), t!("to {}:", path.display()), String::new()]);
     about.push(format!("  \"{key}\": {}", serde_json::to_string(&entry)?));
     if !needs.is_empty() {
         about.push(String::new());
@@ -346,16 +351,16 @@ pub async fn offer(store: &Store, name: &str, alias: Option<String>, project: bo
     }
     let mut warnings = Vec::new();
     if field("status").is_some_and(|s| s != "active") {
-        warnings.push(format!("warning: the registry marks it {}", brief(field("status").unwrap_or_default(), 40)));
+        warnings.push(t!("warning: the registry marks it {}", brief(field("status").unwrap_or_default(), 40)));
     }
     let today = crate::text::now() as i64 / 86_400;
     if let Some(age) = field("publishedAt").and_then(day_of).map(|day| today - day)
         && age < FRESH_DAYS
     {
-        warnings.push(format!("warning: this version was published {age} day(s) ago; nobody has had long to look at it"));
+        warnings.push(t!("warning: this version was published {} day(s) ago; nobody has had long to look at it", age));
     }
     if entry.get("command").is_some() {
-        warnings.push("It is someone else's program and will run on this machine as you.".to_owned());
+        warnings.push(t!("It is someone else's program and will run on this machine as you.").to_owned());
     }
     Ok(Offer { key, path, entry, about, warnings, project })
 }
@@ -371,7 +376,7 @@ pub async fn add(
     extra: &[String],
 ) -> Result<()> {
     let offer = offer(store, name, alias, project, remote, extra).await?;
-    agreed(&offer.about, &offer.warnings, &format!("add `{}`?", offer.key), yes, "not added")?;
+    agreed(&offer.about, &offer.warnings, &t!("add `{}`?", offer.key), yes, t!("not added"))?;
     offer.accept()?;
     eprintln!("{}", offer.added());
     Ok(())
@@ -407,10 +412,10 @@ pub fn remove(store: &Store, name: &str, project: bool) -> Result<()> {
     let servers = json["mcpServers"].as_object_mut().expect("read makes it one");
     if servers.remove(name).is_none() {
         let known: Vec<&str> = servers.keys().map(String::as_str).collect();
-        bail!("{} has no server `{name}` (it has: {})", path.display(), if known.is_empty() { "none".into() } else { known.join(", ") });
+        bail!(t!("{} has no server `{}` (it has: {})", path.display(), name, if known.is_empty() { t!("none").into() } else { known.join(", ") }));
     }
     save(&path, &json)?;
-    eprintln!("removed `{name}` from {}", path.display());
+    eprintln!("{}", t!("removed `{}` from {}", name, path.display()));
     Ok(())
 }
 
@@ -418,9 +423,9 @@ pub fn remove(store: &Store, name: &str, project: bool) -> Result<()> {
 pub fn list(store: &Store) -> Result<()> {
     let cwd = std::env::current_dir()?;
     let loaded = sqwrt_mcp::config::load(store.dir(), &cwd, crate::agent::others().as_deref());
-    loaded.errors.iter().for_each(|e| eprintln!("{e}"));
+    loaded.errors.iter().for_each(|e| eprintln!("{}", crate::i18n::tr(e)));
     if loaded.servers.is_empty() {
-        println!("no servers yet — `sqwrt mcp find`, then `sqwrt mcp add`");
+        println!("{}", t!("no servers yet — `sqwrt mcp find`, then `sqwrt mcp add`"));
         return Ok(());
     }
     for s in &loaded.servers {

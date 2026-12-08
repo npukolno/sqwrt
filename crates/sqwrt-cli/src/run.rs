@@ -15,6 +15,7 @@ use crate::agent::{self, StoreResolver};
 use crate::front::{Family, Whose, question, title};
 
 use crate::front::brief;
+use crate::i18n::{plural, t, tr};
 
 const MCP_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 
@@ -24,7 +25,7 @@ pub async fn run(store: &Store, model: Option<String>, prompt: Option<String>, y
     let config = store.load_config()?;
     let model_ref = model
         .or_else(|| config.default_model.clone())
-        .context("no model selected — pass `-m provider/model` or set one with `sqwrt use`")?;
+        .context(t!("no model selected — pass `-m provider/model` or set one with `sqwrt use`"))?;
     let resolver = Arc::new(StoreResolver::new(store.clone()));
     let cwd = std::env::current_dir()?;
     // Unlike the TUI, a one-shot run has no later turn to pick up late
@@ -33,26 +34,27 @@ pub async fn run(store: &Store, model: Option<String>, prompt: Option<String>, y
     let mcp = &shared.mcp;
     mcp.ready(MCP_WAIT).await;
     for e in shared.hooks.errors() {
-        eprintln!("hooks: {e}");
+        eprintln!("hooks: {}", tr(&e));
     }
     if shared.hooks.untrusted() {
-        eprintln!("hooks: this project's hooks are off until you trust them — review them with /hooks in the TUI");
+        eprintln!("hooks: {}", t!("this project's hooks are off until you trust them — review them with /hooks in the TUI"));
     }
     for e in mcp.config_errors() {
-        eprintln!("mcp: {e}");
+        eprintln!("mcp: {}", tr(e));
     }
     if mcp.untrusted() {
-        eprintln!("mcp: this project's servers are off until you trust them — review them with /mcp in the TUI");
+        eprintln!("mcp: {}", t!("this project's servers are off until you trust them — review them with /mcp in the TUI"));
     }
     if crate::agents::Agents::load(store.dir(), &cwd).untrusted() {
-        eprintln!("agents: this project's subagents are off until you trust them — review them with /agents in the TUI");
+        eprintln!("agents: {}", t!("this project's subagents are off until you trust them — review them with /agents in the TUI"));
     }
     for s in mcp.servers() {
         match &s.status {
             sqwrt_mcp::Status::Failed(why) => {
-                eprintln!("mcp: {}: {why}{}", s.name, if s.confined { " (it ran sandboxed)" } else { "" })
+                let sandboxed = if s.confined { format!(" {}", t!("(it ran sandboxed)")) } else { String::new() };
+                eprintln!("mcp: {}: {}{sandboxed}", s.name, tr(why))
             }
-            sqwrt_mcp::Status::Connecting => eprintln!("mcp: {}: still connecting after 30s", s.name),
+            sqwrt_mcp::Status::Connecting => eprintln!("mcp: {}: {}", s.name, t!("still connecting after 30s")),
             sqwrt_mcp::Status::Ready | sqwrt_mcp::Status::Untrusted | sqwrt_mcp::Status::Off => {}
         }
     }
@@ -70,7 +72,7 @@ pub async fn run(store: &Store, model: Option<String>, prompt: Option<String>, y
         return drive(&session, &mut heard, &mut events, &mut stdin).await;
     }
 
-    eprintln!("sqwrt · {model_ref} · ctrl-c interrupts, ctrl-d exits");
+    eprintln!("sqwrt · {model_ref} · {}", t!("ctrl-c interrupts, ctrl-d exits"));
     loop {
         eprint!("\n› ");
         std::io::stderr().flush()?;
@@ -128,18 +130,18 @@ async fn drive(
                 std::io::stdout().flush()?;
             }
             EventKind::ApprovalRequest { call_id, tool, input, reason } => {
-                let why = reason.map(|r| format!("  ({r})")).unwrap_or_default();
-                eprint!("\n? {} {}{why}  [y]es / [a]lways / [N]o: ", question(&tool), brief(&input));
+                let why = reason.map(|r| format!("  ({})", said(&r))).unwrap_or_default();
+                eprint!("\n? {} {}{why}  {}", question(&tool), brief(&input), t!("[y]es / [a]lways / [N]o: "));
                 std::io::stderr().flush()?;
                 let Some(answer) = stdin.next_line().await? else {
                     // A pipe or a script that closed stdin cannot say yes: say why the call does not run.
-                    eprintln!("no\n[stdin is closed, so nobody can answer: denied. --yolo runs every call without asking]");
+                    eprintln!("{}\n{}", t!("no"), t!("[stdin is closed, so nobody can answer: denied. --yolo runs every call without asking]"));
                     session.ops.send(Op::Approval { call_id, decision: ApprovalDecision::Deny })?;
                     continue;
                 };
                 let decision = match answer.trim() {
-                    "y" | "Y" | "yes" => ApprovalDecision::Approve,
-                    "a" | "A" | "always" => ApprovalDecision::ApproveForSession,
+                    "y" | "Y" | "yes" | "д" | "Д" | "да" => ApprovalDecision::Approve,
+                    "a" | "A" | "always" | "в" | "В" | "всегда" => ApprovalDecision::ApproveForSession,
                     _ => ApprovalDecision::Deny,
                 };
                 session.ops.send(Op::Approval { call_id, decision })?;
@@ -152,7 +154,7 @@ async fn drive(
                     eprintln!("  {mark} {line}");
                 }
                 if lines.len() > 4 {
-                    eprintln!("  … {} more lines", lines.len() - 4);
+                    eprintln!("  {}", plural((lines.len() - 4) as u64, "… {} more lines", "… {} more lines"));
                 }
             }
             EventKind::TurnComplete => {
@@ -160,31 +162,31 @@ async fn drive(
                 return Ok(true);
             }
             EventKind::TurnAborted { reason } => {
-                eprintln!("\n[aborted: {reason}]");
+                eprintln!("\n{}", t!("[aborted: {}]", said(&reason)));
                 return Ok(false);
             }
-            EventKind::Error { message } => eprintln!("\n[error: {message}]"),
+            EventKind::Error { message } => eprintln!("\n{}", t!("[error: {}]", said(&message))),
             EventKind::HookNote { event, text, is_error } => {
                 let mark = if is_error { "✗" } else { "·" };
-                eprintln!("\n{mark} {event} hook: {text}");
+                eprintln!("\n{mark} {}", t!("{} hook: {}", event, tr(&text)));
             }
-            EventKind::Compacting => eprintln!("\n● compacting the context"),
-            EventKind::Compacted { .. } => eprintln!("  ⎿ the summary now stands in for the conversation"),
-            EventKind::Retrying { attempt, of, reason } => eprintln!("\n[retrying {attempt}/{of}: {reason}]"),
+            EventKind::Compacting => eprintln!("\n● {}", t!("compacting the context")),
+            EventKind::Compacted { .. } => eprintln!("  ⎿ {}", t!("the summary now stands in for the conversation")),
+            EventKind::Retrying { attempt, of, reason } => eprintln!("\n{}", t!("[retrying {}/{}: {}]", attempt, of, said(&reason))),
             // A subagent's model, mode, account and checkpoints are its own.
-            EventKind::ModelChanged { model } if !child => eprintln!("\n[model: {model}]"),
-            EventKind::ModeChanged { mode } if !child => eprintln!("\n[mode: {}]", mode.name()),
+            EventKind::ModelChanged { model } if !child => eprintln!("\n{}", t!("[model: {}]", model)),
+            EventKind::ModeChanged { mode } if !child => eprintln!("\n{}", mode_line(mode)),
             EventKind::EffortChanged { effort } if !child => {
-                eprintln!("\n[effort: {}]", effort.map_or("the model's default", |e| e.name()))
+                eprintln!("\n{}", t!("[effort: {}]", effort.map_or(t!("the model's default"), |e| e.name())))
             }
             EventKind::AccountUsed { account } if !child => {
                 // The first account is no news; another taking over is.
                 if heard.account.as_ref().is_some_and(|a| *a != account) {
-                    eprintln!("\n[account {account} answers now]");
+                    eprintln!("\n{}", t!("[account {} answers now]", account));
                 }
                 heard.account = Some(account);
             }
-            EventKind::Checkpoint { note: Some(why), .. } if !child => eprintln!("\n[files not saved for /rewind: {why}]"),
+            EventKind::Checkpoint { note: Some(why), .. } if !child => eprintln!("\n{}", t!("[files not saved for /rewind: {}]", tr(&why))),
             EventKind::SessionStarted { .. }
             | EventKind::ModelChanged { .. }
             | EventKind::ModeChanged { .. }
@@ -199,5 +201,62 @@ async fn drive(
             | EventKind::Titled { .. }
             | EventKind::Tokens { .. } => {}
         }
+    }
+}
+
+/// The line that says the mode changed.
+fn mode_line(mode: Mode) -> &'static str {
+    match mode {
+        Mode::Default => t!("[mode: default]"),
+        Mode::Auto => t!("[mode: auto]"),
+        Mode::Plan => t!("[mode: plan]"),
+        Mode::Bypass => t!("[mode: bypass permissions]"),
+    }
+}
+
+/// Text the core made (an approval's reason, why a turn ended), in the
+/// user's language. The session joins reasons with ` · `, and so do some
+/// single texts: each reason on its own when every one is known, else the
+/// text whole.
+pub(crate) fn said(text: &str) -> String {
+    let parts: Vec<&str> = text.split(" · ").collect();
+    let each: Vec<_> = parts.iter().map(|part| tr(part)).collect();
+    if parts.len() > 1 && each.iter().zip(&parts).all(|(ru, en)| ru != en) {
+        return each.join(" · ");
+    }
+    tr(text).into_owned()
+}
+
+/// An error and its causes on one line, as `{e:#}` has them, each in the
+/// user's language.
+pub(crate) fn chain(e: &anyhow::Error) -> String {
+    e.chain().map(|cause| tr(&cause.to_string()).into_owned()).collect::<Vec<_>>().join(": ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::i18n::{Lang, scoped};
+
+    #[test]
+    fn line_mode_in_russian() {
+        let _ru = scoped(Lang::Ru);
+        assert_eq!(t!("[aborted: {}]", said("interrupted")), "[прервано: прервано]");
+        assert_eq!(t!("[retrying {}/{}: {}]", 1, 3, said("transport error: the stream ended before the answer did")), "[повтор 1/3: ошибка соединения: поток закончился раньше ответа]");
+        assert_eq!(mode_line(Mode::Plan), "[режим: план]");
+        assert_eq!(t!("[y]es / [a]lways / [N]o: "), "[y] да / [a] всегда / [N] нет: ");
+        assert_eq!(plural(1, "… {} more lines", "… {} more lines"), "… ещё 1 строка");
+        assert_eq!(plural(7, "… {} more lines", "… {} more lines"), "… ещё 7 строк");
+        // Text that is no one's to translate goes through as it came.
+        assert_eq!(said("the model's own words · and more"), "the model's own words · and more");
+    }
+
+    #[test]
+    fn line_mode_in_english_is_as_it_was() {
+        let _en = scoped(Lang::En);
+        assert_eq!(t!("[aborted: {}]", said("interrupted")), "[aborted: interrupted]");
+        assert_eq!(mode_line(Mode::Bypass), "[mode: bypass permissions]");
+        assert_eq!(plural(1, "… {} more lines", "… {} more lines"), "… 1 more lines");
+        assert_eq!(said("runs outside the sandbox · rm -r"), "runs outside the sandbox · rm -r");
     }
 }

@@ -38,9 +38,9 @@ fn is_sqwrt(pid: &str) -> bool {
 /// Interrupt every running sqwrt.
 pub fn stop(store: &Store) -> anyhow::Result<()> {
     if cfg!(not(unix)) {
-        anyhow::bail!("`sqwrt stop` needs signals, which this system does not have; press esc in sqwrt instead");
+        anyhow::bail!(crate::i18n::t!("`sqwrt stop` needs signals, which this system does not have; press esc in sqwrt instead"));
     }
-    let mut stopped = 0;
+    let mut stopped: u64 = 0;
     for entry in std::fs::read_dir(store.dir().join("run")).into_iter().flatten().flatten() {
         let pid = entry.file_name().to_string_lossy().into_owned();
         if pid.parse::<u32>().is_ok() && is_sqwrt(&pid) {
@@ -52,9 +52,8 @@ pub fn stop(store: &Store) -> anyhow::Result<()> {
         }
     }
     match stopped {
-        0 => eprintln!("no sqwrt is running"),
-        1 => eprintln!("interrupted 1 sqwrt"),
-        n => eprintln!("interrupted {n} sqwrt"),
+        0 => eprintln!("{}", crate::i18n::t!("no sqwrt is running")),
+        n => eprintln!("{}", crate::i18n::plural(n, "interrupted {} sqwrt", "interrupted {} sqwrt")),
     }
     Ok(())
 }

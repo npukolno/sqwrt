@@ -197,7 +197,7 @@ impl Sessions {
 
 /// The records of a session file; a torn last line (a crash mid-write) is skipped.
 fn records(path: &Path) -> Result<Vec<Record>> {
-    let f = fs::File::open(path).with_context(|| format!("no session at {}", path.display()))?;
+    let f = fs::File::open(path).with_context(|| crate::i18n::t!("no session at {}", path.display()))?;
     Ok(BufReader::new(f).lines().map_while(Result::ok).filter_map(|l| serde_json::from_str::<Record>(&l).ok()).collect())
 }
 
