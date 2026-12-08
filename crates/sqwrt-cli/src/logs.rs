@@ -40,9 +40,20 @@ pub fn start(home: &Path, debug: bool) -> Option<PathBuf> {
     Some(path)
 }
 
+/// Where the files go.
+pub fn dir(home: &Path) -> PathBuf {
+    home.join("logs")
+}
+
+/// The level `--debug` (`debug`) and `SQWRT_LOG` ask for this run; None
+/// when nothing is to be written.
+pub fn wanted(debug: bool) -> Option<LevelFilter> {
+    level(debug, std::env::var("SQWRT_LOG").ok().as_deref())
+}
+
 /// The logger `debug` and `env` ask for, after old files are gone.
 fn open(home: &Path, debug: bool, env: Option<&str>, now: SystemTime) -> Option<Logger> {
-    let dir = home.join("logs");
+    let dir = dir(home);
     prune(&dir, now);
     let level = level(debug, env)?;
     Some(Logger { dir, level, file: Mutex::new(None) })

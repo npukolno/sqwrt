@@ -21,6 +21,7 @@ sqwrt-tools.workspace = true
 anyhow.workspace = true
 base64.workspace = true
 clap.workspace = true
+clap_complete = "4.6.11"
 crossterm.workspace = true
 dialoguer.workspace = true
 futures.workspace = true

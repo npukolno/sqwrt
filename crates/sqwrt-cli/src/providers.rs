@@ -201,7 +201,7 @@ pub async fn account_add(store: &Store, provider: &str, label: Option<String>, k
 
 /// What a failed check of a key at `url` says about it: a server that was
 /// not reached has not rejected anything.
-fn checked(e: &sqwrt_llm::LlmError, url: &str) -> String {
+pub(crate) fn checked(e: &sqwrt_llm::LlmError, url: &str) -> String {
     use sqwrt_llm::LlmError;
     match e {
         LlmError::Transport(_) => t!("could not reach {}", url),

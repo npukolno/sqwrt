@@ -89,6 +89,19 @@ pub struct Loaded {
     pub off: Vec<String>,
 }
 
+impl Loaded {
+    /// How many of the project's servers wait for trust, as [`crate::Mcp`]
+    /// would hold them back: none once `trusted` says yes to the file's
+    /// text, and none that sqwrt's own file turns off.
+    pub fn waiting(&self, trusted: impl FnOnce(&str) -> bool) -> usize {
+        let Some((path, text)) = &self.project else { return 0 };
+        if trusted(text) {
+            return 0;
+        }
+        self.servers.iter().filter(|s| s.origin == *path && !self.off.contains(&s.name)).count()
+    }
+}
+
 /// Servers from `$SQWRT_HOME/mcp.json` and the project's `.mcp.json` (at the
 /// repository root), and, when `user` names the user's home folder, those
 /// other tools keep there. A project server replaces a user one of the
@@ -229,7 +242,10 @@ mod tests {
             } }"#,
         )
         .unwrap();
-        let Loaded { servers, errors, project, off } = load(&home, &repo.join("src"), None);
+        let loaded = load(&home, &repo.join("src"), None);
+        assert_eq!(loaded.waiting(|_| false), 2, "the project's two servers wait, the one it turns off is not there");
+        assert_eq!(loaded.waiting(|_| true), 0);
+        let Loaded { servers, errors, project, off } = loaded;
         assert!(off.is_empty());
         assert!(errors.is_empty(), "{errors:?}");
         let names: Vec<&str> = servers.iter().map(|s| s.name.as_str()).collect();

@@ -233,6 +233,58 @@ hold `key`, `token`, `secret`, `auth`, `cookie`, `password` or `credential`
 and anything shaped like a key sqwrt knows (`sk-ant-…`, `ghp_…`, private
 keys) become `«redacted»`. The environment MCP servers get is never logged.
 
+### Doctor
+
+`sqwrt doctor` tells whether sqwrt can work here, a line a finding: ✓ is
+fine, ! works but is worth a look, ✗ is broken, and under each ! and ✗
+what to do about it. It looks at the version and the system, the shell
+commands run in (PowerShell on Windows is a !: auto mode cannot read it,
+and Git for Windows brings a bash), `$SQWRT_HOME` and its `settings.json`,
+`config.toml` and `credentials.toml` (on Unix, whether others can read
+the secrets), the providers and whether each has an account with
+credentials, a model list and no sign-in that expired for good, the
+default model as a session would resolve it, the sandbox (Landlock and its
+ABI on Linux, the network setting), git, the language servers installed
+and those the project would want, MCP files, hooks and subagents (broken
+ones, and the project's waiting for trust), the logs and the language and
+where it came from. It runs when `settings.json` is broken too: that is one
+of the things it tells.
+
+```
+✓ version           sqwrt 0.1.0 · linux x86_64
+✓ shell             commands run in /usr/bin/bash
+✓ settings.json     reads
+✗ providers         none configured
+                    → add one: `sqwrt provider add --url URL` with a key, `sqwrt provider login NAME` with a subscription, or /providers in the TUI
+! model             no default model
+                    → set one with `sqwrt use provider/model`, or pick one with ctrl+p in the TUI
+…
+
+1 problem, 1 warning
+```
+
+It starts nothing and asks nobody; `--online` also asks every provider for
+its models, at most 15 seconds each, to see that it answers and takes its
+key (keys are never shown). The exit status is 1 when something is ✗,
+0 otherwise.
+
+### Shell completions
+
+`sqwrt completions bash|zsh|fish|powershell|elvish` prints the completion
+script for that shell; `sqwrt completions --help` says where each shell
+looks for it:
+
+```sh
+sqwrt completions bash > ~/.local/share/bash-completion/completions/sqwrt
+sqwrt completions zsh > ~/.zfunc/_sqwrt        # with fpath=(~/.zfunc $fpath) before compinit
+sqwrt completions fish > ~/.config/fish/completions/sqwrt.fish
+```
+
+In PowerShell, a line in `$PROFILE`:
+`sqwrt completions powershell | Out-String | Invoke-Expression`. The script
+is written from the English command, so it stays right whatever language
+sqwrt speaks.
+
 ### Tools
 
 The model reads with `read_file`, `glob` and `grep`, changes files with

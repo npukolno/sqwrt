@@ -281,6 +281,18 @@ fn writable(root: &Path, extra: &[String]) -> Vec<PathBuf> {
     out
 }
 
+/// The Landlock ABI this kernel has, when it has one: 4 and up can cut
+/// off the network as well as writes.
+#[cfg(target_os = "linux")]
+pub fn landlock_abi() -> Option<libc::c_long> {
+    // LANDLOCK_CREATE_RULESET_VERSION: no ruleset, only the version.
+    const VERSION: libc::c_uint = 1;
+    // SAFETY: with this flag the kernel reads neither the null attribute
+    // nor its size, and returns the ABI version or an error.
+    let abi = unsafe { libc::syscall(libc::SYS_landlock_create_ruleset, std::ptr::null::<libc::c_void>(), 0usize, VERSION) };
+    (abi > 0).then_some(abi)
+}
+
 /// Run `true` in the sandbox: it only exits 0 when the restriction took.
 fn probe(sandbox: &Sandbox) -> Result<(), Off> {
     let mut args = sandbox.prefix.clone();

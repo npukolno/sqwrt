@@ -92,11 +92,37 @@ pub fn set(lang: Lang) {
 
 /// The language at the start: see the module's comment.
 pub fn init(saved: Option<Lang>) {
+    set(chosen(saved).0);
+}
+
+/// Where the language came from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Source {
+    /// `SQWRT_LANG`.
+    Env,
+    /// `"lang"` in settings.json.
+    Settings,
+    /// The system's: the variable and its value.
+    System(&'static str, String),
+    /// Nothing said: English.
+    Default,
+}
+
+/// The language `init` picks given the saved one, and why.
+pub fn chosen(saved: Option<Lang>) -> (Lang, Source) {
     let env = |var: &str| std::env::var(var).ok().filter(|v| !v.is_empty());
-    let chosen = env("SQWRT_LANG").and_then(|v| Lang::parse(&v)).or(saved).or_else(|| {
-        ["LC_ALL", "LC_MESSAGES", "LANG"].iter().find_map(|v| env(v)).and_then(|v| Lang::parse(&v))
-    });
-    set(chosen.unwrap_or_default());
+    if let Some(lang) = env("SQWRT_LANG").and_then(|v| Lang::parse(&v)) {
+        return (lang, Source::Env);
+    }
+    if let Some(lang) = saved {
+        return (lang, Source::Settings);
+    }
+    // The first of them that is set says, as the C library reads them.
+    let system = ["LC_ALL", "LC_MESSAGES", "LANG"].into_iter().find_map(|var| env(var).map(|v| (var, v)));
+    match system.and_then(|(var, v)| Some((Lang::parse(&v)?, var, v))) {
+        Some((lang, var, v)) => (lang, Source::System(var, v)),
+        None => (Lang::default(), Source::Default),
+    }
 }
 
 /// Speaks `lang` on this thread until dropped. For tests.

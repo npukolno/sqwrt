@@ -3,11 +3,13 @@ mod agent;
 mod agents;
 mod checkpoints;
 mod context;
+mod doctor;
 mod front;
 mod hooks;
 mod i18n;
 mod logs;
 mod market;
+mod notices;
 mod permissions;
 mod providers;
 mod running;
@@ -95,6 +97,42 @@ enum Command {
     /// Be the agent of an editor that speaks the Agent Client Protocol
     /// (Zed and others), on stdin and stdout.
     Acp,
+    /// Check that sqwrt can work here: its files, providers, the sandbox,
+    /// tools and servers, each ✓, ! or ✗ with what to do.
+    Doctor {
+        /// Also ask every provider for its models, to see that it answers
+        /// and takes its key.
+        #[arg(long)]
+        online: bool,
+    },
+    /// Print the completion script for a shell.
+    #[command(after_long_help = COMPLETIONS_HELP)]
+    Completions {
+        /// The shell to write it for.
+        shell: clap_complete::Shell,
+    },
+}
+
+/// Where each shell looks for the script, under `completions --help`.
+const COMPLETIONS_HELP: &str = "Put it where your shell looks for completions:
+
+bash:
+  sqwrt completions bash > ~/.local/share/bash-completion/completions/sqwrt
+zsh, with `fpath=(~/.zfunc $fpath)` before `compinit` in ~/.zshrc:
+  sqwrt completions zsh > ~/.zfunc/_sqwrt
+fish:
+  sqwrt completions fish > ~/.config/fish/completions/sqwrt.fish
+PowerShell, a line in $PROFILE:
+  sqwrt completions powershell | Out-String | Invoke-Expression
+elvish, a line in ~/.config/elvish/rc.elv:
+  eval (sqwrt completions elvish | slurp)";
+
+/// The completion script for `shell`, written from the English command:
+/// what is typed is the same in every language, and a script saved once
+/// stays right when the language changes.
+fn completions(shell: clap_complete::Shell, out: &mut dyn std::io::Write) {
+    use clap::CommandFactory;
+    clap_complete::generate(shell, &mut Cli::command(), "sqwrt", out);
 }
 
 #[derive(Subcommand)]
@@ -306,6 +344,10 @@ fn translate(mut cmd: clap::Command) -> clap::Command {
     if let Some(about) = text(cmd.get_long_about()) {
         cmd = cmd.long_about(about);
     }
+    // Below the options: lines of their own, some of them commands to copy.
+    if let Some(after) = cmd.get_after_long_help().map(|s| s.to_string()) {
+        cmd = cmd.after_long_help(after.lines().map(tr).collect::<Vec<_>>().join("\n"));
+    }
     let heading = cmd.get_styles().get_usage();
     let usage = format!("{}{}{}", heading.render(), t!("Usage:"), heading.render_reset());
     let all = cmd.get_arguments().next().is_some() || cmd.has_subcommands();
@@ -393,6 +435,16 @@ async fn cli() -> anyhow::Result<ExitCode> {
     if let Some(path) = log.filter(|_| cli.debug) {
         eprintln!("{}", i18n::t!("debug log: {}", sqwrt_tools::platform::shown(&path)));
     }
+    // These two run whatever the settings say: the doctor tells what is
+    // wrong with them, and completions read none.
+    match cli.command {
+        Some(Command::Doctor { online }) => return doctor::run(&store, online, cli.debug).await,
+        Some(Command::Completions { shell }) => {
+            completions(shell, &mut std::io::stdout().lock());
+            return Ok(ExitCode::SUCCESS);
+        }
+        _ => {}
+    }
     if let Err(e) = settings {
         log::warn!("settings: {e:#}");
         eprintln!("sqwrt: {}", i18n::tr(&e.to_string()));
@@ -441,6 +493,7 @@ async fn cli() -> anyhow::Result<ExitCode> {
             let _running = running::mark(&store);
             acp::run(store, cli.model, cli.yolo).await
         }
+        Some(Command::Doctor { .. } | Command::Completions { .. }) => unreachable!("run before the settings are checked"),
         Some(Command::Skill(cmd)) => match cmd {
             SkillCmd::Find { query } => market::skills::find(&query.join(" ")).await,
             SkillCmd::Add { source, names, all, reference, project, yes } => {
@@ -557,6 +610,22 @@ mod tests {
                 let text = line.trim_start().split_once("  ").map_or("", |(_, t)| t.trim());
                 assert!(!text.is_ascii() || text.is_empty(), "left in English: {line:?}");
             }
+        }
+    }
+
+    #[test]
+    fn completions_for_every_shell() {
+        use clap::ValueEnum;
+        for shell in clap_complete::Shell::value_variants() {
+            let mut out = Vec::new();
+            completions(*shell, &mut out);
+            let script = String::from_utf8(out).unwrap();
+            // fish names a long option apart from its dashes.
+            let long = |name: &str| if *shell == clap_complete::Shell::Fish { format!("-l {name}") } else { format!("--{name}") };
+            for word in ["provider".to_owned(), "doctor".to_owned(), "completions".to_owned(), long("json"), long("online")] {
+                assert!(script.contains(&word), "{shell}: no {word}");
+            }
+            assert!(!script.contains(sandbox::ARG), "{shell}: the sandbox's helper is not for people");
         }
     }
 
