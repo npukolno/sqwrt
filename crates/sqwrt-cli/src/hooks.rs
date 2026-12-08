@@ -266,6 +266,20 @@ struct Ran {
 }
 
 async fn run_command(hook: &Hook, root: &Path, cwd: &Path, payload: &[u8]) -> Result<Ran, String> {
+    let started = std::time::Instant::now();
+    let ran = run_hook(hook, root, cwd, payload).await;
+    let ms = started.elapsed().as_millis();
+    match &ran {
+        Ok(r) => match r.code {
+            Some(code) => log::debug!("{} hook `{}` exited with {code} in {ms} ms", hook.event, hook.command),
+            None => log::debug!("{} hook `{}` ended by a signal after {ms} ms", hook.event, hook.command),
+        },
+        Err(e) => log::warn!("{} hook `{}` {e} ({ms} ms)", hook.event, hook.command),
+    }
+    ran
+}
+
+async fn run_hook(hook: &Hook, root: &Path, cwd: &Path, payload: &[u8]) -> Result<Ran, String> {
     let mut cmd = sqwrt_tools::platform::Shell::get().command(&hook.command);
     cmd.current_dir(cwd)
         .env("SQWRT_PROJECT_DIR", root)

@@ -194,6 +194,35 @@ The exit status: 0 when the turn finished, 1 when it was cut short (an
 error, an interrupt, a signal) or sqwrt failed, 2 when its settings do not
 parse.
 
+### Logs
+
+Nothing is logged unless asked for. `--debug` writes a log at the `debug`
+level and says where it is; `SQWRT_LOG=error|warn|info|debug|trace` picks
+the level instead (the more talkative of the two holds). The log is a file
+a day, `$SQWRT_HOME/logs/sqwrt-YYYY-MM-DD.log`, one entry a line:
+
+```
+2026-12-08T14:03:05.123Z DEBUG sqwrt_providers: POST https://api.openai.com/v1/chat/completions · model gpt-5 · openai-compatible · account openai/default
+2026-12-08T14:03:05.912Z DEBUG sqwrt_providers: 200 OK from POST https://api.openai.com/v1/chat/completions in 789 ms
+```
+
+`info` has sessions starting and ending, MCP servers starting, connecting
+and exiting, and the sandbox; `debug` adds every request to a vendor (its
+model, protocol and account, the status and the time it took), retries,
+failovers and cooling accounts, sign-in renewals, broken streams, hook runs
+with their exit codes and times, and what MCP servers print on stderr;
+`trace` adds the headers and bodies sent and the bodies and server-sent
+events received, each cut at 64 KB. Other libraries' messages are kept
+from `warn` up. Files older than a week are removed at every start.
+
+Every line is redacted before it is written: the values of headers,
+JSON fields, query and form parameters and command options whose names
+hold `key`, `token`, `secret`, `auth`, `cookie`, `password` or `credential`
+(`Authorization`, `x-api-key`, `api_key`, `access_token`, `refresh_token`,
+`id_token`, `client_secret`, `?key=`…), what follows `Bearer` or `Basic`,
+and anything shaped like a key sqwrt knows (`sk-ant-…`, `ghp_…`, private
+keys) become `«redacted»`. The environment MCP servers get is never logged.
+
 ### Tools
 
 The model reads with `read_file`, `glob` and `grep`, changes files with

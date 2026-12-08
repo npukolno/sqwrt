@@ -468,38 +468,72 @@ pub fn secret_path(path: &str) -> bool {
         || (parts[..parts.len() - 1].iter().any(|d| DIRS.contains(d)) && !file.ends_with(".pub") && file != "known_hosts")
 }
 
+/// Keys and tokens known by their shape: a prefix, the least number of
+/// characters after it, and what it is.
+const TOKENS: &[(&str, usize, &str)] = &[
+    ("AKIA", 16, "an AWS access key"),
+    ("ASIA", 16, "an AWS access key"),
+    ("ghp_", 30, "a GitHub token"),
+    ("gho_", 30, "a GitHub token"),
+    ("ghs_", 30, "a GitHub token"),
+    ("github_pat_", 30, "a GitHub token"),
+    ("glpat-", 20, "a GitLab token"),
+    ("sk-ant-", 30, "an Anthropic key"),
+    ("sk-proj-", 30, "an OpenAI key"),
+    ("sk-or-", 30, "an OpenRouter key"),
+    ("xoxb-", 20, "a Slack token"),
+    ("xoxp-", 20, "a Slack token"),
+    ("AIza", 35, "a Google API key"),
+    ("npm_", 36, "an npm token"),
+];
+
+fn token_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_' || c == '-'
+}
+
+/// Where in `text` a key of a known shape is, and what kind it is.
+fn tokens(text: &str) -> impl Iterator<Item = (std::ops::Range<usize>, &'static str)> + '_ {
+    TOKENS.iter().flat_map(move |(prefix, len, kind)| {
+        text.match_indices(prefix).filter_map(move |(i, _)| {
+            let before = text[..i].chars().next_back();
+            let after = text[i + prefix.len()..].chars().take_while(|c| token_char(*c)).count();
+            // Token characters are ASCII: as many bytes as characters.
+            (!before.is_some_and(token_char) && after >= *len).then_some((i..i + prefix.len() + after, *kind))
+        })
+    })
+}
+
 /// What kind of secret `text` holds, when something in it looks like a key
 /// or a token by its well-known shape.
 pub fn secret_text(text: &str) -> Option<&'static str> {
     if text.contains("PRIVATE KEY-----") {
         return Some("a private key");
     }
-    // Prefix, the least number of characters after it, and what it is.
-    const TOKENS: &[(&str, usize, &str)] = &[
-        ("AKIA", 16, "an AWS access key"),
-        ("ASIA", 16, "an AWS access key"),
-        ("ghp_", 30, "a GitHub token"),
-        ("gho_", 30, "a GitHub token"),
-        ("ghs_", 30, "a GitHub token"),
-        ("github_pat_", 30, "a GitHub token"),
-        ("glpat-", 20, "a GitLab token"),
-        ("sk-ant-", 30, "an Anthropic key"),
-        ("sk-proj-", 30, "an OpenAI key"),
-        ("sk-or-", 30, "an OpenRouter key"),
-        ("xoxb-", 20, "a Slack token"),
-        ("xoxp-", 20, "a Slack token"),
-        ("AIza", 35, "a Google API key"),
-        ("npm_", 36, "an npm token"),
-    ];
-    let token_char = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
-    TOKENS.iter().find_map(|(prefix, len, kind)| {
-        text.match_indices(prefix).any(|(i, _)| {
-            let before = text[..i].chars().next_back();
-            let after = text[i + prefix.len()..].chars().take_while(|c| token_char(*c)).count();
-            !before.is_some_and(token_char) && after >= *len
-        })
-        .then_some(*kind)
-    })
+    tokens(text).next().map(|(_, kind)| kind)
+}
+
+/// Where in `text` the secrets [`secret_text`] knows are, sorted and not
+/// overlapping, for what must not keep them (a log). A private key goes
+/// from its `-----BEGIN` to its `-----END …-----`, or to the end.
+pub fn secret_spans(text: &str) -> Vec<std::ops::Range<usize>> {
+    let mut spans: Vec<_> = tokens(text).map(|(span, _)| span).collect();
+    let mut from = 0;
+    while let Some(at) = text[from..].find("PRIVATE KEY-----").map(|i| from + i) {
+        let start = text[..at].rfind("-----BEGIN").unwrap_or(at);
+        let tail = at + "PRIVATE KEY-----".len();
+        let end = text[tail..].find("-----END").and_then(|e| text[tail + e + 8..].find("-----").map(|d| tail + e + 8 + d + 5)).unwrap_or(text.len());
+        spans.push(start..end);
+        from = end.max(tail);
+    }
+    spans.sort_by_key(|s| s.start);
+    let mut merged: Vec<std::ops::Range<usize>> = Vec::new();
+    for span in spans {
+        match merged.last_mut() {
+            Some(last) if span.start <= last.end => last.end = last.end.max(span.end),
+            _ => merged.push(span),
+        }
+    }
+    merged
 }
 
 fn git(args: &[&str]) -> Option<String> {
@@ -1350,6 +1384,17 @@ mod tests {
         assert_eq!(secret_text("-----BEGIN OPENSSH PRIVATE KEY-----"), Some("a private key"));
         assert_eq!(secret_text("AKIAIOSFODNN7EXAMPLE"), Some("an AWS access key"));
         assert_eq!(secret_text("the word AKIA alone, or ghp_short"), None);
+    }
+
+    #[test]
+    fn secrets_are_found_where_they_are() {
+        let cut = |text: &str| secret_spans(text).into_iter().map(|s| text[s].to_owned()).collect::<Vec<_>>();
+        let gh = format!("ghp_{}", "a1".repeat(18));
+        assert_eq!(cut(&format!("token = {gh}; then AKIAIOSFODNN7EXAMPLE.")), [gh.as_str(), "AKIAIOSFODNN7EXAMPLE"]);
+        assert_eq!(cut("the word AKIA alone, or ghp_short, or xAKIAIOSFODNN7EXAMPLE"), Vec::<String>::new());
+        let pem = "-----BEGIN RSA PRIVATE KEY-----\nMIIB\n-----END RSA PRIVATE KEY-----";
+        assert_eq!(cut(&format!("key: {pem} done")), [pem]);
+        assert_eq!(cut("cut off: -----BEGIN PRIVATE KEY-----\nMIIB"), ["-----BEGIN PRIVATE KEY-----\nMIIB"]);
     }
 
     #[test]

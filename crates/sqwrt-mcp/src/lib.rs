@@ -292,6 +292,7 @@ impl Mcp {
                 Ok((conn, version)) => {
                     let conn = Arc::new(conn);
                     let tools = list_tools(&conn, &config.name).await;
+                    log::info!("mcp {}: connected", config.name);
                     let ok = update(&weak, index, generation, |s| match tools {
                         Ok(tools) => {
                             s.status = Status::Ready;
@@ -299,7 +300,10 @@ impl Mcp {
                             s.version = version;
                             s.conn = Some(conn.clone());
                         }
-                        Err(e) => s.status = Status::Failed(explain(&e, &conn)),
+                        Err(e) => {
+                            log::warn!("mcp {}: listing its tools failed: {e:#}", config.name);
+                            s.status = Status::Failed(explain(&e, &conn))
+                        }
                     });
                     if !ok {
                         conn.close().await;
@@ -310,6 +314,7 @@ impl Mcp {
                     Arc::downgrade(&conn)
                 }
                 Err(e) => {
+                    log::warn!("mcp {}: could not connect: {e:#}", config.name);
                     update(&weak, index, generation, |s| s.status = Status::Failed(format!("{e:#}")));
                     return;
                 }

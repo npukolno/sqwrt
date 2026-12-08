@@ -309,6 +309,8 @@ impl Session {
     }
 
     async fn run(mut self, mut ops: UnboundedReceiver<Op>) {
+        let parent = self.parent.map_or(String::new(), |p| format!(" for {p}"));
+        log::info!("session {}{parent} started · {} · {} messages before", self.id, self.model_ref(), self.history.len());
         self.emit(EventKind::SessionStarted { parent: self.parent, call_id: self.call_id.clone() });
         // Session and prompt hooks are about the user's session; a
         // subagent's task is not a prompt the user typed.
@@ -374,11 +376,16 @@ impl Session {
                 self.name(&typed);
             }
             self.push(Message::user(text, images));
+            log::debug!("session {}: a turn starts · {}", self.id, self.model_ref());
             match self.turn(&mut ops).await {
-                Ok(()) => self.emit(EventKind::TurnComplete),
+                Ok(()) => {
+                    log::debug!("session {}: the turn finished", self.id);
+                    self.emit(EventKind::TurnComplete)
+                }
                 Err(e) => self.abort(e),
             }
         }
+        log::info!("session {} ended", self.id);
     }
 
     /// Have the model name the conversation `prompt` starts. The request
@@ -477,6 +484,7 @@ impl Session {
                 why
             }
         };
+        log::debug!("session {}: the turn was cut short: {reason}", self.id);
         self.emit(EventKind::TurnAborted { reason });
     }
 
@@ -896,6 +904,7 @@ impl Session {
                 // Send the same request again; what this try streamed is
                 // dropped, the client is told to drop it too.
                 failures += 1;
+                log::debug!("session {}: retry {failures}/{} in {}s after: {e}", self.id, RETRY_DELAYS.len(), RETRY_DELAYS[failures - 1]);
                 self.emit(EventKind::Retrying { attempt: failures as u32, of: RETRY_DELAYS.len() as u32, reason: e.to_string() });
                 self.retry_pause(failures, ops).await?;
                 continue;

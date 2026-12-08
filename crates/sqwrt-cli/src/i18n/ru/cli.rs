@@ -20,6 +20,7 @@ pub(super) const T: &[(&str, &str)] = &[
     ("Line mode with JSON Lines on stdout: every event, then a result object for each turn. Never opens the TUI", "Построчный режим с JSON Lines в stdout: каждое событие, затем объект result после каждого хода. TUI не открывается"),
     ("Line mode: carry on the saved session of this folder with this id (or the start of it)", "Построчный режим: продолжить сохранённую сессию этой папки с этим id (или его началом)"),
     ("Line mode: carry on the latest session of this folder", "Построчный режим: продолжить последнюю сессию этой папки"),
+    ("Write a debug log to `logs/` in sqwrt's home and say where it is. `SQWRT_LOG` (`info`, `debug`, `trace`) picks the level instead", "Писать отладочный журнал в `logs/` в домашней папке sqwrt и сказать, где он. `SQWRT_LOG` (`info`, `debug`, `trace`) задаёт уровень вместо этого"),
     ("Manage providers and their account pools", "Провайдеры и их пулы аккаунтов"),
     ("List models, optionally for one provider", "Список моделей, всех или одного провайдера"),
     ("Set the default model (`provider/model`)", "Задать модель по умолчанию (`provider/model`)"),
@@ -83,6 +84,7 @@ pub(super) const T: &[(&str, &str)] = &[
     ("signed out {}", "выполнен выход: {}"),
     ("`{}` now uses {} first", "`{}` теперь сначала использует {}"),
     // Line mode: which session, --json (run.rs, main.rs).
+    ("debug log: {}", "отладочный журнал: {}"),
     ("session {}", "сессия {}"),
     ("no session to continue in this folder", "в этой папке нет сессии, которую можно продолжить"),
     ("`{}` is the start of more than one session id", "`{}` — начало id нескольких сессий"),

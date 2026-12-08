@@ -201,7 +201,12 @@ pub fn hooks(store: &Store, cwd: &std::path::Path) -> Arc<HookRunner> {
 
 /// The sandbox for commands run from `cwd`, or why there is none.
 pub fn sandbox(store: &Store, cwd: &std::path::Path) -> Result<Arc<Sandbox>, Off> {
-    crate::sandbox::setup(store.dir(), cwd).map(Arc::new)
+    let set = crate::sandbox::setup(store.dir(), cwd).map(Arc::new);
+    match &set {
+        Ok(_) => log::info!("sandbox: commands run confined in {}", sqwrt_tools::platform::shown(cwd)),
+        Err(off) => log::info!("sandbox: off ({off:?})"),
+    }
+    set
 }
 
 /// What sessions of one folder share: MCP connections, hooks, the

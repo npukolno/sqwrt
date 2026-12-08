@@ -104,5 +104,9 @@ tables of the tests at the bottom of risk.rs.
 - A project's hooks, `.mcp.json` servers and subagents (`.sqwrt/agents`,
   `.claude/agents`) wait for trust (`trust.rs`, `t` in their screen);
   anything new a repository can bring should too.
+- Logging is the `log` facade; the file logger is `sqwrt-cli/src/logs.rs`, and
+  every vendor request goes through `send`/`text` in `sqwrt-providers/src/lib.rs`.
+  Never log a secret: what is logged goes through the redactor (`logs::redact`,
+  with its table test), so do not format one in a way it cannot see.
 - The sandbox's write list is `TOOL_DIRS` in `sqwrt-cli/src/sandbox.rs`;
   what stays read-only inside it is `KEPT`.

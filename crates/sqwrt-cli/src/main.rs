@@ -6,6 +6,7 @@ mod context;
 mod front;
 mod hooks;
 mod i18n;
+mod logs;
 mod market;
 mod permissions;
 mod providers;
@@ -64,6 +65,10 @@ struct Cli {
     /// Line mode: carry on the latest session of this folder.
     #[arg(short = 'c', long = "continue", conflicts_with = "resume")]
     continue_last: bool,
+
+    /// Write a debug log to `logs/` in sqwrt's home and say where it is. `SQWRT_LOG` (`info`, `debug`, `trace`) picks the level instead.
+    #[arg(long, global = true)]
+    debug: bool,
 }
 
 #[derive(Subcommand)]
@@ -350,6 +355,7 @@ fn main() -> ExitCode {
 
 /// An error and what caused it, in the user's language.
 fn failed(e: &anyhow::Error) -> ExitCode {
+    log::error!("{e:#}");
     eprintln!("{} {}", i18n::t!("Error:"), i18n::tr(&e.to_string()));
     for cause in e.chain().skip(1) {
         eprintln!("  {} {}", i18n::t!("caused by:"), i18n::tr(&cause.to_string()));
@@ -383,7 +389,12 @@ async fn cli() -> anyhow::Result<ExitCode> {
     let settings = settings::check(store.dir());
     i18n::init(settings.as_ref().ok().and_then(|s| s.lang));
     let cli = args(std::env::args_os().collect());
+    let log = logs::start(store.dir(), cli.debug);
+    if let Some(path) = log.filter(|_| cli.debug) {
+        eprintln!("{}", i18n::t!("debug log: {}", sqwrt_tools::platform::shown(&path)));
+    }
     if let Err(e) = settings {
+        log::warn!("settings: {e:#}");
         eprintln!("sqwrt: {}", i18n::tr(&e.to_string()));
         eprintln!("{}", i18n::t!("sqwrt does not start while its settings are broken: fix the file, or move it away to start with the defaults."));
         return Ok(ExitCode::from(2));

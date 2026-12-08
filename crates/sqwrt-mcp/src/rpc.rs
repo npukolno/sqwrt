@@ -169,7 +169,12 @@ impl Process {
             }
         };
         cmd.envs(env).current_dir(cwd).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-        let (mut child, group) = sqwrt_tools::Group::spawn(&mut cmd).with_context(|| format!("starting `{command}`"))?;
+        // The environment is not logged: it is where servers get their keys.
+        let confined = if sandbox.is_some() { ", sandboxed" } else { "" };
+        log::info!("starting `{command} {}` in {}{confined}", args.join(" "), sqwrt_tools::platform::shown(cwd));
+        let (mut child, group) = sqwrt_tools::Group::spawn(&mut cmd)
+            .inspect_err(|e| log::warn!("`{command}` did not start: {e}"))
+            .with_context(|| format!("starting `{command}`"))?;
         let stdin = Arc::new(tokio::sync::Mutex::new(child.stdin.take().context("no stdin")?));
         let stdout = child.stdout.take().context("no stdout")?;
         let stderr_pipe = child.stderr.take().context("no stderr")?;
@@ -177,9 +182,11 @@ impl Process {
         let stderr: Arc<Mutex<VecDeque<String>>> = Arc::default();
 
         let tail = stderr.clone();
+        let name = command.to_owned();
         tokio::spawn(async move {
             let mut lines = BufReader::new(stderr_pipe).lines();
             while let Ok(Some(line)) = lines.next_line().await {
+                log::debug!("`{name}` says: {line}");
                 let mut tail = tail.lock().unwrap();
                 if tail.len() == STDERR_LINES {
                     tail.pop_front();
@@ -188,7 +195,7 @@ impl Process {
             }
         });
 
-        let (waiting, writer, tail) = (pending.clone(), stdin.clone(), stderr.clone());
+        let (waiting, writer, tail, name) = (pending.clone(), stdin.clone(), stderr.clone(), command.to_owned());
         tokio::spawn(async move {
             let mut lines = BufReader::new(stdout).lines();
             while let Ok(Some(line)) = lines.next_line().await {
@@ -210,6 +217,7 @@ impl Process {
             tokio::time::sleep(Duration::from_millis(50)).await;
             let last = tail.lock().unwrap().back().cloned();
             let why = last.map_or("the server exited".to_owned(), |l| format!("the server exited: {l}"));
+            log::info!("`{name}`: {why}");
             for (_, tx) in waiting.lock().unwrap().drain() {
                 let _ = tx.send(Err(anyhow!("{why}")));
             }
