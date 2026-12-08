@@ -3,7 +3,6 @@
 use std::collections::HashMap;
 
 use async_stream::try_stream;
-use eventsource_stream::Eventsource;
 use futures::StreamExt;
 use futures::stream::BoxStream;
 use sqwrt_llm::{
@@ -11,7 +10,7 @@ use sqwrt_llm::{
 };
 use serde_json::{Value, json};
 
-use crate::finish_tool_call;
+use crate::{PartialCall, Sse};
 
 pub(crate) fn body(req: &Request) -> Value {
     let messages: Vec<Value> = merge_consecutive(&req.messages)
@@ -87,16 +86,10 @@ fn merge_consecutive(messages: &[Message]) -> Vec<Message> {
     out
 }
 
-struct PartialCall {
-    id: String,
-    name: String,
-    args: String,
-}
-
 /// `model` is the one asked, recorded on the thinking it returns.
 pub(crate) fn parse(resp: reqwest::Response, model: String) -> BoxStream<'static, Result<StreamEvent, LlmError>> {
     Box::pin(try_stream! {
-        let mut events = resp.bytes_stream().eventsource();
+        let mut events = crate::events(resp);
         let mut calls: HashMap<u64, PartialCall> = HashMap::new();
         let mut thinking: HashMap<u64, Reasoning> = HashMap::new();
         let mut stop = StopReason::EndTurn;
@@ -104,11 +97,10 @@ pub(crate) fn parse(resp: reqwest::Response, model: String) -> BoxStream<'static
         let mut stopped = false;
 
         while let Some(ev) = events.next().await {
-            let ev = ev.map_err(|e| LlmError::Transport(e.to_string()))?;
-            let v: Value = serde_json::from_str(&ev.data).map_err(|e| LlmError::Decode(e.to_string()))?;
+            let Sse::Event(name, v) = ev? else { break };
             let index = v["index"].as_u64().unwrap_or(0);
 
-            match v["type"].as_str().unwrap_or(&ev.event) {
+            match v["type"].as_str().unwrap_or(&name) {
                 "content_block_start" => {
                     let block = &v["content_block"];
                     let text = |k: &str| block[k].as_str().unwrap_or_default().to_owned();
@@ -185,7 +177,7 @@ pub(crate) fn parse(resp: reqwest::Response, model: String) -> BoxStream<'static
                 }
                 "content_block_stop" => {
                     if let Some(call) = calls.remove(&index) {
-                        yield finish_tool_call(call.id, call.name, &call.args, index);
+                        yield call.finish(index);
                     }
                     if let Some(r) = thinking.remove(&index) {
                         yield StreamEvent::Reasoning(r);

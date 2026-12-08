@@ -11,13 +11,12 @@
 use std::collections::BTreeMap;
 
 use async_stream::try_stream;
-use eventsource_stream::Eventsource;
 use futures::StreamExt;
 use futures::stream::BoxStream;
 use serde_json::{Value, json};
 use sqwrt_llm::{ContentBlock, LlmError, Reasoning, ReasoningFormat, Request, Role, Source, StopReason, StreamEvent, Tokens};
 
-use crate::finish_tool_call;
+use crate::{PartialCall, Sse};
 
 /// The namespace sqwrt's tools are grouped in for ChatGPT plans.
 const NAMESPACE: &str = "sqwrt";
@@ -185,13 +184,6 @@ fn reasoning_from(item: &Value, model: &str) -> Reasoning {
     }
 }
 
-#[derive(Default)]
-struct PartialCall {
-    call_id: String,
-    name: String,
-    args: String,
-}
-
 /// The error a `response.failed` or `error` event carries, with the code
 /// first so callers can recognise it.
 fn failure(v: &Value) -> LlmError {
@@ -206,7 +198,7 @@ fn failure(v: &Value) -> LlmError {
 /// `model` is the one asked, recorded on the reasoning it returns.
 pub(crate) fn parse(resp: reqwest::Response, model: String) -> BoxStream<'static, Result<StreamEvent, LlmError>> {
     Box::pin(try_stream! {
-        let mut events = resp.bytes_stream().eventsource();
+        let mut events = crate::events(resp);
         // Function calls by output item id, in the order they appeared.
         let mut calls: BTreeMap<u64, PartialCall> = BTreeMap::new();
         let mut index_of: BTreeMap<String, u64> = BTreeMap::new();
@@ -214,12 +206,8 @@ pub(crate) fn parse(resp: reqwest::Response, model: String) -> BoxStream<'static
         let mut completed = false;
 
         while let Some(ev) = events.next().await {
-            let ev = ev.map_err(|e| LlmError::Transport(e.to_string()))?;
-            if ev.data == "[DONE]" {
-                break;
-            }
-            let v: Value = serde_json::from_str(&ev.data).map_err(|e| LlmError::Decode(e.to_string()))?;
-            match v["type"].as_str().unwrap_or(&ev.event) {
+            let Sse::Event(name, v) = ev? else { break };
+            match v["type"].as_str().unwrap_or(&name) {
                 "response.output_text.delta" => {
                     if let Some(t) = v["delta"].as_str().filter(|t| !t.is_empty()) {
                         yield StreamEvent::TextDelta(t.to_owned());
@@ -254,7 +242,7 @@ pub(crate) fn parse(resp: reqwest::Response, model: String) -> BoxStream<'static
                     }
                     let call = calls.entry(index).or_default();
                     if let Some(c) = item["call_id"].as_str() {
-                        call.call_id = c.to_owned();
+                        call.id = c.to_owned();
                     }
                     if let Some(n) = item["name"].as_str() {
                         call.name = n.to_owned();
@@ -301,7 +289,7 @@ pub(crate) fn parse(resp: reqwest::Response, model: String) -> BoxStream<'static
             stop = StopReason::ToolUse;
         }
         for (index, call) in calls {
-            yield finish_tool_call(call.call_id, call.name, &call.args, index);
+            yield call.finish(index);
         }
         yield StreamEvent::Done { stop };
     })

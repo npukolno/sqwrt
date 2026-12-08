@@ -131,6 +131,46 @@ fn finish_tool_call(id: String, name: String, args: &str, fallback_index: u64) -
     sqwrt_llm::StreamEvent::ToolUse { id, name, input }
 }
 
+/// A tool call whose arguments are still streaming in.
+#[derive(Default)]
+struct PartialCall {
+    id: String,
+    name: String,
+    args: String,
+}
+
+impl PartialCall {
+    /// The call, once its last fragment has arrived.
+    fn finish(self, index: u64) -> sqwrt_llm::StreamEvent {
+        finish_tool_call(self.id, self.name, &self.args, index)
+    }
+}
+
+/// One server-sent event of a streamed answer.
+enum Sse {
+    /// The event's name (`message` when it has none) and its data.
+    Event(String, Value),
+    /// `data: [DONE]`: the server says the answer is over.
+    Done,
+}
+
+/// The server-sent events of `resp`, their data decoded as JSON. A broken
+/// connection is a transport error, data that is not JSON a decode error.
+fn events(resp: reqwest::Response) -> futures::stream::BoxStream<'static, Result<Sse, sqwrt_llm::LlmError>> {
+    use eventsource_stream::Eventsource;
+    use futures::StreamExt;
+    use sqwrt_llm::LlmError;
+
+    Box::pin(resp.bytes_stream().eventsource().map(|ev| {
+        let ev = ev.map_err(|e| LlmError::Transport(e.to_string()))?;
+        if ev.data == "[DONE]" {
+            return Ok(Sse::Done);
+        }
+        let data = serde_json::from_str(&ev.data).map_err(|e| LlmError::Decode(e.to_string()))?;
+        Ok(Sse::Event(ev.event, data))
+    }))
+}
+
 /// A response that streams `body` as server-sent events, from a one-shot
 /// local server, for the parsers' tests.
 #[cfg(test)]

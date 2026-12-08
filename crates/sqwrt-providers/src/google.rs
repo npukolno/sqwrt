@@ -803,22 +803,17 @@ fn failure(err: &Value) -> LlmError {
 }
 
 pub(crate) fn parse(resp: reqwest::Response) -> futures::stream::BoxStream<'static, Result<StreamEvent, LlmError>> {
-    use eventsource_stream::Eventsource;
     use futures::StreamExt;
 
     Box::pin(async_stream::try_stream! {
-        let mut events = resp.bytes_stream().eventsource();
+        let mut events = crate::events(resp);
         let mut calls: Vec<(String, Value)> = Vec::new();
         let mut stop = StopReason::EndTurn;
         let mut usage: Option<sqwrt_llm::Tokens> = None;
         let mut finished = false;
 
         while let Some(ev) = events.next().await {
-            let ev = ev.map_err(|e| LlmError::Transport(e.to_string()))?;
-            if ev.data == "[DONE]" {
-                break;
-            }
-            let v: Value = serde_json::from_str(&ev.data).map_err(|e| LlmError::Decode(e.to_string()))?;
+            let crate::Sse::Event(_, v) = ev? else { break };
             if let Some(err) = v.get("error") {
                 Err::<(), _>(failure(err))?;
             }
