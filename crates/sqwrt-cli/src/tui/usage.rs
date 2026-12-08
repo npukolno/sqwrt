@@ -141,7 +141,7 @@ pub fn limit_detail(app: &App, account: usize, limit: Option<usize>, width: usiz
     if let Some((text, style)) = said {
         lines.extend(wrap(Line::from(Span::styled(text, style)), width, 0).into_iter().take(DETAIL_LINES - 1));
     }
-    let asked = app.plans.asked.map_or(String::new(), |t| format!(" · asked {}", crate::sessions::age(t.elapsed().as_secs())));
+    let asked = app.plans.asked.map_or(String::new(), |t| format!(" · asked {}", crate::text::age(t.elapsed().as_secs())));
     let url = crate::signin::usage_url(&p.provider);
     let page = if url.is_empty() { String::new() } else { format!(" · {}", url.trim_start_matches("https://")) };
     lines.push(Line::from(dim(cut(&format!("{}{page}{asked}", p.provider), width))));
@@ -296,7 +296,7 @@ pub fn activity(s: &Screen, width: usize) -> Page {
         .enumerate()
         .map(|(i, f)| {
             Row::new(Target::Folder(i), vec![Cell::Name(f.path.clone())])
-                .tag(format!("{}{} · {}", plural(f.prompts, "prompt"), used(&f.spent), crate::sessions::age(now.saturating_sub(f.last))))
+                .tag(format!("{}{} · {}", plural(f.prompts, "prompt"), used(&f.spent), crate::text::age(now.saturating_sub(f.last))))
         })
         .collect();
     let models = a

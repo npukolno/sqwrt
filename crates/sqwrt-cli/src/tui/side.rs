@@ -121,7 +121,7 @@ pub fn draw(f: &mut Frame, app: &App, area: Rect, with_mascot: bool, hits: &mut 
 fn title(b: &mut Body, app: &App, w: usize) {
     let Some(text) = app.title() else {
         b.line(Line::from(Span::styled("new session", theme::bold(TEXT))));
-        b.line(Line::from(dim(format!("started {}", crate::sessions::ago(app.started)))));
+        b.line(Line::from(dim(format!("started {}", crate::text::ago(app.started)))));
         return;
     };
     let mut lines = wrap(Line::from(Span::styled(text.to_owned(), theme::bold(TEXT))), w, 0);

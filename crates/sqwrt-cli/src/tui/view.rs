@@ -435,7 +435,7 @@ fn entry_lines(
                 add(Line::default(), 0);
                 add(Line::from(Span::styled(" last here", theme::fg(MUTED))), 1);
                 for (i, s) in app.recent.iter().enumerate() {
-                    let when = crate::sessions::ago(s.modified);
+                    let when = crate::text::ago(s.modified);
                     let room = width.saturating_sub(3 + when.width() + 2);
                     let title = popup::cut(&s.title, room);
                     links.push((count_lines.get(), Hit::Recent(i)));
