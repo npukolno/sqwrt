@@ -146,6 +146,56 @@ impl PartialCall {
     }
 }
 
+/// The HTTP status an error sent inside a stream stands for. The stream
+/// was answered 200 before it failed, but a rate limit, a spent plan or an
+/// outage said there is as much a reason for a chain to move on as one
+/// said before it; a request the server calls wrong is still the request's.
+/// `err` is the error object: Anthropic's `type`, OpenAI's `code` or
+/// `type`, Google's `code` and `status`.
+fn stream_status(err: &Value) -> u16 {
+    if let Some(code) = err["code"].as_u64().filter(|c| (400..600).contains(c)) {
+        return code as u16;
+    }
+    // An event's own type says only that it is an error.
+    let named = ["type", "code", "status"]
+        .iter()
+        .filter_map(|k| err[*k].as_str())
+        .filter(|n| *n != "error" && !n.starts_with("response."))
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase();
+    let says = |words: &[&str]| words.iter().any(|w| named.contains(w));
+    if says(&["insufficient_quota", "billing", "payment"]) {
+        402
+    } else if says(&["rate_limit", "too_many_requests", "usage_limit", "resource_exhausted", "throttl", "quota"]) {
+        429
+    } else if says(&["overloaded"]) {
+        529
+    } else if says(&["authentication", "unauthenticated", "unauthorized", "invalid_api_key", "invalid_user"]) {
+        401
+    } else if says(&["permission", "forbidden", "not_eligible", "not_authorized", "invalid_authorization"]) {
+        403
+    } else if says(&["not_found"]) {
+        404
+    } else if says(&["too_large"]) {
+        413
+    } else if says(&["unavailable"]) {
+        503
+    } else if says(&["server_error", "api_error", "internal", "timeout", "deadline"]) {
+        500
+    } else if named.is_empty() {
+        // Nothing but words: only the plainest of them are trusted.
+        let message = err["message"].as_str().unwrap_or_default().to_lowercase();
+        match message {
+            m if ["rate limit", "too many requests", "usage limit"].iter().any(|p| m.contains(p)) => 429,
+            m if m.contains("overloaded") => 529,
+            _ => 400,
+        }
+    } else {
+        400
+    }
+}
+
 /// One server-sent event of a streamed answer.
 enum Sse {
     /// The event's name (`message` when it has none) and its data.
@@ -239,4 +289,48 @@ pub(crate) async fn collect(
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::stream_status;
+
+    #[test]
+    fn an_error_inside_a_stream_keeps_the_status_it_stands_for() {
+        let cases = [
+            // Anthropic names a type.
+            (json!({ "type": "rate_limit_error", "message": "slow down" }), 429),
+            (json!({ "type": "overloaded_error", "message": "Overloaded" }), 529),
+            (json!({ "type": "api_error", "message": "Internal server error" }), 500),
+            (json!({ "type": "authentication_error", "message": "invalid x-api-key" }), 401),
+            (json!({ "type": "permission_error", "message": "no" }), 403),
+            (json!({ "type": "billing_error", "message": "add credits" }), 402),
+            (json!({ "type": "request_too_large", "message": "too big" }), 413),
+            (json!({ "type": "invalid_request_error", "message": "prompt is too long" }), 400),
+            // OpenAI and the Responses API name a code, ChatGPT plans theirs.
+            (json!({ "code": "rate_limit_exceeded", "message": "Rate limit reached" }), 429),
+            (json!({ "code": "insufficient_quota", "type": "insufficient_quota" }), 402),
+            (json!({ "code": "usage_limit_reached" }), 429),
+            (json!({ "code": "subscription_sharing_usage_limit_exceeded", "message": "limit" }), 429),
+            (json!({ "code": "subscription_sharing_usage_unavailable" }), 503),
+            (json!({ "code": "subscription_sharing_user_not_eligible" }), 403),
+            (json!({ "code": "server_error", "message": "oops" }), 500),
+            (json!({ "code": "context_length_exceeded" }), 400),
+            (json!({ "type": "error", "code": "rate_limit_exceeded" }), 429),
+            // Google's code is the status; gateways send a number too.
+            (json!({ "code": 429, "status": "RESOURCE_EXHAUSTED" }), 429),
+            (json!({ "status": "UNAVAILABLE", "message": "try later" }), 503),
+            (json!({ "code": 502, "message": "upstream" }), 502),
+            // Only words: the plainest are trusted, the rest is the request's.
+            (json!({ "message": "Too many requests, slow down" }), 429),
+            (json!({ "type": "error", "message": "Rate limit reached" }), 429),
+            (json!({ "message": "the field `quota` is wrong" }), 400),
+            (json!({}), 400),
+        ];
+        for (err, status) in cases {
+            assert_eq!(stream_status(&err), status, "{err}");
+        }
+    }
 }

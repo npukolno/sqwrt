@@ -121,7 +121,7 @@ pub(crate) fn parse(resp: reqwest::Response, model: String) -> BoxStream<'static
                 break;
             };
             if let Some(err) = chunk.get("error") {
-                Err::<(), _>(LlmError::Api { status: 200, body: err.to_string() })?;
+                Err::<(), _>(LlmError::Api { status: crate::stream_status(err), body: err.to_string() })?;
             }
             if let Some(u) = chunk.get("usage").filter(|u| u.is_object()) {
                 yield StreamEvent::Usage(usage(u));
@@ -319,6 +319,13 @@ mod tests {
         assert_eq!(events[0], Ok(StreamEvent::TextDelta("hal".into())));
         assert!(matches!(&events[1], Err(e) if e.starts_with("transport error")));
         assert_eq!(events.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_rate_limit_inside_the_stream_is_a_429() {
+        let body = "data: {\"error\":{\"message\":\"Rate limit reached\",\"type\":\"rate_limit_exceeded\"}}\n\n";
+        let events = crate::collect(parse(crate::sse(body).await, "m".into())).await;
+        assert!(matches!(&events[..], [Err(e)] if e.starts_with("api error 429")), "{events:?}");
     }
 
     #[test]

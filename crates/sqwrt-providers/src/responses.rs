@@ -192,7 +192,8 @@ fn failure(v: &Value) -> LlmError {
     let message = err["message"].as_str().unwrap_or("");
     // A ChatGPT plan's usage limit can arrive after the stream started.
     let message = crate::chatgpt::explain(code).unwrap_or_else(|| message.to_owned());
-    LlmError::Api { status: 200, body: json!({ "error": { "code": code, "message": message } }).to_string() }
+    let status = crate::stream_status(err);
+    LlmError::Api { status, body: json!({ "error": { "code": code, "message": message } }).to_string() }
 }
 
 /// `model` is the one asked, recorded on the reasoning it returns.
@@ -353,8 +354,12 @@ mod tests {
     #[test]
     fn failures_keep_their_code() {
         let v = json!({ "type": "response.failed", "response": { "error": { "code": "subscription_sharing_usage_limit_exceeded", "message": "limit" } } });
-        let LlmError::Api { body, .. } = failure(&v) else { panic!() };
+        let LlmError::Api { status, body } = failure(&v) else { panic!() };
         assert!(body.contains("subscription_sharing_usage_limit_exceeded"));
+        // A plan's limit is what the next account or model is for.
+        assert_eq!(status, 429);
+        let v = json!({ "type": "error", "code": "server_error", "message": "oops" });
+        assert!(matches!(failure(&v), LlmError::Api { status: 500, .. }));
     }
 
     #[test]

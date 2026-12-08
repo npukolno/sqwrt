@@ -799,7 +799,7 @@ pub(crate) fn efforts(model: &str) -> &'static [Effort] {
 fn failure(err: &Value) -> LlmError {
     let code = err["status"].as_str().or(err["code"].as_str()).unwrap_or("error");
     let message = err["message"].as_str().unwrap_or("");
-    LlmError::Api { status: err["code"].as_u64().unwrap_or(200) as u16, body: format!("{code}: {message}") }
+    LlmError::Api { status: crate::stream_status(err), body: format!("{code}: {message}") }
 }
 
 pub(crate) fn parse(resp: reqwest::Response) -> futures::stream::BoxStream<'static, Result<StreamEvent, LlmError>> {
@@ -1027,6 +1027,13 @@ mod tests {
         let cut = "data: {\"response\":{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"hi\"}]}}]}}\n\n";
         let events = crate::collect(parse(crate::sse(cut).await)).await;
         assert!(matches!(events.last(), Some(Err(e)) if e.starts_with("transport error")), "{events:?}");
+    }
+
+    #[tokio::test]
+    async fn an_exhausted_quota_inside_the_stream_is_a_429() {
+        let body = "data: {\"error\":{\"status\":\"RESOURCE_EXHAUSTED\",\"message\":\"Quota exceeded\"}}\n\n";
+        let events = crate::collect(parse(crate::sse(body).await)).await;
+        assert!(matches!(&events[..], [Err(e)] if e.starts_with("api error 429")), "{events:?}");
     }
 
     #[test]

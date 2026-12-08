@@ -201,7 +201,7 @@ pub(crate) fn parse(resp: reqwest::Response, model: String) -> BoxStream<'static
                     stopped = true;
                     break;
                 }
-                "error" => Err::<(), _>(LlmError::Api { status: 200, body: v["error"].to_string() })?,
+                "error" => Err::<(), _>(LlmError::Api { status: crate::stream_status(&v["error"]), body: v["error"].to_string() })?,
                 _ => {} // ping
             }
         }
@@ -357,6 +357,13 @@ mod tests {
         "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":2}\n\n",
         "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":7}}\n\n",
     );
+
+    #[tokio::test]
+    async fn an_overload_inside_the_stream_keeps_its_status() {
+        let body = "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}\n\n";
+        let events = collect(parse(sse(body).await, "claude-x".into())).await;
+        assert!(matches!(&events[..], [Err(e)] if e.starts_with("api error 529")), "{events:?}");
+    }
 
     #[tokio::test]
     async fn parses_thinking_redacted_thinking_and_cache_usage() {
