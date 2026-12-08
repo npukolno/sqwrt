@@ -4,6 +4,14 @@ use super::*;
 
 impl App {
     pub fn on_terminal(&mut self, ev: TermEvent) {
+        // Before, for what was changed outside any handler, and after, for
+        // what this one built from the app before it changed it.
+        self.stamp += 1;
+        self.take_terminal(ev);
+        self.stamp += 1;
+    }
+
+    fn take_terminal(&mut self, ev: TermEvent) {
         match ev {
             TermEvent::Key(key) if key.kind != KeyEventKind::Release => self.on_key(keymap::held(key)),
             TermEvent::Paste(text) => match &mut self.overlay {
@@ -55,7 +63,7 @@ impl App {
     }
 
     pub(super) fn on_key(&mut self, key: KeyEvent) {
-        self.selection = None;
+        self.pointer.selection = None;
         let action = keymap::action(&[Place::Prompt], key);
 
         // The permission mode and the side panel change from anywhere
@@ -140,8 +148,8 @@ impl App {
             Some(Action::Quit) if self.input.is_empty() => self.quit = true,
             Some(Action::ScrollUp) => self.scroll += 10,
             Some(Action::ScrollDown) => self.scroll = self.scroll.saturating_sub(10),
-            // A tab is not typed into the prompt.
-            _ if key.code == KeyCode::Tab => {}
+            // A tab with nothing to complete is not typed into the prompt.
+            Some(Action::Complete) => {}
             _ => {
                 if self.input.handle(key) {
                     // ↑ and ↓ only look through the history.
@@ -180,7 +188,7 @@ impl App {
     /// Scroll to the prompt before the first line in view, or to the one
     /// after it; past the last one, back to the newest output.
     fn jump_prompt(&mut self, forward: bool) {
-        let Outline { total, height, prompts, .. } = &self.outline;
+        let Outline { total, height, prompts, .. } = &self.drawn.outline;
         let top = total.saturating_sub(height + self.scroll);
         let line = if forward { prompts.iter().find(|l| **l > top) } else { prompts.iter().rev().find(|l| **l < top) };
         self.scroll = match line {
@@ -241,24 +249,6 @@ impl App {
             let call_id = call_id.clone();
             self.send(Op::Approval { call_id, decision });
         }
-    }
-
-    /// Commands matching what is typed, while typing the command word.
-    /// Built-in commands, then skills.
-    pub fn suggestions(&self) -> Vec<(String, String)> {
-        if self.overlay.is_none()
-            && let Some(typed) = self.input.mention()
-        {
-            return self.files_like(typed);
-        }
-        let text = self.input.text();
-        // A command recalled from history is walked past, not completed.
-        if !text.starts_with('/') || text.contains(char::is_whitespace) || self.overlay.is_some() || self.input.browsing() {
-            return Vec::new();
-        }
-        let builtins = COMMANDS.iter().map(|(c, d)| (c.to_string(), d.to_string()));
-        let skills = self.skills.iter().map(|s| (format!("/{}", s.name), s.description.clone()));
-        builtins.chain(skills).filter(|(c, _)| c.starts_with(text)).collect()
     }
 
     pub(super) fn submit(&mut self) {

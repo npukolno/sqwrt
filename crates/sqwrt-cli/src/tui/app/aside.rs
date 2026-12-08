@@ -13,16 +13,7 @@ impl App {
     pub(super) fn run_aside(&mut self, command: &str) {
         self.ran += 1;
         let call_id = format!("aside_{}", self.ran);
-        self.push(EntryKind::Tool {
-            call_id: call_id.clone(),
-            tool: "!".into(),
-            input: serde_json::json!({ "command": command }),
-            state: ToolState::Running,
-            output: String::new(),
-            open: true,
-            images: Vec::new(),
-            owner: None,
-        });
+        self.push(EntryKind::card(&call_id, "!", serde_json::json!({ "command": command }), ToolState::Running, None).opened());
         self.scroll = 0;
         let (bg, cwd, command) = (self.bg_tx.clone(), self.cwd.clone(), command.to_owned());
         tokio::spawn(async move {

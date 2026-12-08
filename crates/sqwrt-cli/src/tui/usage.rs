@@ -8,7 +8,7 @@ use ratatui::text::{Line, Span};
 use unicode_width::UnicodeWidthStr;
 
 use super::app::{Answer, App};
-use super::mascot::SPINNER;
+use super::mascot::spinner;
 use super::popup::{cut, dim};
 use super::screen::{Cell, DETAIL_LINES, Page, Row, Screen, Section, Target};
 use super::theme::{self, *};
@@ -53,7 +53,7 @@ pub fn limits(app: &App, width: usize) -> Page {
         .enumerate()
         .map(|(i, p)| {
             let (plan, rows, empty) = match &p.answer {
-                Answer::Asking => (p.plan.clone(), Vec::new(), format!("{} asking…", SPINNER[app.tick % SPINNER.len()])),
+                Answer::Asking => (p.plan.clone(), Vec::new(), format!("{} asking…", spinner(app.sqwrtik.tick))),
                 Answer::Told(u) => {
                     let rows = u
                         .limits

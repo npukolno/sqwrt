@@ -164,32 +164,14 @@ impl App {
                 self.tell_desktop(format!("allow {tool}? {}", crate::run::brief(&input)));
                 self.approval_choice = 0;
                 self.approval_reason = reason;
-                self.place(EntryKind::Tool {
-                    call_id,
-                    tool,
-                    input,
-                    state: ToolState::AwaitingApproval,
-                    output: String::new(),
-                    open: false,
-                    images: Vec::new(),
-                    owner,
-                })
+                self.place(EntryKind::card(call_id, tool, input, ToolState::AwaitingApproval, owner))
             }
             EventKind::ToolCallBegin { call_id, tool, input } => match self.owned_entry(owner.as_deref(), &call_id) {
                 Some(Entry { kind: EntryKind::Tool { state, .. }, rev }) => {
                     *state = ToolState::Running;
                     *rev += 1;
                 }
-                _ => self.place(EntryKind::Tool {
-                    call_id,
-                    tool,
-                    input,
-                    state: ToolState::Running,
-                    output: String::new(),
-                    open: false,
-                    images: Vec::new(),
-                    owner,
-                }),
+                _ => self.place(EntryKind::card(call_id, tool, input, ToolState::Running, owner)),
             },
             EventKind::ToolImages { call_id, images: got } => {
                 if let Some(Entry { kind: EntryKind::Tool { images, .. }, rev }) = self.owned_entry(owner.as_deref(), &call_id) {
@@ -204,16 +186,7 @@ impl App {
                         *output = out;
                         *rev += 1;
                     }
-                    _ => self.place(EntryKind::Tool {
-                        call_id: call_id.clone(),
-                        tool: "tool".into(),
-                        input: Value::Null,
-                        state: ToolState::Done { ok: !is_error },
-                        output: out,
-                        open: false,
-                        images: Vec::new(),
-                        owner: owner.clone(),
-                    }),
+                    _ => self.place(EntryKind::card(&call_id, "tool", Value::Null, ToolState::Done { ok: !is_error }, owner.clone()).printed(out)),
                 }
                 if owner.is_none() {
                     self.touch_owned(&call_id);
@@ -245,6 +218,12 @@ impl App {
     }
 
     pub fn on_event(&mut self, ev: Event) {
+        self.stamp += 1;
+        self.take_event(ev);
+        self.stamp += 1;
+    }
+
+    fn take_event(&mut self, ev: Event) {
         if self.session.as_ref().map(|s| s.id) != Some(ev.session) {
             if let EventKind::SessionStarted { parent: Some(p), call_id: Some(task) } = &ev.kind
                 && self.session.as_ref().is_some_and(|s| s.id == *p)
@@ -343,16 +322,7 @@ impl App {
                     _ => self.notice(text, Level::Info),
                 }
             }
-            EventKind::Compacting => self.push(EntryKind::Tool {
-                call_id: "compact".into(),
-                tool: "compacting context".into(),
-                input: Value::Null,
-                state: ToolState::Running,
-                output: String::new(),
-                open: false,
-                images: Vec::new(),
-                owner: None,
-            }),
+            EventKind::Compacting => self.push(EntryKind::card("compact", "compacting context", Value::Null, ToolState::Running, None)),
             EventKind::Compacted { summary } => {
                 if let Some(Entry { kind: EntryKind::Tool { call_id, tool, state, output, .. }, rev }) =
                     self.tool_entry("compact")
@@ -397,7 +367,7 @@ impl App {
                     if let Some(Mark { entry: Some(entry), text, .. }) = self.marks.iter().find(|m| m.id == id).cloned() {
                         self.entries.truncate(entry);
                         self.cache.truncate(entry);
-                        self.selection = None;
+                        self.pointer.selection = None;
                         self.scroll = 0;
                         // What was asked there is ready to be asked differently.
                         if self.input.is_empty() {

@@ -15,7 +15,7 @@ impl App {
             copy(&text);
         }
         self.toast(format!("copied the last reply · {} characters", text.chars().count()), Level::Info);
-        self.copied = Some(text);
+        self.pointer.copied = Some(text);
     }
 
     /// `/export [file]`: the conversation as Markdown, to a file in the

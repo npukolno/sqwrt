@@ -1,14 +1,16 @@
 //! The mouse: clicks, hover, the wheel, and selecting text in the transcript.
 
+use unicode_width::UnicodeWidthStr;
+
 use super::*;
 
 impl App {
     pub(super) fn hit_at(&self, x: u16, y: u16) -> Option<Hit> {
-        self.hits.iter().rev().find(|(r, _)| r.contains(Position { x, y })).map(|(_, h)| *h)
+        self.drawn.hits.iter().rev().find(|(r, _)| r.contains(Position { x, y })).map(|(_, h)| *h)
     }
 
     pub(super) fn on_mouse(&mut self, m: MouseEvent) {
-        let in_popup = self.popup.is_some_and(|r| r.contains(Position { x: m.column, y: m.row }));
+        let in_popup = self.drawn.popup.is_some_and(|r| r.contains(Position { x: m.column, y: m.row }));
         let popup_open = self.overlay.is_some();
         // Under a popup only the popup itself is live.
         let hit = self.hit_at(m.column, m.row).filter(|_| in_popup || !popup_open);
@@ -19,7 +21,7 @@ impl App {
         };
         if scroll != 0 {
             // What was selected scrolls away from under the highlight.
-            self.selection = None;
+            self.pointer.selection = None;
             match &mut self.overlay {
                 Some(Overlay::Models(p)) => {
                     let n = p.filtered().len();
@@ -63,17 +65,17 @@ impl App {
                 }
             }
             MouseEventKind::Down(MouseButton::Left) => {
-                self.selection = None;
+                self.pointer.selection = None;
                 if popup_open && !in_popup {
                     self.overlay = None;
                     return;
                 }
                 let at = Position { x: m.column, y: m.row };
-                if !popup_open && self.transcript.0.contains(at) {
+                if !popup_open && self.drawn.transcript.0.contains(at) {
                     // Pressing in the transcript may start a selection; the
                     // click it would be happens on release if nothing moved.
-                    self.selection = Some(Selection { anchor: (m.column, m.row), head: (m.column, m.row), dragged: false });
-                    self.pending_click = hit;
+                    self.pointer.selection = Some(Selection { anchor: (m.column, m.row), head: (m.column, m.row), dragged: false });
+                    self.pointer.pending_click = hit;
                     return;
                 }
                 if let Some(hit) = hit {
@@ -81,29 +83,29 @@ impl App {
                 }
             }
             MouseEventKind::Drag(MouseButton::Left) => {
-                let area = self.transcript.0;
-                if let Some(s) = &mut self.selection {
+                let area = self.drawn.transcript.0;
+                if let Some(s) = &mut self.pointer.selection {
                     let x = m.column.clamp(area.x, area.right().saturating_sub(1));
                     let y = m.row.clamp(area.y, area.bottom().saturating_sub(1));
                     s.head = (x, y);
                     s.dragged |= s.head != s.anchor;
                 }
             }
-            MouseEventKind::Up(MouseButton::Left) => match self.selection {
+            MouseEventKind::Up(MouseButton::Left) => match self.pointer.selection {
                 Some(s) if s.dragged => {
-                    self.pending_click = None;
-                    let text = s.text(&self.transcript);
+                    self.pointer.pending_click = None;
+                    let text = s.text(self.drawn.transcript.0, &self.transcript_rows());
                     if !text.trim().is_empty() {
                         if !cfg!(test) {
                             copy(&text);
                         }
                         self.toast("copied selection to clipboard", Level::Info);
-                        self.copied = Some(text);
+                        self.pointer.copied = Some(text);
                     }
                 }
                 Some(_) => {
-                    self.selection = None;
-                    if let Some(hit) = self.pending_click.take() {
+                    self.pointer.selection = None;
+                    if let Some(hit) = self.pointer.pending_click.take() {
                         self.click(hit);
                     }
                 }
@@ -111,6 +113,12 @@ impl App {
             },
             _ => {}
         }
+    }
+
+    /// The text of the transcript's rows as the last frame showed them.
+    fn transcript_rows(&self) -> Vec<String> {
+        let line = |&(i, j): &(usize, usize)| self.cache.get(i).and_then(|c| c.lines.get(j));
+        self.drawn.transcript.1.iter().map(|at| line(at).map(crate::tui::wrap::text_of).unwrap_or_default()).collect()
     }
 
     pub(super) fn click(&mut self, hit: Hit) {
@@ -195,7 +203,7 @@ impl App {
                     *rev += 1;
                 }
             }
-            Hit::Mascot => self.poked_at = Some(self.tick),
+            Hit::Mascot => self.sqwrtik.poked_at = Some(self.sqwrtik.tick),
             Hit::Mode => self.cycle_mode(),
             Hit::McpServer(i) => self.open_screen(Tab::Servers, |t| *t == Target::Server(i)),
             Hit::Fold(section) => self.fold(section),
@@ -236,7 +244,7 @@ impl Selection {
 
     /// The selected text of the transcript's rows, without the indent the
     /// transcript adds and without trailing blanks.
-    pub fn text(&self, (area, rows): &(Rect, Vec<String>)) -> String {
+    pub fn text(&self, area: Rect, rows: &[String]) -> String {
         let ((sx, sy), (ex, ey)) = self.ordered();
         let mut lines = Vec::new();
         for y in sy..=ey {
@@ -245,27 +253,50 @@ impl Selection {
             let to = if y == ey { (ex - area.x) as usize + 1 } else { usize::MAX };
             // The first row counts from its own column, so the indent below
             // is measured against where the text really starts.
-            let lead = " ".repeat(from.min(columns(row, 0, from).len()));
+            let lead = " ".repeat(columns(row, 0, from).width());
             lines.push(format!("{lead}{}", columns(row, from, to)).trim_end().to_owned());
         }
-        let indent = lines.iter().filter(|l| !l.is_empty()).map(|l| l.len() - l.trim_start().len()).min().unwrap_or(0);
+        // Spaces only, so that the indent is as many bytes as columns.
+        let indent = lines.iter().filter(|l| !l.is_empty()).map(|l| l.len() - l.trim_start_matches(' ').len()).min().unwrap_or(0);
         lines.iter().map(|l| l.get(indent..).unwrap_or("")).collect::<Vec<_>>().join("\n")
     }
 }
 
-/// The part of `s` between display columns `from` and `to`.
+/// The part of `s` between display columns `from` and `to`: what is
+/// wholly in them, so a wide character half in the selection is left out,
+/// and an accent goes with its letter.
 fn columns(s: &str, from: usize, to: usize) -> String {
-    use unicode_width::UnicodeWidthChar;
+    use unicode_segmentation::UnicodeSegmentation;
     let mut out = String::new();
     let mut col = 0;
-    for ch in s.chars() {
-        if col >= to {
+    for g in s.graphemes(true) {
+        let w = g.width();
+        if col + w > to {
             break;
         }
         if col >= from {
-            out.push(ch);
+            out.push_str(g);
         }
-        col += ch.width().unwrap_or(0);
+        col += w;
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn text(rows: &[&str], anchor: (u16, u16), head: (u16, u16)) -> String {
+        let rows: Vec<String> = rows.iter().map(|r| r.to_string()).collect();
+        Selection { anchor, head, dragged: true }.text(Rect { x: 0, y: 0, width: 20, height: 5 }, &rows)
+    }
+
+    #[test]
+    fn a_selection_copies_whole_characters_by_their_columns() {
+        // 日 takes columns 3 and 4, 本 5 and 6.
+        assert_eq!(text(&["   日本語テキスト"], (4, 0), (8, 0)), "本語", "half of one at the start is left out");
+        assert_eq!(text(&["   日本語テキスト"], (3, 0), (5, 0)), "日", "and at the end");
+        // The first row's indent is counted in columns, not bytes.
+        assert_eq!(text(&["日本 ab", "   cd"], (3, 0), (4, 1)), "ab\ncd");
+    }
 }

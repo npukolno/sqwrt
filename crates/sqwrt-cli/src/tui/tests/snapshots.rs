@@ -379,7 +379,7 @@ for line in sys.stdin:
     app.mcp.ready(std::time::Duration::from_secs(10)).await;
     app.on_tick();
     app.toast = None;
-    app.tick = 0;
+    app.sqwrtik.tick = 0;
 
     command(&mut app, "/mcp");
     check("mcp", &mut app);

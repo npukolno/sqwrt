@@ -33,6 +33,7 @@ use sqwrt_providers::{Discovered, ModelInfo, Store};
 use tokio::sync::mpsc::UnboundedSender;
 
 use clipboard::{clipboard_image, copy};
+use mention::Suggesting;
 pub use mouse::Selection;
 pub use sqwrt_tools::builtin::TodoStatus;
 pub use usage::{Answer, Plans};
@@ -41,6 +42,7 @@ use super::dialog::{self, EffortPicker, Palette, PaletteItem, Pick, Picker, Prov
 use super::input::Input;
 use super::keymap::{self, Action, Place};
 use super::mascot::{Clock, Fullness, Look, Mood, POKE_TICKS, Pace};
+use super::memo::Memo;
 use super::pictures::Pictures;
 use super::screen::{Screen, Tab, Target};
 use crate::agent::{self, StoreResolver};
@@ -89,6 +91,9 @@ const UNATTENDED: Duration = Duration::from_secs(60);
 const MODELS_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 /// How long Sqwrtik stays happy or sad after a turn ends.
 const MOOD_TTL: Duration = Duration::from_millis(2500);
+/// Ticks between the stamps that catch what changes by themselves: a
+/// second's worth.
+const STAMP_TICKS: usize = 12;
 
 /// Results of background work started by the UI.
 pub enum Bg {
@@ -121,6 +126,8 @@ pub enum Bg {
     Usage { provider: String, answers: Vec<(String, Result<Option<sqwrt_providers::Usage>, String>)> },
     /// What was done in every folder's sessions.
     Counted(crate::sessions::Activity),
+    /// The folder's files, for naming one with `@`.
+    Files(Vec<String>),
 }
 
 /// Something on screen the mouse can click, recorded by the view each frame.
@@ -218,6 +225,31 @@ pub enum EntryKind {
     Notice { text: String, level: Level, times: u32 },
 }
 
+impl EntryKind {
+    /// A tool's card as a call starts it: nothing it printed yet, closed,
+    /// no pictures; `owner` is the task of the subagent that made it.
+    pub fn card(call_id: impl Into<String>, tool: impl Into<String>, input: Value, state: ToolState, owner: Option<String>) -> Self {
+        let (call_id, tool) = (call_id.into(), tool.into());
+        EntryKind::Tool { call_id, tool, input, state, output: String::new(), open: false, images: Vec::new(), owner }
+    }
+
+    /// The card with what the tool printed.
+    pub fn printed(mut self, text: impl Into<String>) -> Self {
+        if let EntryKind::Tool { output, .. } = &mut self {
+            *output = text.into();
+        }
+        self
+    }
+
+    /// The card opened, its output in full.
+    pub fn opened(mut self) -> Self {
+        if let EntryKind::Tool { open, .. } = &mut self {
+            *open = true;
+        }
+        self
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ToolState {
     AwaitingApproval,
@@ -300,14 +332,26 @@ pub struct Outline {
 
 #[derive(Default)]
 pub struct Cached {
+    /// Whether the lines were made at all: a card folded away has none.
+    pub drawn: bool,
     pub rev: u64,
     pub width: usize,
     pub expand: bool,
+    pub around: Around,
     pub lines: Vec<Line<'static>>,
     /// Pictures that go over blank lines left for them.
     pub pictures: Vec<Placed>,
     /// Lines that answer a click, by their number.
     pub links: Vec<(usize, Hit)>,
+}
+
+/// What a tool card's lines show of the cards around it: for a subagent's
+/// card whether its task has finished and is open, for a task's card how
+/// many calls its subagent made.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub struct Around {
+    pub task: (bool, bool),
+    pub uses: usize,
 }
 
 /// Where a picture of an entry goes among its lines.
@@ -318,6 +362,53 @@ pub struct Placed {
     /// Which of the entry's pictures it is.
     pub image: usize,
     pub size: Size,
+}
+
+/// What a frame writes down of where it put things, for the mouse and the
+/// keys that act on what is on screen, and what it is asked to do next.
+#[derive(Default)]
+pub struct Drawn {
+    /// Clickable areas of the last frame, topmost last.
+    pub hits: Vec<(Rect, Hit)>,
+    /// Where the open popup was drawn.
+    pub popup: Option<Rect>,
+    /// Where the transcript was drawn and what each of its rows is, for
+    /// selecting: an entry and a line of it in `cache`, or a blank between.
+    pub transcript: (Rect, Vec<(usize, usize)>),
+    /// Where the transcript's lines were at the last frame.
+    pub outline: Outline,
+    /// The terminal's width at the last frame.
+    pub width: u16,
+    /// An entry the next frame is to scroll to.
+    pub goto: Option<usize>,
+}
+
+/// Selecting in the transcript with the mouse.
+#[derive(Default)]
+pub struct Pointer {
+    /// Text being selected with the mouse in the transcript.
+    pub selection: Option<Selection>,
+    /// A click in the transcript waits for the release: a drag selects instead.
+    pending_click: Option<Hit>,
+    /// What the last selection (or `/copy`) copied.
+    pub copied: Option<String>,
+}
+
+/// Sqwrtik's clock, and what his moods began with.
+pub struct Sqwrtik {
+    pub tick: usize,
+    /// Happy or sad for a moment after a turn ends.
+    mood_flash: Option<(Mood, Instant)>,
+    /// The mood Sqwrtik is in and the tick it began, for his animations.
+    mood_start: (Mood, usize),
+    /// The tick he was last clicked.
+    poked_at: Option<usize>,
+}
+
+impl Default for Sqwrtik {
+    fn default() -> Self {
+        Self { tick: 0, mood_flash: None, mood_start: (Mood::Idle, 0), poked_at: None }
+    }
 }
 
 pub struct App {
@@ -343,18 +434,13 @@ pub struct App {
 
     pub turns_pending: usize,
     pub turn_started: Option<Instant>,
-    /// Happy or sad for a moment after a turn ends.
-    mood_flash: Option<(Mood, Instant)>,
-    /// The mood Sqwrtik is in and the tick it began, for his animations.
-    mood_start: (Mood, usize),
-    /// The tick he was last clicked.
-    poked_at: Option<usize>,
 
     /// Visual lines scrolled up from the bottom; 0 follows new output.
     pub scroll: usize,
     pub expand_tools: bool,
-    pub tick: usize,
     pub quit: bool,
+    /// Sqwrtik's clock and moods.
+    pub sqwrtik: Sqwrtik,
 
     pub has_providers: bool,
     /// Skills visible from this folder, for `/name` and the skills popup.
@@ -379,6 +465,8 @@ pub struct App {
     pub approval_reason: Option<String>,
     /// The highlighted button of the approval panel.
     pub approval_choice: usize,
+    /// What the approval panel shows of the call, for a stamp and a width.
+    pub asking: Memo<(u64, u16), std::rc::Rc<[String]>>,
     /// The highlighted row of the command suggestions.
     pub command_choice: usize,
     /// A ChatGPT sign-in in flight and where a pasted address goes.
@@ -401,18 +489,10 @@ pub struct App {
     /// What `spent` cost in USD, when the models' lists gave prices; each
     /// response is priced at the model it came from.
     pub cost: Option<f64>,
-    /// Clickable areas of the last frame, topmost last.
-    pub hits: Vec<(Rect, Hit)>,
-    /// Where the open popup was drawn.
-    pub popup: Option<Rect>,
-    /// Where the transcript was drawn and the text of its rows, for selecting.
-    pub transcript: (Rect, Vec<String>),
-    /// Text being selected with the mouse in the transcript.
-    pub selection: Option<Selection>,
-    /// A click in the transcript waits for the release: a drag selects instead.
-    pending_click: Option<Hit>,
-    /// What the last selection copied.
-    pub copied: Option<String>,
+    /// Where the last frame put things, for the mouse and the keys.
+    pub drawn: Drawn,
+    /// What the mouse is doing in the transcript.
+    pub pointer: Pointer,
     /// The side panel as ctrl+b last set it for this run; None follows the
     /// terminal's width.
     pub side: Option<bool>,
@@ -431,6 +511,11 @@ pub struct App {
     pub branch: Option<String>,
     /// The folder's files, for naming one with `@`, and when they were listed.
     files: Option<(Instant, Vec<String>)>,
+    /// They are being listed, away from the keys.
+    listing: bool,
+    /// What the panel under the prompt suggests, for the frames and keys
+    /// that ask until the prompt or the app changes.
+    suggested: Memo<Suggesting, Vec<(String, String)>>,
     /// What `!commands` printed since the last prompt, to go with the next.
     asides: Vec<String>,
     /// How many `!commands` were run, to tell their cards apart.
@@ -443,18 +528,17 @@ pub struct App {
     /// ctrl+g asked for the prompt to be written in the editor, which
     /// takes the terminal: the event loop's to do.
     pub wants_editor: bool,
-    /// An entry the next frame is to scroll to.
-    pub goto: Option<usize>,
     /// The search over the transcript, while it is open.
     pub find: Option<Find>,
-    /// Where the transcript's lines were at the last frame.
-    pub outline: Outline,
-    /// The terminal's width at the last frame.
-    pub width: u16,
     /// When the current session began, for its title until the first prompt.
     pub started: SystemTime,
     /// The name the model gave the current session, once it has.
     named: Option<String>,
+    /// Bumped by whatever may change what the app shows: every terminal
+    /// event, core event and background result, and about once a second
+    /// for what changes by itself (files, the clock). What is built from
+    /// the app is kept as long as the stamp stays.
+    pub stamp: u64,
 }
 
 impl App {
@@ -491,13 +575,10 @@ impl App {
             toast: None,
             turns_pending: 0,
             turn_started: None,
-            mood_flash: None,
-            mood_start: (Mood::Idle, 0),
-            poked_at: None,
             scroll: 0,
             expand_tools: false,
-            tick: 0,
             quit: false,
+            sqwrtik: Sqwrtik::default(),
             has_providers: false,
             skills: Vec::new(),
             agents: Vec::new(),
@@ -510,13 +591,10 @@ impl App {
             yolo,
             approval_reason: None,
             approval_choice: 0,
+            asking: Memo::default(),
             command_choice: 0,
-            hits: Vec::new(),
-            popup: None,
-            transcript: (Rect::default(), Vec::new()),
-            selection: None,
-            pending_click: None,
-            copied: None,
+            drawn: Drawn::default(),
+            pointer: Pointer::default(),
             context: None,
             spent: Tokens::default(),
             limits: None,
@@ -534,17 +612,17 @@ impl App {
             recent: Vec::new(),
             branch: None,
             files: None,
+            listing: false,
+            suggested: Memo::default(),
             asides: Vec::new(),
             ran: 0,
             focused: None,
             notify: None,
             wants_editor: false,
-            goto: None,
             find: None,
-            outline: Outline::default(),
-            width: 0,
             started: SystemTime::now(),
             named: None,
+            stamp: 0,
         };
 
         app.look_around();
@@ -624,7 +702,7 @@ impl App {
         } else if self.busy() {
             Mood::Thinking
         } else {
-            match self.mood_flash {
+            match self.sqwrtik.mood_flash {
                 Some((mood, at)) if at.elapsed() < MOOD_TTL => mood,
                 _ => Mood::Idle,
             }
@@ -694,9 +772,9 @@ impl App {
 
     /// Show or hide the side panel for the rest of the run.
     fn toggle_side(&mut self) {
-        let show = !super::side::shown(self.side, self.width);
+        let show = !super::side::shown(self.side, self.drawn.width);
         self.side = Some(show);
-        if show && !super::side::shown(self.side, self.width) {
+        if show && !super::side::shown(self.side, self.drawn.width) {
             self.toast("too narrow for the side panel", Level::Info);
         }
     }
@@ -711,16 +789,16 @@ impl App {
     }
 
     fn flash(&mut self, mood: Mood) {
-        self.mood_flash = Some((mood, Instant::now()));
-        self.mood_start = (mood, self.tick);
+        self.sqwrtik.mood_flash = Some((mood, Instant::now()));
+        self.sqwrtik.mood_start = (mood, self.sqwrtik.tick);
     }
 
     /// Where Sqwrtik's animations are.
     pub fn mascot_clock(&self) -> Clock {
-        let (mood, start) = self.mood_start;
-        let since = if mood == self.mood() { self.tick.wrapping_sub(start) } else { 0 };
-        let poked = self.poked_at.map(|p| self.tick.wrapping_sub(p)).filter(|p| *p < POKE_TICKS);
-        Clock { tick: self.tick, since, poked }
+        let (mood, start) = self.sqwrtik.mood_start;
+        let since = if mood == self.mood() { self.sqwrtik.tick.wrapping_sub(start) } else { 0 };
+        let poked = self.sqwrtik.poked_at.map(|p| self.sqwrtik.tick.wrapping_sub(p)).filter(|p| *p < POKE_TICKS);
+        Clock { tick: self.sqwrtik.tick, since, poked }
     }
 
     pub fn toast(&mut self, text: impl Into<String>, level: Level) {
@@ -729,10 +807,13 @@ impl App {
 
     /// Sqwrtik is always alive, so every tick redraws; ratatui only sends the cells that changed.
     pub fn on_tick(&mut self) -> bool {
-        self.tick = self.tick.wrapping_add(1);
+        self.sqwrtik.tick = self.sqwrtik.tick.wrapping_add(1);
+        if self.sqwrtik.tick.is_multiple_of(STAMP_TICKS) {
+            self.stamp += 1;
+        }
         let mood = self.mood();
-        if mood != self.mood_start.0 {
-            self.mood_start = (mood, self.tick);
+        if mood != self.sqwrtik.mood_start.0 {
+            self.sqwrtik.mood_start = (mood, self.sqwrtik.tick);
         }
         if self.toast.as_ref().is_some_and(|t| t.at.elapsed() > TOAST_TTL) {
             self.toast = None;

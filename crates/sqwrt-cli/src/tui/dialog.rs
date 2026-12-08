@@ -3,12 +3,14 @@
 //! Rendering lives in `popup`, the actions that touch the store in `app`.
 
 use std::collections::BTreeMap;
+use std::rc::Rc;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use sqwrt_llm::Effort;
 use sqwrt_protocol::SessionId;
 use sqwrt_providers::{CATALOG, Preset, ProviderConfig, Secret, Store, Strategy};
 
+use super::memo::Memo;
 use crate::providers::mask_key;
 
 // ── forms ───────────────────────────────────────────────────────────────
@@ -378,20 +380,27 @@ pub fn edit_query(query: &mut String, key: KeyEvent) -> bool {
 pub struct Picker {
     pub query: String,
     /// `provider/model` and its display name, grouped by provider.
-    pub items: Vec<(String, Option<String>)>,
+    items: Vec<(String, Option<String>)>,
+    /// Each item's id and name in lower case, what the query is looked for in.
+    hay: Vec<String>,
     pub selected: usize,
+    /// The items the query found last, by index.
+    found: Memo<String, Rc<[usize]>>,
 }
 
 impl Picker {
+    pub fn new(items: Vec<(String, Option<String>)>, selected: usize) -> Self {
+        let hay = items.iter().map(|(id, name)| format!("{id} {}", name.as_deref().unwrap_or_default()).to_lowercase()).collect();
+        Self { query: String::new(), items, hay, selected, found: Memo::default() }
+    }
+
+    /// The items that have every word of the query in them, in their order.
     pub fn filtered(&self) -> Vec<&(String, Option<String>)> {
-        let terms: Vec<String> = self.query.to_lowercase().split_whitespace().map(str::to_owned).collect();
-        self.items
-            .iter()
-            .filter(|(id, name)| {
-                let hay = format!("{id} {}", name.as_deref().unwrap_or_default()).to_lowercase();
-                terms.iter().all(|t| hay.contains(t.as_str()))
-            })
-            .collect()
+        let found = self.found.get(self.query.clone(), || {
+            let terms: Vec<String> = self.query.to_lowercase().split_whitespace().map(str::to_owned).collect();
+            (0..self.items.len()).filter(|i| terms.iter().all(|t| self.hay[*i].contains(t.as_str()))).collect()
+        });
+        found.iter().map(|i| &self.items[*i]).collect()
     }
 }
 
@@ -417,33 +426,40 @@ pub struct PaletteItem {
 /// One box to find anything in: commands, skills, models, sessions.
 pub struct Palette {
     pub query: String,
-    pub items: Vec<PaletteItem>,
+    items: Vec<PaletteItem>,
+    /// What is said about each item, in lower case.
+    notes: Vec<String>,
     pub selected: usize,
+    /// The items the query found last, by index, the closest first.
+    found: Memo<String, Rc<[usize]>>,
 }
 
 impl Palette {
+    pub fn new(items: Vec<PaletteItem>) -> Self {
+        let notes = items.iter().map(|item| item.note.to_lowercase()).collect();
+        Self { query: String::new(), items, notes, selected: 0, found: Memo::default() }
+    }
+
     /// The items the query finds, the closest first; all of them, in the
     /// order they came, when nothing is typed.
     pub fn matches(&self) -> Vec<&PaletteItem> {
-        if self.query.trim().is_empty() {
-            return self.items.iter().collect();
-        }
-        let words: Vec<String> = self.query.to_lowercase().split_whitespace().map(str::to_owned).collect();
-        let mut found: Vec<(i32, &PaletteItem)> = self
-            .items
-            .iter()
-            .filter_map(|item| {
-                // A name is found by its letters; what is said about it
-                // only by whole words of it, and counts for less.
-                let said = || {
-                    let note = item.note.to_lowercase();
-                    words.iter().all(|w| note.contains(w.as_str())).then_some(0)
-                };
-                Some((fuzzy(&self.query, &item.label).map(|s| s + 20).or_else(said)?, item))
-            })
-            .collect();
-        found.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
-        found.into_iter().map(|(_, item)| item).collect()
+        let found = self.found.get(self.query.clone(), || {
+            if self.query.trim().is_empty() {
+                return (0..self.items.len()).collect();
+            }
+            let words: Vec<String> = self.query.to_lowercase().split_whitespace().map(str::to_owned).collect();
+            let mut found: Vec<(i32, usize)> = (0..self.items.len())
+                .filter_map(|i| {
+                    // A name is found by its letters; what is said about it
+                    // only by whole words of it, and counts for less.
+                    let said = || words.iter().all(|w| self.notes[i].contains(w.as_str())).then_some(0);
+                    Some((fuzzy(&self.query, &self.items[i].label).map(|s| s + 20).or_else(said)?, i))
+                })
+                .collect();
+            found.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
+            found.into_iter().map(|(_, i)| i).collect()
+        });
+        found.iter().map(|i| &self.items[*i]).collect()
     }
 }
 
@@ -498,16 +514,12 @@ mod tests {
     #[test]
     fn the_palette_finds_letters_in_order_and_ranks_names_first() {
         let item = |kind, label: &str, note: &str| PaletteItem { kind, label: label.into(), note: note.into(), pick: Pick::Command(label.into()) };
-        let mut p = Palette {
-            query: String::new(),
-            items: vec![
-                item("command", "/model", "switch model"),
-                item("command", "/memory", "instructions and remembered facts"),
-                item("command", "/compact", "summarize the conversation to free context"),
-                item("model", "or/claude", "Claude"),
-            ],
-            selected: 0,
-        };
+        let mut p = Palette::new(vec![
+            item("command", "/model", "switch model"),
+            item("command", "/memory", "instructions and remembered facts"),
+            item("command", "/compact", "summarize the conversation to free context"),
+            item("model", "or/claude", "Claude"),
+        ]);
         let labels = |p: &Palette| p.matches().iter().map(|i| i.label.clone()).collect::<Vec<_>>();
         assert_eq!(labels(&p).len(), 4, "everything, in order, while nothing is typed");
         p.query = "mo".into();

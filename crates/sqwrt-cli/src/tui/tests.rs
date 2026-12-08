@@ -45,6 +45,16 @@ fn store_at(dir: std::path::PathBuf, providers: &[(&str, &[&str], &[&str])]) -> 
     store
 }
 
+/// A store with `providers` whose default model is `model`, so a session
+/// starts with the app.
+fn store_using(providers: &[(&str, &[&str], &[&str])], model: &str) -> Store {
+    let store = store(providers);
+    let mut config = store.load_config().unwrap();
+    config.default_model = Some(model.into());
+    store.save_config(&config).unwrap();
+    store
+}
+
 fn rand_suffix() -> u64 {
     use std::sync::atomic::{AtomicU64, Ordering};
     static N: AtomicU64 = AtomicU64::new(0);
@@ -104,8 +114,14 @@ fn on_screen(app: &App) -> Option<(Tab, usize)> {
     }
 }
 
+/// A bash call that waits for the user's answer.
+fn asks(app: &mut App, command: &str) {
+    let kind = EntryKind::card("c1", "bash", serde_json::json!({ "command": command }), ToolState::AwaitingApproval, None);
+    app.entries.push(Entry { kind, rev: 0 });
+}
+
 fn hit_spot(app: &App, want: Hit) -> (u16, u16) {
-    let (r, _) = app.hits.iter().rev().find(|(_, h)| *h == want).expect("hit drawn");
+    let (r, _) = app.drawn.hits.iter().rev().find(|(_, h)| *h == want).expect("hit drawn");
     (r.x, r.y)
 }
 
@@ -189,19 +205,7 @@ async fn add_provider_form_and_model_popup() {
 #[tokio::test]
 async fn approval_buttons_by_keys_and_mouse() {
     let mut app = app(store(&[]));
-    app.entries.push(Entry {
-        kind: EntryKind::Tool {
-            call_id: "c1".into(),
-            tool: "bash".into(),
-            input: serde_json::json!({ "command": "pwd && ls -la" }),
-            state: ToolState::AwaitingApproval,
-            output: String::new(),
-            open: false,
-            images: Vec::new(),
-            owner: None,
-        },
-        rev: 0,
-    });
+    asks(&mut app, "pwd && ls -la");
     let s = screen(&mut app);
     println!("{s}");
     assert!(s.contains(" Allow    Always allow bash    Deny "));
@@ -272,10 +276,7 @@ async fn clicking_sqwrtik_squishes_him() {
 async fn usage_meters_each_signed_in_plan_and_asks_again_on_r() {
     use sqwrt_providers::{Limit, Usage};
 
-    let store = store(&[("openrouter", &["default"], &["claude"])]);
-    let mut config = store.load_config().unwrap();
-    config.default_model = Some("openrouter/claude".into());
-    store.save_config(&config).unwrap();
+    let store = store_using(&[("openrouter", &["default"], &["claude"])], "openrouter/claude");
     let mut app = app(store);
     typed(&mut app, "/usage");
     key(&mut app, KeyCode::Enter);
@@ -355,10 +356,7 @@ async fn resume_lists_this_folders_sessions_and_replays_one() {
     use sqwrt_core::Journal;
     use sqwrt_llm::{ContentBlock, Message, Role};
 
-    let store = store(&[("openrouter", &["default"], &["claude"])]);
-    let mut config = store.load_config().unwrap();
-    config.default_model = Some("openrouter/claude".into());
-    store.save_config(&config).unwrap();
+    let store = store_using(&[("openrouter", &["default"], &["claude"])], "openrouter/claude");
 
     let cwd = std::env::current_dir().unwrap();
     let saved = crate::agent::sessions(&store, &cwd);
@@ -430,19 +428,7 @@ async fn shift_tab_cycles_permission_modes() {
     assert_eq!(yolo.mode, Mode::Default);
 
     // Auto mode's reason shows in the approval panel.
-    app.entries.push(Entry {
-        kind: EntryKind::Tool {
-            call_id: "c1".into(),
-            tool: "bash".into(),
-            input: serde_json::json!({ "command": "rm -rf build" }),
-            state: ToolState::AwaitingApproval,
-            output: String::new(),
-            open: false,
-            images: Vec::new(),
-            owner: None,
-        },
-        rev: 0,
-    });
+    asks(&mut app, "rm -rf build");
     app.approval_reason = Some("rm -r".into());
     let s = screen(&mut app);
     println!("{s}");
@@ -474,6 +460,33 @@ async fn hash_remembers_and_memory_popup_forgets() {
     assert!(on_screen(&app).is_some(), "the screen stays open");
     let left: Vec<String> = app.memories().into_iter().map(|(_, m)| m).collect();
     assert_eq!(left, ["run tests with DOCKER=1"]);
+    assert!(!screen(&mut app).contains("answer in Russian"), "the page forgot it too");
+}
+
+#[tokio::test]
+async fn a_page_is_built_once_until_something_changes() {
+    let mut app = app(store(&[]));
+    typed(&mut app, "/memory");
+    key(&mut app, KeyCode::Enter);
+    let page = |app: &App| match &app.overlay {
+        Some(Overlay::Screen(s)) => super::tabs::page(app, s, s.width.get()),
+        _ => panic!("the screen is open"),
+    };
+    screen(&mut app);
+    let first = page(&app);
+    screen(&mut app);
+    assert!(std::rc::Rc::ptr_eq(&first, &page(&app)), "a frame with nothing new reads no files");
+
+    // What changes on disk behind the app's back shows within a second.
+    app.context().remember(crate::context::Scope::Project, "written elsewhere").unwrap();
+    (0..12).for_each(|_| {
+        app.on_tick();
+    });
+    assert!(screen(&mut app).contains("written elsewhere"));
+    // And whatever a key does at once.
+    let before = page(&app);
+    key(&mut app, KeyCode::Down);
+    assert!(!std::rc::Rc::ptr_eq(&before, &page(&app)));
 }
 
 #[tokio::test]
@@ -528,10 +541,7 @@ async fn skills_show_up_as_commands_and_run_with_their_instructions() {
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("SKILL.md"), "---\nname: review\ndescription: Review the current diff\n---\nRun git diff and look for bugs.\n").unwrap();
 
-    let store = store(&[("openrouter", &["default"], &["claude"])]);
-    let mut config = store.load_config().unwrap();
-    config.default_model = Some("openrouter/claude".into());
-    store.save_config(&config).unwrap();
+    let store = store_using(&[("openrouter", &["default"], &["claude"])], "openrouter/claude");
     let mut app = app(store);
     app.skills = vec![Skill { name: "review".into(), description: "Review the current diff".into(), dir: dir.clone(), source: "project" }];
 
@@ -791,10 +801,7 @@ async fn mcp_popup_holds_a_projects_servers_until_trusted() {
 async fn rewind_goes_back_to_before_a_prompt_and_can_be_undone() {
     use sqwrt_protocol::{Event as CoreEvent, EventKind};
 
-    let store = store(&[("or", &["default"], &["claude"])]);
-    let mut config = store.load_config().unwrap();
-    config.default_model = Some("or/claude".into());
-    store.save_config(&config).unwrap();
+    let store = store_using(&[("or", &["default"], &["claude"])], "or/claude");
     let mut app = app(store);
     let session = app.session_id().unwrap();
     let ev = |app: &mut App, kind| app.on_event(CoreEvent { session, kind });
@@ -873,10 +880,7 @@ async fn switching_models_mid_conversation_says_what_it_costs() {
 async fn compaction_shows_as_a_card_and_context_fills_the_status() {
     use sqwrt_protocol::{Event, EventKind};
 
-    let store = store(&[("openrouter", &["default"], &["claude"])]);
-    let mut config = store.load_config().unwrap();
-    config.default_model = Some("openrouter/claude".into());
-    store.save_config(&config).unwrap();
+    let store = store_using(&[("openrouter", &["default"], &["claude"])], "openrouter/claude");
     let mut app = app(store);
     let session = app.session_id().expect("a session");
     let ev = |app: &mut App, kind| app.on_event(Event { session, kind });
@@ -936,10 +940,7 @@ async fn subagent_calls_hang_under_their_task_and_fold_when_done() {
     use serde_json::json;
     use sqwrt_protocol::{Event, EventKind, SessionId};
 
-    let store = store(&[("openrouter", &["default"], &["claude"])]);
-    let mut config = store.load_config().unwrap();
-    config.default_model = Some("openrouter/claude".into());
-    store.save_config(&config).unwrap();
+    let store = store_using(&[("openrouter", &["default"], &["claude"])], "openrouter/claude");
     let mut app = app(store);
     let main = app.session_id().unwrap();
     let child = SessionId::new();
@@ -977,6 +978,29 @@ async fn subagent_calls_hang_under_their_task_and_fold_when_done() {
     let (x, y) = hit_spot(&app, Hit::Tool(1));
     click(&mut app, x, y);
     assert!(screen(&mut app).contains("⎿ ✓ grep  login"), "opening the task shows its calls again");
+}
+
+#[tokio::test]
+async fn a_subagents_calls_fold_when_a_cancel_ends_its_task() {
+    use serde_json::json;
+    use sqwrt_protocol::{Event, EventKind, SessionId};
+
+    let store = store_using(&[("openrouter", &["default"], &["claude"])], "openrouter/claude");
+    let mut app = app(store);
+    let main = app.session_id().unwrap();
+    let child = SessionId::new();
+    let ev = |app: &mut App, session, kind| app.on_event(Event { session, kind });
+    let task = json!({ "description": "find auth", "prompt": "where is auth?", "subagent_type": "explore" });
+    ev(&mut app, main, EventKind::ToolCallBegin { call_id: "t1".into(), tool: "task".into(), input: task });
+    ev(&mut app, child, EventKind::SessionStarted { parent: Some(main), call_id: Some("t1".into()) });
+    ev(&mut app, child, EventKind::ToolCallBegin { call_id: "x".into(), tool: "grep".into(), input: json!({ "pattern": "login" }) });
+    ev(&mut app, child, EventKind::ToolCallEnd { call_id: "x".into(), output: "src/auth.rs:3".into(), is_error: false });
+    assert!(screen(&mut app).contains("⎿ ✓ grep  login"));
+
+    // The turn's end cuts the task off without a word to its calls' cards.
+    ev(&mut app, main, EventKind::TurnAborted { reason: "interrupted".into() });
+    let s = screen(&mut app);
+    assert!(s.contains("explore · find auth  1 tool use") && !s.contains("grep  login"), "folded with the task:\n{s}");
 }
 
 #[tokio::test]
@@ -1208,10 +1232,7 @@ async fn effort_slider_sets_and_keeps_the_effort_per_model() {
 async fn running_tools_say_esc_cancels_and_ended_turns_say_why() {
     use sqwrt_protocol::{Event, EventKind};
 
-    let store = store(&[("antigravity", &["me@gmail.com"], &["gemini-4"])]);
-    let mut config = store.load_config().unwrap();
-    config.default_model = Some("antigravity/gemini-4".into());
-    store.save_config(&config).unwrap();
+    let store = store_using(&[("antigravity", &["me@gmail.com"], &["gemini-4"])], "antigravity/gemini-4");
     let mut app = app(store);
     let session = app.session_id().expect("a session");
     let ev = |app: &mut App, kind| app.on_event(Event { session, kind });
@@ -1247,10 +1268,7 @@ async fn running_tools_say_esc_cancels_and_ended_turns_say_why() {
 async fn dragging_over_the_transcript_selects_and_copies() {
     use sqwrt_protocol::{Event as CoreEvent, EventKind};
 
-    let store = store(&[("or", &["default"], &["claude"])]);
-    let mut config = store.load_config().unwrap();
-    config.default_model = Some("or/claude".into());
-    store.save_config(&config).unwrap();
+    let store = store_using(&[("or", &["default"], &["claude"])], "or/claude");
     let mut app = app(store);
     let session = app.session_id().unwrap();
     typed(&mut app, "hi");
@@ -1265,9 +1283,9 @@ async fn dragging_over_the_transcript_selects_and_copies() {
     mouse(&mut app, MouseEventKind::Down(MouseButton::Left), x, y);
     mouse(&mut app, MouseEventKind::Drag(MouseButton::Left), x + 5, y + 1);
     screen(&mut app);
-    assert!(app.selection.unwrap().covers(x + 3, y), "the drag is highlighted");
+    assert!(app.pointer.selection.unwrap().covers(x + 3, y), "the drag is highlighted");
     mouse(&mut app, MouseEventKind::Up(MouseButton::Left), x + 5, y + 1);
-    assert_eq!(app.copied.as_deref(), Some("first line\nsecond"));
+    assert_eq!(app.pointer.copied.as_deref(), Some("first line\nsecond"));
     let s = screen(&mut app);
     println!("{s}");
     let rows: Vec<&str> = s.lines().collect();
@@ -1276,7 +1294,7 @@ async fn dragging_over_the_transcript_selects_and_copies() {
 
     // A press and release in place is still a click, and clears the selection.
     click(&mut app, x, y);
-    assert!(app.selection.is_none());
+    assert!(app.pointer.selection.is_none());
 }
 
 #[tokio::test]
@@ -1321,10 +1339,7 @@ async fn the_status_line_names_the_plan_and_the_account_that_pays() {
 async fn a_retry_drops_the_broken_text_and_tokens_add_up() {
     use sqwrt_protocol::{Event as CoreEvent, EventKind, SessionId, Tokens};
 
-    let store = store(&[("or", &["default"], &["claude"])]);
-    let mut config = store.load_config().unwrap();
-    config.default_model = Some("or/claude".into());
-    store.save_config(&config).unwrap();
+    let store = store_using(&[("or", &["default"], &["claude"])], "or/claude");
     let mut app = app(store);
     let main = app.session_id().unwrap();
     let ev = |app: &mut App, session, kind| app.on_event(CoreEvent { session, kind });
@@ -1405,10 +1420,7 @@ async fn a_todo_list_draws_as_a_checklist_and_the_latest_one_counts() {
     use serde_json::json;
     use sqwrt_protocol::{Event, EventKind, SessionId};
 
-    let store = store(&[("openrouter", &["default"], &["claude"])]);
-    let mut config = store.load_config().unwrap();
-    config.default_model = Some("openrouter/claude".into());
-    store.save_config(&config).unwrap();
+    let store = store_using(&[("openrouter", &["default"], &["claude"])], "openrouter/claude");
     let mut app = app(store);
     let main = app.session_id().unwrap();
     let ev = |app: &mut App, session, kind| app.on_event(Event { session, kind });
@@ -1450,10 +1462,7 @@ async fn a_todo_list_draws_as_a_checklist_and_the_latest_one_counts() {
 
 /// An app with a model chosen, so it has a session to send events from.
 fn app_with_model() -> (App, sqwrt_protocol::SessionId) {
-    let store = store(&[("or", &["default"], &["claude"])]);
-    let mut config = store.load_config().unwrap();
-    config.default_model = Some("or/claude".into());
-    store.save_config(&config).unwrap();
+    let store = store_using(&[("or", &["default"], &["claude"])], "or/claude");
     let app = app(store);
     let session = app.session_id().unwrap();
     (app, session)
@@ -1491,10 +1500,10 @@ async fn the_side_panel_shows_on_wide_terminals_and_ctrl_b_toggles_it() {
     mouse(&mut app, MouseEventKind::Down(MouseButton::Left), x, y);
     mouse(&mut app, MouseEventKind::Drag(MouseButton::Left), 139, y + 1);
     mouse(&mut app, MouseEventKind::Up(MouseButton::Left), 139, y + 1);
-    assert_eq!(app.copied.as_deref(), Some("first line\nsecond line"));
+    assert_eq!(app.pointer.copied.as_deref(), Some("first line\nsecond line"));
 
     // The panel's model row opens the model picker like the status line's.
-    let (x, y) = app.hits.iter().find(|(r, h)| *h == Hit::Model && r.x > panel_x as u16).map(|(r, _)| (r.x, r.y)).unwrap();
+    let (x, y) = app.drawn.hits.iter().find(|(r, h)| *h == Hit::Model && r.x > panel_x as u16).map(|(r, _)| (r.x, r.y)).unwrap();
     let ctrl_b = |app: &mut App| app.on_terminal(Event::Key(KeyEvent::new(KeyCode::Char('b'), KeyModifiers::CONTROL)));
     click(&mut app, x, y);
     assert!(app.overlay.is_some());
@@ -1572,8 +1581,8 @@ for line in sys.stdin:
     let s = screen_sized(&mut app, 140, 40);
     assert!(s.contains("sqwrt-no-such-server"), "the popup shows the failed one:\n{s}");
     // Under the popup the panel takes no clicks: this one only closes it.
-    let (x, y) = app.hits.iter().find(|(_, h)| *h == Hit::McpServer(0)).map(|(r, _)| (r.right() - 1, r.y)).unwrap();
-    assert!(!app.popup.unwrap().contains(ratatui::layout::Position { x, y }));
+    let (x, y) = app.drawn.hits.iter().find(|(_, h)| *h == Hit::McpServer(0)).map(|(r, _)| (r.right() - 1, r.y)).unwrap();
+    assert!(!app.drawn.popup.unwrap().contains(ratatui::layout::Position { x, y }));
     click(&mut app, x, y);
     assert!(app.overlay.is_none());
 
@@ -1599,7 +1608,7 @@ async fn sqwrtik_fills_out_with_the_context_and_slims_after_compaction() {
     let (mut app, session) = app_with_model();
     let drawn = |app: &mut App, used| {
         app.on_event(CoreEvent { session, kind: EventKind::Usage { used, window: 100_000 } });
-        app.tick = 10; // between blinks
+        app.sqwrtik.tick = 10; // between blinks
         sqwrtik(&screen(app))
     };
     let stages = [10_000, 50_000, 70_000, 90_000].map(|used| drawn(&mut app, used));
@@ -1648,7 +1657,7 @@ async fn sqwrtik_follows_when_the_header_scrolls_away() {
     for i in 0..40 {
         app.entries.push(Entry { kind: EntryKind::Assistant(format!("line {i}")), rev: 0 });
     }
-    app.tick = 10;
+    app.sqwrtik.tick = 10;
     let s = screen(&mut app);
     println!("{s}");
     let status = s.lines().last().unwrap();
@@ -1657,7 +1666,7 @@ async fn sqwrtik_follows_when_the_header_scrolls_away() {
     click(&mut app, x, y);
     assert!(app.mascot_clock().poked.is_some(), "and still pokeable");
 
-    app.tick += POKE_TICKS;
+    app.sqwrtik.tick += POKE_TICKS;
     let s = screen_sized(&mut app, 140, 40);
     println!("{s}");
     assert!(!s.lines().last().unwrap().contains("▄█▀██▀█▄"), "the panel has him instead");
@@ -1702,10 +1711,7 @@ async fn the_side_panel_keeps_the_todo_list_and_what_was_spent_in_view() {
 async fn the_palette_goes_to_commands_models_and_sessions_by_a_few_letters() {
     use sqwrt_core::Journal;
 
-    let store = store(&[("or", &["default"], &["claude", "gpt"])]);
-    let mut config = store.load_config().unwrap();
-    config.default_model = Some("or/claude".into());
-    store.save_config(&config).unwrap();
+    let store = store_using(&[("or", &["default"], &["claude", "gpt"])], "or/claude");
     let cwd = std::env::current_dir().unwrap();
     crate::agent::sessions(&store, &cwd).record(sqwrt_protocol::SessionId::new(), &sqwrt_llm::Message::user_text("why is the build red?"));
     let mut app = app(store);
@@ -1775,7 +1781,6 @@ async fn the_transcript_is_walked_by_prompts_and_searched() {
     app.on_terminal(Event::Key(KeyEvent::new(KeyCode::Char('f'), KeyModifiers::CONTROL)));
     typed(&mut app, "ALPHA LINE 1");
     let s = screen(&mut app);
-    println!("{s}");
     assert!(s.contains("search the transcript") && s.contains("/ ALPHA LINE 1") && s.contains("1/11"), "line 1 and lines 10 to 19:\n{s}");
     assert!(s.contains("› first question") && s.contains("alpha line 1"), "the first find is in view:\n{s}");
     assert!(app.input.is_empty(), "what is typed goes to the search");
@@ -1845,7 +1850,7 @@ async fn the_last_reply_is_copied_and_the_conversation_exported() {
 
     typed(&mut app, "/copy");
     key(&mut app, KeyCode::Enter);
-    assert_eq!(app.copied.as_deref(), Some("A **Rust** crate."), "as it was written, not as it is drawn");
+    assert_eq!(app.pointer.copied.as_deref(), Some("A **Rust** crate."), "as it was written, not as it is drawn");
 
     typed(&mut app, "/export talk.md");
     key(&mut app, KeyCode::Enter);
@@ -1865,10 +1870,7 @@ async fn the_last_reply_is_copied_and_the_conversation_exported() {
 async fn a_new_session_starts_with_where_things_stand() {
     use sqwrt_core::Journal;
 
-    let store = store(&[("or", &["default"], &["claude"])]);
-    let mut config = store.load_config().unwrap();
-    config.default_model = Some("or/claude".into());
-    store.save_config(&config).unwrap();
+    let store = store_using(&[("or", &["default"], &["claude"])], "or/claude");
     let cwd = std::env::current_dir().unwrap();
     crate::agent::sessions(&store, &cwd).record(sqwrt_protocol::SessionId::new(), &sqwrt_llm::Message::user_text("why is the build red?"));
     let mut app = app(store);
@@ -1891,10 +1893,7 @@ async fn the_name_the_model_gives_a_session_stands_for_its_first_prompt() {
     use sqwrt_core::Journal;
     use sqwrt_protocol::{Event as CoreEvent, EventKind, SessionId};
 
-    let store = store(&[("or", &["default"], &["claude"])]);
-    let mut config = store.load_config().unwrap();
-    config.default_model = Some("or/claude".into());
-    store.save_config(&config).unwrap();
+    let store = store_using(&[("or", &["default"], &["claude"])], "or/claude");
     let saved = crate::agent::sessions(&store, &std::env::current_dir().unwrap());
     let old = SessionId::new();
     saved.record(old, &sqwrt_llm::Message::user_text("why is the build red?"));
@@ -1938,20 +1937,21 @@ async fn an_at_names_a_file_and_a_bang_runs_a_command() {
     std::fs::write(dir.join("src/market.rs"), "").unwrap();
     std::fs::write(dir.join("README.md"), "").unwrap();
 
-    let store = store(&[("or", &["default"], &["claude"])]);
-    let mut config = store.load_config().unwrap();
-    config.default_model = Some("or/claude".into());
-    store.save_config(&config).unwrap();
+    let store = store_using(&[("or", &["default"], &["claude"])], "or/claude");
     let (tx, _rx) = unbounded_channel();
     let (bg, mut done) = unbounded_channel();
     std::mem::forget(_rx);
     let mut app = App::new(store, None, false, tx, bg).unwrap();
     app.cwd = dir.clone();
 
-    // What follows an @ is looked for among the folder's files, by its letters.
+    // What follows an @ is looked for among the folder's files, by its
+    // letters, once they are listed.
     typed(&mut app, "what does @mnrs");
+    assert!(app.suggestions().is_empty(), "nothing until the folder is listed");
+    let listed = tokio::time::timeout(std::time::Duration::from_secs(20), done.recv()).await.unwrap().unwrap();
+    assert!(matches!(listed, Bg::Files(_)));
+    app.on_bg(listed);
     let s = screen(&mut app);
-    println!("{s}");
     assert!(s.contains(" files ") && s.contains("› src/main.rs") && !s.contains("README.md"), "{s}");
     key(&mut app, KeyCode::Enter);
     assert_eq!(app.input.text(), "what does @src/main.rs ", "enter names the file; the prompt is not sent yet");
@@ -1989,10 +1989,7 @@ async fn diff_shows_what_changed_in_the_files_since_a_prompt() {
     assert!(std::process::Command::new("git").args(["init", "--quiet"]).arg(&repo).status().unwrap().success());
     std::fs::write(repo.join("src/a.rs"), "one\n").unwrap();
 
-    let store = store(&[("or", &["default"], &["claude"])]);
-    let mut config = store.load_config().unwrap();
-    config.default_model = Some("or/claude".into());
-    store.save_config(&config).unwrap();
+    let store = store_using(&[("or", &["default"], &["claude"])], "or/claude");
     let (tx, _rx) = unbounded_channel();
     let (bg, mut done) = unbounded_channel();
     std::mem::forget(_rx);
@@ -2108,7 +2105,6 @@ async fn tasks_lists_subagents_and_background_commands() {
     // Enter goes to its card in the conversation, opened.
     key(&mut app, KeyCode::Enter);
     let s = screen(&mut app);
-    println!("{s}");
     assert!(app.overlay.is_none() && s.contains("✓ task  explore · find auth") && s.contains("⎿ ✓ grep  login"), "{s}");
 
     // The other tab: commands the model left running. None here.
@@ -2132,7 +2128,6 @@ async fn thinking_shows_in_the_feed_and_opens_to_what_was_thought() {
 
     // While it thinks: a line in the feed, closed, that a click opens.
     let s = screen(&mut app);
-    println!("{s}");
     assert!(s.contains("Thinking  0s") && !s.contains("Rayleigh"), "{s}");
     let (x, y) = hit_spot(&app, Hit::Tool(2));
     click(&mut app, x, y);
@@ -2235,10 +2230,7 @@ async fn pictures_show_in_tool_cards_over_the_prompt_and_big_on_a_click() {
 
 #[tokio::test]
 async fn a_dropped_screenshot_is_attached_and_goes_with_the_prompt() {
-    let store = store(&[("or", &["default"], &["claude"])]);
-    let mut config = store.load_config().unwrap();
-    config.default_model = Some("or/claude".into());
-    store.save_config(&config).unwrap();
+    let store = store_using(&[("or", &["default"], &["claude"])], "or/claude");
     let mut app = app(store.clone());
 
     // A file manager drops a file:// URL with an escaped space.
@@ -2282,4 +2274,24 @@ async fn a_dropped_screenshot_is_attached_and_goes_with_the_prompt() {
     assert!(app.attachments.is_empty());
     let s = screen(&mut app);
     assert!(s.contains("› compare  with [Image #1] please"), "numbered as it goes: {s}");
+}
+
+#[tokio::test]
+async fn a_tab_is_not_typed_into_the_prompt() {
+    let mut app = app(store(&[]));
+    typed(&mut app, "a");
+    key(&mut app, KeyCode::Tab);
+    assert_eq!(app.input.text(), "a");
+}
+
+#[tokio::test]
+async fn a_long_search_keeps_the_cursor_in_its_box() {
+    let mut app = app(store(&[]));
+    app.on_terminal(Event::Key(KeyEvent::new(KeyCode::Char('f'), KeyModifiers::CONTROL)));
+    typed(&mut app, &"x".repeat(100));
+    let mut term = Terminal::new(TestBackend::new(60, 20)).unwrap();
+    term.draw(|f| view::draw(f, &mut app)).unwrap();
+    // The box's border is at column 58, with a cell of padding inside it.
+    let at = term.get_cursor_position().unwrap();
+    assert_eq!(at.x, 56, "{at:?}");
 }

@@ -4,6 +4,12 @@ use super::*;
 
 impl App {
     pub fn on_bg(&mut self, bg: Bg) {
+        self.stamp += 1;
+        self.take_bg(bg);
+        self.stamp += 1;
+    }
+
+    fn take_bg(&mut self, bg: Bg) {
         // These change the store whether or not the dialog is still open.
         let bg = match bg {
             Bg::SignedIn { result } => return self.signed_in(result),
@@ -15,6 +21,7 @@ impl App {
             Bg::Changed { since, result } => return self.changed(since, result),
             Bg::Usage { provider, answers } => return self.told_usage(provider, answers),
             Bg::Counted(activity) => return self.counted(activity),
+            Bg::Files(files) => return self.listed_files(files),
             bg => bg,
         };
         // Results for a dialog that was closed meanwhile are dropped.
@@ -84,7 +91,8 @@ impl App {
             | Bg::Ran { .. }
             | Bg::Changed { .. }
             | Bg::Usage { .. }
-            | Bg::Counted(_) => {
+            | Bg::Counted(_)
+            | Bg::Files(_) => {
                 unreachable!("handled above")
             }
             Bg::Refreshed { provider, result } => {

@@ -2,7 +2,9 @@
 //! prompt (approval, commands, help), the prompt box, and one status line.
 //! Wide terminals get the side panel (see `side`) right of all but the
 //! status line. Dialogs are centered popups on top (see `popup`). Every
-//! clickable spot is recorded in `app.hits` for the mouse.
+//! clickable spot is recorded in `app.drawn.hits` for the mouse.
+
+use std::rc::Rc;
 
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Margin, Rect};
@@ -14,11 +16,12 @@ use unicode_width::UnicodeWidthStr;
 
 use sqwrt_protocol::Mode;
 
-use super::app::{APPROVAL_CHOICES, App, Cached, EntryKind, Hit, Level, Outline, Placed, ToolState};
+use super::app::{APPROVAL_CHOICES, App, Around, Cached, EntryKind, Hit, Level, Outline, Placed, ToolState};
 use super::keymap::{self, Place};
-use super::mascot::{self, Mood, SPINNER};
+use super::mascot::{self, Mood, spinner};
 use super::theme::{self, *};
-use super::{errors, markdown, pictures, popup, side, wrap::wrap};
+use super::wrap::{text_of, wrap};
+use super::{errors, markdown, pictures, popup, side};
 use crate::run::brief;
 use sqwrt_tools::builtin::{TodoStatus, todos};
 
@@ -29,19 +32,21 @@ const COMMAND_ROWS: usize = 8;
 
 type Hits = Vec<(Rect, Hit)>;
 
-enum Panel<'a> {
-    Find { query: &'a str, at: usize, count: usize },
-    Approval { tool: &'a str, input: &'a Value, choice: usize, reason: Option<&'a str> },
+/// What drops in above the prompt, as the frame found it: it is made once
+/// and drawn after the transcript, which changes the app.
+enum Panel {
+    Find { query: String, at: usize, count: usize },
+    Approval { tool: String, lines: Rc<[String]>, choice: usize, reason: Option<String> },
     Commands { cmds: Vec<(String, String)>, choice: usize },
 }
 
 pub fn draw(f: &mut Frame, app: &mut App) {
-    app.width = f.area().width;
+    app.drawn.width = f.area().width;
     let area = f.area().inner(Margin { horizontal: 1, vertical: 0 });
     let [main, status] = Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).areas(area);
     // The side panel stands beside the transcript and the prompt; the
     // status line keeps the full width.
-    let (column, side_area) = if side::shown(app.side, app.width) {
+    let (column, side_area) = if side::shown(app.side, app.drawn.width) {
         let [column, _, side] =
             Layout::horizontal([Constraint::Min(1), Constraint::Length(1), Constraint::Length(side::WIDTH)]).areas(main);
         (column, Some(side))
@@ -53,7 +58,8 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     // Attached pictures show above the text, with their names under them.
     let attach_row = if app.attachments.is_empty() { 0 } else { pictures::ATTACHED.height + 2 };
     let input_rows = app.input.layout(text_width).0.len().clamp(1, 8) as u16 + attach_row;
-    let panel_height = panel(app).map_or(0, |p| panel_height(&p, column.width));
+    let mut panel = panel(app, column.width);
+    let panel_height = panel.as_ref().map_or(0, panel_height);
 
     let [transcript, panel_area, input] = Layout::vertical([
         Constraint::Min(1),
@@ -64,13 +70,16 @@ pub fn draw(f: &mut Frame, app: &mut App) {
 
     let mut hits = Hits::new();
     let header_seen = draw_transcript(f, app, transcript, &mut hits);
+    // The search counts what it finds as the transcript is drawn.
+    if let (Some(Panel::Find { at, count, .. }), Some(find)) = (&mut panel, &app.find) {
+        (*at, *count) = (find.at, find.count);
+    }
     // Once the header is out of view Sqwrtik shows in the side panel, or
     // small in the status line without one.
     if let Some(area) = side_area {
         side::draw(f, app, area, !header_seen, &mut hits);
     }
     let tiny = side_area.is_none() && !header_seen;
-    let panel = panel(app);
     if let Some(p) = &panel {
         draw_panel(f, p, panel_area, &mut hits);
     }
@@ -80,8 +89,8 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     // Over the transcript whatever goes on in it; a popup stays on top.
     draw_toast(f, app, Rect { height: input.y.saturating_sub(column.y), ..column });
     let popup = popup::draw(f, app, f.area(), &mut hits);
-    app.hits = hits;
-    app.popup = popup;
+    app.drawn.hits = hits;
+    app.drawn.popup = popup;
 }
 
 /// The toast, in a box at the bottom right of `area`, which it ends at.
@@ -101,15 +110,19 @@ fn draw_toast(f: &mut Frame, app: &App, area: Rect) {
     f.render_widget(Paragraph::new(lines).block(block.padding(ratatui::widgets::Padding::horizontal(1))), r);
 }
 
-fn panel(app: &App) -> Option<Panel<'_>> {
+fn panel(app: &App, width: u16) -> Option<Panel> {
     if app.overlay.is_some() {
         return None;
     }
     if let Some((tool, input)) = app.approval() {
-        return Some(Panel::Approval { tool, input, choice: app.approval_choice, reason: app.approval_reason.as_deref() });
+        // The call asked about changes only with an event, and the app's
+        // stamp with it.
+        let lines = app.asking.get((app.stamp, width), || command_lines(input, width).into());
+        let reason = app.approval_reason.clone();
+        return Some(Panel::Approval { tool: tool.to_owned(), lines, choice: app.approval_choice, reason });
     }
     if let Some(find) = &app.find {
-        return Some(Panel::Find { query: &find.query, at: find.at, count: find.count });
+        return Some(Panel::Find { query: find.query.clone(), at: find.at, count: find.count });
     }
     let cmds = app.suggestions();
     let choice = app.command_choice.min(cmds.len().saturating_sub(1));
@@ -125,16 +138,16 @@ fn draw_transcript(f: &mut Frame, app: &mut App, area: Rect, hits: &mut Hits) ->
 
     let mut cache = std::mem::take(&mut app.cache);
     cache.resize_with(app.entries.len(), Cached::default);
-    for (i, entry) in app.entries.iter().enumerate() {
+    let around = arounds(&app.entries);
+    for ((entry, c), around) in app.entries.iter().zip(&mut cache).zip(around) {
         let animated = matches!(
             entry.kind,
             EntryKind::Welcome | EntryKind::Tool { state: ToolState::Running, .. } | EntryKind::Thought { since: Some(_), .. }
         );
-        let c = &mut cache[i];
-        if animated || c.rev != entry.rev || c.width != width || c.expand != app.expand_tools || c.lines.is_empty() {
+        if animated || !c.drawn || c.rev != entry.rev || c.width != width || c.expand != app.expand_tools || c.around != around {
             let (mut pictures, mut links) = (Vec::new(), Vec::new());
-            let lines = entry_lines(&entry.kind, app, width, &mut pictures, &mut links);
-            *c = Cached { rev: entry.rev, width, expand: app.expand_tools, lines, pictures, links };
+            let lines = entry_lines(&entry.kind, app, around, width, &mut pictures, &mut links);
+            *c = Cached { drawn: true, rev: entry.rev, width, expand: app.expand_tools, around, lines, pictures, links };
         }
     }
     app.cache = cache;
@@ -165,14 +178,14 @@ fn draw_transcript(f: &mut Frame, app: &mut App, area: Rect, hits: &mut Hits) ->
     // Scrolled up, what is in view stays put while the answer grows below
     // it: the distance from the bottom grows with the lines. Wrapped anew
     // to another width, the old count says nothing.
-    let before = &app.outline;
+    let before = &app.drawn.outline;
     if app.scroll > 0 && before.width == width {
         app.scroll = (app.scroll + total).saturating_sub(before.total);
     }
-    app.outline = Outline { total, height, width, prompts: prompts.iter().map(|(line, _)| *line).collect() };
+    app.drawn.outline = Outline { total, height, width, prompts: prompts.iter().map(|(line, _)| *line).collect() };
     // An entry asked for is brought to the top, under the line that the
     // pinned prompt may take.
-    if let Some(line) = app.goto.take().and_then(|i| starts.get(i)) {
+    if let Some(line) = app.drawn.goto.take().and_then(|i| starts.get(i)) {
         app.scroll = total.saturating_sub(height + line.saturating_sub(1));
     }
 
@@ -237,9 +250,8 @@ fn draw_transcript(f: &mut Frame, app: &mut App, area: Rect, hits: &mut Hits) ->
             (at.bottom() <= area.bottom() && at.right() <= area.right()).then_some((at, *i, p.image))
         })
         .collect();
-    let lines: Vec<Line> = visible.into_iter().map(|(_, _, l)| l.clone()).collect();
-    let rows = lines.iter().map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect()).collect();
-    f.render_widget(Paragraph::new(lines), area);
+    f.render_widget(Paragraph::new(visible.iter().map(|(_, _, l)| borrowed(l)).collect::<Vec<_>>()), area);
+    app.drawn.transcript = (area, visible.iter().map(|(i, j, _)| (*i, *j)).collect());
     for (at, entry, image) in shown {
         if let Some(EntryKind::Tool { images, .. }) = app.entries.get(entry).map(|e| &e.kind)
             && let Some(picture) = images.get(image)
@@ -248,12 +260,11 @@ fn draw_transcript(f: &mut Frame, app: &mut App, area: Rect, hits: &mut Hits) ->
             hits.push((at, Hit::Picture(entry, image)));
         }
     }
-    app.transcript = (area, rows);
     // What is searched for stands out wherever it is in view.
     if let Some(q) = &query {
         let buf = f.buffer_mut();
-        for (y, row) in app.transcript.1.iter().enumerate() {
-            for (x, w) in finds(row, q) {
+        for (y, (_, _, line)) in visible.iter().enumerate() {
+            for (x, w) in finds(&text_of(line), q) {
                 for x in x..x + w {
                     if let Some(cell) = buf.cell_mut((area.x + x, area.y + y as u16)).filter(|_| x < area.width) {
                         cell.set_style(theme::fg(ratatui::style::Color::Black).bg(ACCENT));
@@ -273,7 +284,7 @@ fn draw_transcript(f: &mut Frame, app: &mut App, area: Rect, hits: &mut Hits) ->
         f.render_widget(Paragraph::new(Span::styled(pinned, theme::button(false))), Rect { height: 1, ..area });
     }
     // The selection is drawn reversed over whatever is there.
-    if let Some(s) = app.selection.filter(|s| s.dragged) {
+    if let Some(s) = app.pointer.selection.filter(|s| s.dragged) {
         let buf = f.buffer_mut();
         for y in area.top()..area.bottom() {
             for x in area.left()..area.right() {
@@ -294,8 +305,35 @@ fn draw_transcript(f: &mut Frame, app: &mut App, area: Rect, hits: &mut Hits) ->
     header_seen
 }
 
-fn text_of(line: &Line) -> String {
-    line.spans.iter().map(|s| s.content.as_ref()).collect()
+/// What each entry's card shows of the cards around it, found in one
+/// pass over the entries rather than one per card.
+fn arounds(entries: &[super::app::Entry]) -> Vec<Around> {
+    use std::collections::HashMap;
+    let mut tasks: HashMap<&str, (bool, bool)> = HashMap::new();
+    let mut uses: HashMap<&str, usize> = HashMap::new();
+    for e in entries {
+        match &e.kind {
+            EntryKind::Tool { call_id, owner: None, state, open, .. } => {
+                tasks.entry(call_id).or_insert((matches!(state, ToolState::Done { .. }), *open));
+            }
+            EntryKind::Tool { owner: Some(task), .. } => *uses.entry(task).or_default() += 1,
+            _ => {}
+        }
+    }
+    entries
+        .iter()
+        .map(|e| match &e.kind {
+            // A task whose card is gone counts as finished and closed.
+            EntryKind::Tool { owner: Some(task), .. } => Around { task: tasks.get(task.as_str()).copied().unwrap_or((true, false)), uses: 0 },
+            EntryKind::Tool { call_id, owner: None, .. } => Around { task: (false, false), uses: uses.get(call_id.as_str()).copied().unwrap_or(0) },
+            _ => Around::default(),
+        })
+        .collect()
+}
+
+/// `line` again, with its text borrowed instead of copied.
+fn borrowed<'a>(line: &'a Line) -> Line<'a> {
+    Line { spans: line.spans.iter().map(|s| Span::styled(s.content.as_ref(), s.style)).collect(), ..*line }
 }
 
 /// Where `query`, in lower case, is in `row` whatever the case there: the
@@ -318,7 +356,14 @@ fn finds(row: &str, query: &str) -> Vec<(u16, u16)> {
 /// The entry's lines; pictures it shows are put in `placed`, each over
 /// as many blank lines as it is tall, and lines that answer a click in
 /// `links`.
-fn entry_lines(kind: &EntryKind, app: &App, width: usize, placed: &mut Vec<Placed>, links: &mut Vec<(usize, Hit)>) -> Vec<Line<'static>> {
+fn entry_lines(
+    kind: &EntryKind,
+    app: &App,
+    around: Around,
+    width: usize,
+    placed: &mut Vec<Placed>,
+    links: &mut Vec<(usize, Hit)>,
+) -> Vec<Line<'static>> {
     let mut out = Vec::new();
     let count_lines = std::cell::Cell::new(0);
     let mut add = |line: Line<'static>, indent: usize| {
@@ -337,7 +382,7 @@ fn entry_lines(kind: &EntryKind, app: &App, width: usize, placed: &mut Vec<Place
             let mark_width = 1 + mascot::WIDTH + mascot::GAP + mascot::wordmark_width();
             let show_mark = width >= mark_width;
             let show_version = width >= mark_width + 2 + version.len();
-            let marks = mascot::wordmark(app.tick);
+            let marks = mascot::wordmark(app.sqwrtik.tick);
             let look = app.look();
             let rows = mascot::header(app.mood(), app.mascot_clock(), look);
             let last = rows.len() - 1;
@@ -357,7 +402,7 @@ fn entry_lines(kind: &EntryKind, app: &App, width: usize, placed: &mut Vec<Place
             if look.drops > 0 {
                 let pad = 1 + mascot::WIDTH.saturating_sub(mascot::droplets_width(look.drops)) / 2;
                 let mut spans = vec![Span::raw(" ".repeat(pad))];
-                spans.extend(mascot::droplets(look.drops, app.tick).spans);
+                spans.extend(mascot::droplets(look.drops, app.sqwrtik.tick).spans);
                 add(Line::from(spans), 0);
             } else {
                 add(Line::default(), 0);
@@ -368,7 +413,7 @@ fn entry_lines(kind: &EntryKind, app: &App, width: usize, placed: &mut Vec<Place
                 Err(crate::sandbox::Off::Disabled) => "",
                 Err(crate::sandbox::Off::Unsupported(_)) => " · no sandbox on this system",
             };
-            add(Line::from(Span::styled(format!(" {model} · {}{sandbox}", home_relative(&app.cwd)), theme::fg(MUTED))), 1);
+            add(Line::from(Span::styled(format!(" {model} · {}{sandbox}", popup::home_relative(&app.cwd)), theme::fg(MUTED))), 1);
             // Until something is asked: where the folder stands, what is
             // connected, and what was last worked on here.
             let fresh = app.title().is_none();
@@ -422,7 +467,7 @@ fn entry_lines(kind: &EntryKind, app: &App, width: usize, placed: &mut Vec<Place
             // long it took. What was thought shows when it is opened.
             let head = match (since, took) {
                 (Some(at), _) => vec![
-                    Span::styled(format!("   {} ", SPINNER[app.tick % SPINNER.len()]), theme::fg(ACCENT)),
+                    Span::styled(format!("   {} ", spinner(app.sqwrtik.tick)), theme::fg(ACCENT)),
                     Span::styled("Thinking", theme::bold(TEXT)),
                     Span::styled(format!("  {}s", at.elapsed().as_secs()), theme::fg(MUTED)),
                 ],
@@ -440,18 +485,13 @@ fn entry_lines(kind: &EntryKind, app: &App, width: usize, placed: &mut Vec<Place
                 }
             }
         }
-        EntryKind::Tool { owner: Some(task), tool, input, state, output, open, .. } => {
+        EntryKind::Tool { owner: Some(_), tool, input, state, output, open, .. } => {
             // A finished subagent folds into its task's card.
-            let (task_done, task_open) = app.task_card(task);
+            let (task_done, task_open) = around.task;
             if task_done && !task_open && !app.expand_tools {
                 return out;
             }
-            let (icon, icon_style) = match state {
-                ToolState::AwaitingApproval => ("?", theme::fg(ACCENT)),
-                ToolState::Running => (SPINNER[app.tick % SPINNER.len()], theme::fg(ACCENT)),
-                ToolState::Done { ok: true } => ("✓", theme::fg(MUTED)),
-                ToolState::Done { ok: false } => ("✗", theme::fg(ERR)),
-            };
+            let (icon, icon_style) = tool_icon(*state, app.sqwrtik.tick);
             add(
                 Line::from(vec![
                     Span::styled("     ⎿ ", theme::fg(MUTED)),
@@ -471,16 +511,11 @@ fn entry_lines(kind: &EntryKind, app: &App, width: usize, placed: &mut Vec<Place
                 }
             }
         }
-        EntryKind::Tool { tool, input, state, output, open, call_id, images, .. } => {
+        EntryKind::Tool { tool, input, state, output, open, images, .. } => {
             let expanded = app.expand_tools || *open;
             let failed = matches!(state, ToolState::Done { ok: false });
             let done = matches!(state, ToolState::Done { .. });
-            let (icon, icon_style) = match state {
-                ToolState::AwaitingApproval => ("?", theme::fg(ACCENT)),
-                ToolState::Running => (SPINNER[app.tick % SPINNER.len()], theme::fg(ACCENT)),
-                ToolState::Done { ok: true } => ("✓", theme::fg(MUTED)),
-                ToolState::Done { ok: false } => ("✗", theme::fg(ERR)),
-            };
+            let (icon, icon_style) = tool_icon(*state, app.sqwrtik.tick);
             let mut header = vec![
                 Span::styled(format!("   {icon} "), icon_style),
                 Span::styled(tool.clone(), if done { theme::fg(MUTED) } else { theme::bold(TEXT) }),
@@ -504,7 +539,7 @@ fn entry_lines(kind: &EntryKind, app: &App, width: usize, placed: &mut Vec<Place
                 return out;
             }
             let line_count = output.lines().count();
-            let uses = app.subagent_calls(call_id);
+            let uses = around.uses;
             if uses > 0 {
                 let s = if uses == 1 { "" } else { "s" };
                 header.push(Span::styled(format!("  {uses} tool use{s}"), theme::fg(MUTED)));
@@ -560,6 +595,16 @@ fn entry_lines(kind: &EntryKind, app: &App, width: usize, placed: &mut Vec<Place
     out
 }
 
+/// The glyph a card's state wears, and its colour.
+fn tool_icon(state: ToolState, tick: usize) -> (&'static str, ratatui::style::Style) {
+    match state {
+        ToolState::AwaitingApproval => ("?", theme::fg(ACCENT)),
+        ToolState::Running => (spinner(tick), theme::fg(ACCENT)),
+        ToolState::Done { ok: true } => ("✓", theme::fg(MUTED)),
+        ToolState::Done { ok: false } => ("✗", theme::fg(ERR)),
+    }
+}
+
 /// What a call is about, set off from the tool's name; nothing for a
 /// call that takes no input.
 fn told(input: &Value) -> String {
@@ -574,16 +619,6 @@ fn lasted(t: std::time::Duration) -> String {
     }
 }
 
-fn home_relative(path: &std::path::Path) -> String {
-    use sqwrt_tools::platform::shown;
-    match sqwrt_tools::platform::home() {
-        Some(home) if path.starts_with(&home) => {
-            let rest = path.strip_prefix(&home).unwrap_or(path);
-            if rest.as_os_str().is_empty() { "~".into() } else { format!("~/{}", shown(rest)) }
-        }
-        _ => shown(path),
-    }
-}
 
 // ── prompt and status ───────────────────────────────────────────────────
 
@@ -649,7 +684,7 @@ fn draw_input(f: &mut Frame, app: &App, area: Rect, show_cursor: bool, hits: &mu
 fn draw_status(f: &mut Frame, app: &App, area: Rect, tiny: bool, hits: &mut Hits) {
     let area = area.inner(Margin { horizontal: 1, vertical: 0 });
     let elapsed = app.turn_started.map(|t| t.elapsed().as_secs()).unwrap_or(0);
-    let spin = Span::styled(format!("{} ", SPINNER[app.tick % SPINNER.len()]), theme::fg(ACCENT));
+    let spin = Span::styled(format!("{} ", spinner(app.sqwrtik.tick)), theme::fg(ACCENT));
     let dim = |s: String| Span::styled(s, theme::fg(MUTED));
 
     let left: Vec<Span> = match app.mood() {
@@ -733,10 +768,10 @@ fn draw_status(f: &mut Frame, app: &App, area: Rect, tiny: bool, hits: &mut Hits
 
 // ── panels ──────────────────────────────────────────────────────────────
 
-fn panel_height(panel: &Panel, width: u16) -> u16 {
+fn panel_height(panel: &Panel) -> u16 {
     let body = match panel {
         Panel::Find { .. } => 1,
-        Panel::Approval { input, reason, .. } => command_lines(input, width).len() + 2 + usize::from(reason.is_some()),
+        Panel::Approval { lines, reason, .. } => lines.len() + 2 + usize::from(reason.is_some()),
         Panel::Commands { cmds, .. } => cmds.len().min(COMMAND_ROWS),
     };
     body as u16 + 2
@@ -768,15 +803,17 @@ fn draw_panel(f: &mut Frame, panel: &Panel, area: Rect, hits: &mut Hits) {
             };
             f.render_widget(Paragraph::new(Line::from(vec![Span::styled("/ ", theme::fg(ACCENT)), Span::raw(query.to_string())])), inner);
             f.render_widget(Paragraph::new(Line::from(Span::styled(tally, theme::fg(MUTED))).right_aligned()), inner);
-            f.set_cursor_position((inner.x + 2 + query.width() as u16, inner.y));
+            // A query longer than the box keeps the cursor at its edge.
+            let at = (2 + query.width() as u16).min(inner.width.saturating_sub(1));
+            f.set_cursor_position((inner.x + at, inner.y));
         }
-        Panel::Approval { tool, input, choice, reason } => {
+        Panel::Approval { tool, lines: command, choice, reason } => {
             let title = format!("allow {tool}?");
             let keys = keymap::hint(&[Place::Approval], area.width.saturating_sub(6) as usize);
             let block = frame(&title, true).title_bottom(hint(&keys));
             let inner = block.inner(area).inner(Margin { horizontal: 1, vertical: 0 });
             f.render_widget(block, area);
-            let mut lines: Vec<Line> = command_lines(input, area.width).into_iter().map(Line::raw).collect();
+            let mut lines: Vec<Line> = command.iter().map(|l| Line::raw(l.as_str())).collect();
             if let Some(why) = reason {
                 lines.push(Line::from(Span::styled(format!("⚠ {why}"), theme::fg(ERR))));
             }
@@ -810,7 +847,7 @@ fn draw_panel(f: &mut Frame, panel: &Panel, area: Rect, hits: &mut Hits) {
             for (row, (i, (cmd, desc))) in cmds.iter().enumerate().skip(first).take(rows).enumerate() {
                 hits.push((Rect { y: inner.y + row as u16, height: 1, ..inner }, Hit::Command(i)));
                 let (mark, style) = if i == *choice { ("› ", theme::bold(TEXT)) } else { ("  ", theme::fg(TEXT)) };
-                let desc: String = desc.chars().take(room).collect();
+                let desc = popup::cut(desc, room);
                 lines.push(Line::from(vec![
                     Span::styled(mark, theme::fg(ACCENT)),
                     Span::styled(format!("{cmd:<w$} "), style),

@@ -7,6 +7,7 @@ mod input;
 mod keymap;
 mod markdown;
 mod mascot;
+mod memo;
 mod pictures;
 mod popup;
 mod screen;

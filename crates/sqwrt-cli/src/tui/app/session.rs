@@ -150,17 +150,10 @@ fn replay(history: &[Message]) -> Vec<EntryKind> {
             match (m.role, block) {
                 (Role::User, ContentBlock::Text { text }) => out.push(EntryKind::User(text.clone())),
                 (Role::Assistant, ContentBlock::Text { text }) => out.push(EntryKind::Assistant(text.clone())),
-                (_, ContentBlock::ToolUse { id, name, input }) => out.push(EntryKind::Tool {
-                    call_id: id.clone(),
-                    tool: name.clone(),
-                    input: input.clone(),
-                    // Until its result shows up it never finished.
-                    state: ToolState::Done { ok: false },
-                    output: "interrupted".into(),
-                    open: false,
-                    images: Vec::new(),
-                    owner: None,
-                }),
+                // Until its result shows up it never finished.
+                (_, ContentBlock::ToolUse { id, name, input }) => {
+                    out.push(EntryKind::card(id, name, input.clone(), ToolState::Done { ok: false }, None).printed("interrupted"))
+                }
                 // What it showed of its thinking; how long it took is not kept.
                 (_, ContentBlock::Reasoning(r)) if !r.text.trim().is_empty() => {
                     out.push(EntryKind::Thought { text: r.text.clone(), since: None, took: None, open: false });

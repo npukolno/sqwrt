@@ -60,7 +60,7 @@ impl App {
     /// How many rows the open tab shows, and what the selected one is.
     fn screen_rows(&self) -> (usize, Option<Target>) {
         let Some(Overlay::Screen(s)) = &self.overlay else { return (0, None) };
-        let page = tabs::page(self, s, 0);
+        let page = tabs::page(self, s, s.width.get());
         (page.count(), page.target(s.list().selected).cloned())
     }
 
@@ -122,6 +122,8 @@ impl App {
 
     /// Keep the selection on a row after the list changed under it.
     fn settle_screen(&mut self) {
+        // What was done may have changed what the page was built from.
+        self.stamp += 1;
         let (count, _) = self.screen_rows();
         if let Some(Overlay::Screen(s)) = &mut self.overlay {
             let list = s.list_mut();
@@ -294,7 +296,7 @@ impl App {
             self.touch_owned(&task);
         }
         // Where it is is known once it is laid out again, opened.
-        self.goto = Some(i);
+        self.drawn.goto = Some(i);
     }
 
     /// End a background command and what it started.

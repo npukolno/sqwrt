@@ -12,7 +12,7 @@ use unicode_width::UnicodeWidthStr;
 use super::app::{App, Hit, Overlay, Pager};
 use super::dialog::{self, EffortPicker, Form, Palette, Picker, Providers, Row, View};
 use super::keymap::{self, Place};
-use super::mascot::SPINNER;
+use super::mascot::spinner;
 use super::theme::{self, *};
 use super::{screen, tabs, wrap};
 
@@ -42,13 +42,14 @@ pub fn draw(f: &mut Frame, app: &App, area: Rect, hits: &mut Hits) -> Option<Rec
     let (title, body) = match app.overlay.as_ref()? {
         Overlay::Models(p) => (plain("model"), models(p, app)),
         Overlay::Effort(p) => (plain("effort"), effort(p, inner_w)),
-        Overlay::Providers(d) => (title(d), providers(d, app.tick, inner_w)),
+        Overlay::Providers(d) => (title(d), providers(d, app.sqwrtik.tick, inner_w)),
         Overlay::Picture(_) | Overlay::Pager(_) => unreachable!("drawn above"),
         Overlay::Palette(p) => (plain("go to"), palette(p, inner_w)),
         Overlay::Screen(s) => {
             // Border and padding, top and bottom.
             let tall = if s.kind == screen::Kind::Usage { USAGE_HEIGHT } else { SCREEN_HEIGHT };
             let height = tall.min(area.height.saturating_sub(2)).saturating_sub(4) as usize;
+            s.width.set(inner_w);
             let page = tabs::page(app, s, inner_w);
             (plain(s.kind.title()), screen::body(s, &page, &tabs::counts(app, s), inner_w, height))
         }
@@ -249,12 +250,10 @@ fn models(p: &Picker, app: &App) -> Body {
 
     let at = rows.iter().position(|(_, i)| *i == Some(p.selected)).unwrap_or(0);
     let visible = MODEL_ROWS.min(rows.len());
-    // Keep the selection in view, and its group header when it is the first item.
-    let mut first = at.saturating_sub(visible - 1);
-    if at > 0 && first == at && rows[at - 1].1.is_none() {
-        first -= 1;
-    }
-    let first = first.min(rows.len() - visible);
+    // Keep the selection in view: once the list scrolls it is on the last
+    // row, so the header of its group, on the row above when it is the
+    // group's first item, is in view too.
+    let first = at.saturating_sub(visible - 1).min(rows.len() - visible);
     for (line, i) in rows.into_iter().skip(first).take(visible) {
         match i {
             Some(i) => b.row(line, Hit::Row(i)),
@@ -396,17 +395,36 @@ fn effort(p: &EffortPicker, width: usize) -> Body {
 
 // ── shared ──────────────────────────────────────────────────────────────
 
-/// Cut `s` to `width` cells, with an ellipsis when it did not fit.
+/// `path` as it is shown: from `~` when it is in the home folder.
+pub fn home_relative(path: &std::path::Path) -> String {
+    use sqwrt_tools::platform::shown;
+    match sqwrt_tools::platform::home() {
+        Some(home) if path.starts_with(&home) => {
+            let rest = path.strip_prefix(&home).unwrap_or(path);
+            if rest.as_os_str().is_empty() { "~".into() } else { format!("~/{}", shown(rest)) }
+        }
+        _ => shown(path),
+    }
+}
+
+/// Cut `s` to `width` cells, with an ellipsis when it did not fit. No
+/// room at all is nothing, not an ellipsis that spills over.
 pub fn cut(s: &str, width: usize) -> String {
     if s.width() <= width {
         return s.to_owned();
     }
+    if width == 0 {
+        return String::new();
+    }
     let mut out = String::new();
+    let mut taken = 0;
     for c in s.chars() {
-        if out.width() + unicode_width::UnicodeWidthChar::width(c).unwrap_or(0) + 1 > width {
+        let w = unicode_width::UnicodeWidthChar::width(c).unwrap_or(0);
+        if taken + w + 1 > width {
             break;
         }
         out.push(c);
+        taken += w;
     }
     out.push('…');
     out
@@ -497,7 +515,7 @@ fn providers(d: &Providers, tick: usize, inner_w: usize) -> Body {
 fn footer(b: &mut Body, d: &Providers, tick: usize, hint: &str) {
     if let Some(busy) = &d.busy {
         b.line(Line::from(vec![
-            Span::styled(format!("{} ", SPINNER[tick % SPINNER.len()]), theme::fg(ACCENT)),
+            Span::styled(format!("{} ", spinner(tick)), theme::fg(ACCENT)),
             dim(busy.clone()),
         ]));
     } else if let Some(err) = &d.error {
@@ -655,11 +673,11 @@ fn sign_in(b: &mut Body, d: &Providers, s: &dialog::SignIn, tick: usize, inner_w
     b.line(Line::from(dim("Requests then use your plan; its limits apply.")));
     b.blank();
     match &s.url {
-        None => b.line(Line::from(vec![Span::styled(format!("{} ", SPINNER[tick % SPINNER.len()]), theme::fg(ACCENT)), dim("starting…")])),
+        None => b.line(Line::from(vec![Span::styled(format!("{} ", spinner(tick)), theme::fg(ACCENT)), dim("starting…")])),
         Some(_) => {
             let how = if s.opened { "Opened in your browser" } else { "Could not open a browser" };
             b.line(Line::from(vec![
-                Span::styled(format!("{} ", SPINNER[tick % SPINNER.len()]), theme::fg(ACCENT)),
+                Span::styled(format!("{} ", spinner(tick)), theme::fg(ACCENT)),
                 Span::raw(format!("{how} · waiting for you to sign in")),
             ]));
             b.line(Line::from(vec![dim("  ctrl+y copies the link · it also opens in another browser")]));
@@ -730,4 +748,17 @@ fn risk(b: &mut Body, r: &dialog::Risk, inner_w: usize) {
         Span::raw("  "),
         Span::styled(no, theme::button(r.selected == 1)),
     ]));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cut_keeps_to_the_width_with_its_ellipsis() {
+        assert_eq!(cut("summarize", 20), "summarize");
+        assert_eq!(cut("summarize", 5), "summ…");
+        assert_eq!(cut("日本語", 4), "日…", "a wide character that does not fit stays out");
+        assert_eq!(cut("summarize", 0), "", "no room is nothing");
+    }
 }

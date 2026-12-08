@@ -1,23 +1,47 @@
 //! What each tab of a [`Screen`] lists, and what it says about the
 //! selected row.
 
+use std::rc::Rc;
+
 use ratatui::text::{Line, Span};
 use sqwrt_mcp::Status;
 use unicode_width::UnicodeWidthStr;
 
 use super::app::{App, COMMANDS, EntryKind, ToolState};
 use super::keymap::{self, Place};
-use super::mascot::SPINNER;
-use super::popup::{cut, dim};
-use super::screen::{Cell, DETAIL_LINES, Found, Looking, Offer, Page, Row, Screen, Section, Tab, Target};
+use super::mascot::spinner;
+use super::popup::{cut, dim, home_relative};
+use super::screen::{Cell, DETAIL_LINES, Found, Looking, Offer, Page, PageKey, Row, Screen, Section, Tab, Target};
 use super::theme::{self, *};
 use super::usage;
 use super::wrap::wrap;
 use crate::hooks::Scope as HookScope;
 use crate::trail::{age, uses};
 
-/// The current tab's page: its rows, filtered, and the selected one's details.
-pub fn page(app: &App, s: &Screen, width: usize) -> Page {
+/// The current tab's page: its rows, filtered, and the selected one's
+/// details. It is built again only when something it is made from changed:
+/// the tab, the filter, the selection, the width, or the app (its stamp);
+/// some tabs every frame.
+pub fn page(app: &App, s: &Screen, width: usize) -> Rc<Page> {
+    let list = s.list();
+    let key = PageKey {
+        tab: s.tab,
+        query: list.query.clone(),
+        selected: list.selected,
+        width,
+        stamp: app.stamp,
+        tick: live(s.current()).then_some(app.sqwrtik.tick),
+    };
+    s.page.get(key, || Rc::new(build(app, s, width)))
+}
+
+/// Whether a tab shows what changes without the app hearing of it, or a
+/// spinner: its page is built anew every frame. Its rows are in memory.
+fn live(tab: Tab) -> bool {
+    matches!(tab, Tab::Servers | Tab::Subagents | Tab::Shells | Tab::Limits)
+}
+
+fn build(app: &App, s: &Screen, width: usize) -> Page {
     let mut page = match s.current() {
         Tab::Servers => servers(app),
         Tab::Skills => skills(app),
@@ -73,7 +97,7 @@ fn servers(app: &App) -> Page {
         .enumerate()
         .map(|(i, s)| {
             let (glyph, state) = match &s.status {
-                Status::Connecting => (Span::styled(SPINNER[app.tick % SPINNER.len()], theme::fg(ACCENT)), Cell::dim("connecting…")),
+                Status::Connecting => (Span::styled(spinner(app.sqwrtik.tick), theme::fg(ACCENT)), Cell::dim("connecting…")),
                 Status::Ready => (
                     Span::styled("●", theme::fg(ACCENT)),
                     Cell::dim(match s.tools.len() {
@@ -253,12 +277,11 @@ fn weight_bar(weight: f64, top: f64) -> Vec<Span<'static>> {
 /// Instructions and remembered facts, then the trail: files and dead ends,
 /// each with a bar for how strong it still is.
 fn memory(app: &App) -> Page {
-    let home = sqwrt_tools::platform::home().map(|h| sqwrt_tools::platform::shown(&h)).unwrap_or_default();
     let instructions = app
         .context()
         .instruction_files()
         .iter()
-        .map(|f| Row::new(Target::Instructions, vec![Cell::Text(sqwrt_tools::platform::shown(f).replacen(&home, "~", 1), theme::fg(TEXT))]))
+        .map(|f| Row::new(Target::Instructions, vec![Cell::Text(home_relative(f), theme::fg(TEXT))]))
         .collect();
     let facts = app
         .memories()
@@ -317,7 +340,7 @@ fn subagents(app: &App) -> Page {
                 ToolState::Done { ok: true } => (Span::styled("✓", theme::fg(MUTED)), "done"),
                 ToolState::Done { ok: false } => (Span::styled("✗", theme::fg(ERR)), "failed"),
                 ToolState::AwaitingApproval => (Span::styled("?", theme::fg(ACCENT)), "waits for you"),
-                ToolState::Running => (Span::styled(SPINNER[app.tick % SPINNER.len()], theme::fg(ACCENT)), "at work"),
+                ToolState::Running => (Span::styled(spinner(app.sqwrtik.tick), theme::fg(ACCENT)), "at work"),
             };
             let uses = if calls == 1 { "1 tool use".to_owned() } else { format!("{calls} tool uses") };
             Row::new(Target::Task(i), vec![Cell::Name(crate::run::brief(input))]).lead(vec![glyph, Span::raw(" ")]).tag(format!("{said} · {uses}"))
