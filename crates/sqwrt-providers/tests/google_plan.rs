@@ -9,8 +9,8 @@ use serde_json::{Value, json};
 use sqwrt_llm::{Message, Provider, Request, StopReason, StreamEvent, Tokens};
 use sqwrt_providers::google::{self, GoogleToken};
 use sqwrt_providers::{Credentials, Pool, Protocol, ProviderConfig, Secret, Store, Strategy};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpListener;
+
+mod common;
 
 const SSE: &str = concat!(
     "data: {\"response\":{\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"on it\"}]}}]}}\n\n",
@@ -21,116 +21,67 @@ struct Seen {
     requests: Vec<(String, String, String, String)>,
 }
 
-async fn server(seen: Arc<Mutex<Seen>>) -> String {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    tokio::spawn(async move {
-        loop {
-            let (mut sock, _) = listener.accept().await.unwrap();
-            let seen = seen.clone();
-            tokio::spawn(async move {
-                let (path, auth, body, ua) = read(&mut sock).await;
-                seen.lock().unwrap().requests.push((path.clone(), auth.clone(), body.clone(), ua.clone()));
-                let json_resp = |status: &str, v: Value| {
-                    let b = v.to_string();
-                    format!("HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{b}", b.len())
-                };
-                let resp = match (path.as_str(), auth.as_str()) {
-                    ("/token", _) if body.contains("refresh_token=old-refresh") => json_resp(
-                        "200 OK",
-                        json!({ "access_token": "fresh", "expires_in": 3600 }),
-                    ),
-                    ("/token", _) => json_resp("400 Bad Request", json!({ "error": "invalid_grant" })),
-                    ("/v1internal:loadCodeAssist", "Bearer fresh") => {
-                        json_resp("200 OK", json!({ "cloudaicompanionProject": "proj-1" }))
-                    }
-                    ("/v1alpha:fetchLicenses", "Bearer fresh") => json_resp(
-                        "200 OK",
-                        json!({ "licenses": [{ "userTier": "g1-pro-tier", "tierDisplayName": "Google AI Pro" }] }),
-                    ),
-                    ("/v1internal:loadCodeAssist", "Bearer newbie") => {
-                        json_resp("200 OK", json!({ "allowedTiers": [{ "id": "free-tier", "isDefault": true }] }))
-                    }
-                    ("/v1internal:onboardUser", "Bearer newbie") => json_resp(
-                        "200 OK",
-                        json!({ "done": true, "response": { "cloudaicompanionProject": { "id": "proj-2" } } }),
-                    ),
-                    // A fresh free-tier account: onboarding is a long-running
-                    // operation, polled by name, and answers with a bare string.
-                    ("/v1internal:loadCodeAssist", "Bearer patient") => {
-                        json_resp("200 OK", json!({ "allowedTiers": [{ "id": "free-tier", "isDefault": true }] }))
-                    }
-                    ("/v1internal:onboardUser", "Bearer patient") => {
-                        json_resp("200 OK", json!({ "name": "operations/abc", "done": false }))
-                    }
-                    ("/operations/abc", "Bearer patient") => json_resp(
-                        "200 OK",
-                        json!({ "done": true, "response": { "cloudaicompanionProject": "projects/2" } }),
-                    ),
-                    ("/v1internal:streamGenerateContent?alt=sse", "Bearer patient") => format!(
-                        "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\n\r\n{SSE}",
-                        SSE.len()
-                    ),
-                    ("/v1internal:streamGenerateContent?alt=sse", "Bearer newbie") => format!(
-                        "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\n\r\n{SSE}",
-                        SSE.len()
-                    ),
-                    ("/v1internal:fetchAvailableModels", "Bearer fresh") => json_resp(
-                        "200 OK",
-                        json!({ "models": { "gemini-3-pro": { "displayName": "Gemini 3 Pro", "maxTokens": 1000000,
-                                "quotaInfo": { "remainingFraction": 0.4, "resetTime": "2026-12-01T00:00:00Z" } } } }),
-                    ),
-                    // A Gemini CLI account is refused the Antigravity
-                    // catalogue; its quota buckets still name its models.
-                    ("/v1internal:fetchAvailableModels", "Bearer quotaed") => json_resp(
-                        "403 Forbidden",
-                        json!({ "error": { "code": 403, "status": "PERMISSION_DENIED", "message": "The caller does not have permission" } }),
-                    ),
-                    ("/v1internal:retrieveUserQuota", "Bearer quotaed") => json_resp(
-                        "200 OK",
-                        json!({ "buckets": [{ "modelId": "gemini-3-pro" }, { "modelId": "gemini-3-flash" }, { "modelId": "gemini-3-pro" }] }),
-                    ),
-                    ("/v1internal:streamGenerateContent?alt=sse", "Bearer fresh") => format!(
-                        "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\n\r\n{SSE}",
-                        SSE.len()
-                    ),
-                    ("/v1internal:streamGenerateContent?alt=sse", "Bearer limited") => json_resp(
-                        "429 Too Many Requests",
-                        json!({ "error": { "code": 429, "status": "RESOURCE_EXHAUSTED", "message": "Quota exceeded" } }),
-                    ),
-                    _ => json_resp("401 Unauthorized", json!({ "error": { "message": "no" } })),
-                };
-                sock.write_all(resp.as_bytes()).await.unwrap();
-                sock.shutdown().await.ok();
-            });
-        }
-    });
-    format!("http://{addr}")
-}
-
-async fn read(sock: &mut tokio::net::TcpStream) -> (String, String, String, String) {
-    let mut buf = Vec::new();
-    let mut chunk = [0u8; 8192];
-    loop {
-        let n = sock.read(&mut chunk).await.unwrap();
-        buf.extend_from_slice(&chunk[..n]);
-        let text = String::from_utf8_lossy(&buf).into_owned();
-        if let Some((head, body)) = text.split_once("\r\n\r\n") {
-            let len = head
-                .lines()
-                .find_map(|l| l.to_lowercase().strip_prefix("content-length: ").map(|v| v.trim().parse::<usize>().unwrap()))
-                .unwrap_or(0);
-            if body.len() >= len || n == 0 {
-                let path = head.split_whitespace().nth(1).unwrap_or("").to_owned();
-                let header = |name: &str| {
-                    head.lines()
-                        .find_map(|l| l.split_once(": ").filter(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.to_owned()))
-                        .unwrap_or_default()
-                };
-                return (path, header("authorization"), body.to_owned(), header("user-agent"));
+fn server(seen: Arc<Mutex<Seen>>) -> String {
+    common::serve(move |r| {
+        let (path, auth, body, ua) = (r.target.clone(), r.header("authorization").to_owned(), r.body.clone(), r.header("user-agent").to_owned());
+        seen.lock().unwrap().requests.push((path.clone(), auth.clone(), body.clone(), ua));
+        match (path.as_str(), auth.as_str()) {
+            ("/token", _) if body.contains("refresh_token=old-refresh") => common::json(
+                200,
+                json!({ "access_token": "fresh", "expires_in": 3600 }),
+            ),
+            ("/token", _) => common::json(400, json!({ "error": "invalid_grant" })),
+            ("/v1internal:loadCodeAssist", "Bearer fresh") => {
+                common::json(200, json!({ "cloudaicompanionProject": "proj-1" }))
             }
+            ("/v1alpha:fetchLicenses", "Bearer fresh") => common::json(
+                200,
+                json!({ "licenses": [{ "userTier": "g1-pro-tier", "tierDisplayName": "Google AI Pro" }] }),
+            ),
+            ("/v1internal:loadCodeAssist", "Bearer newbie") => {
+                common::json(200, json!({ "allowedTiers": [{ "id": "free-tier", "isDefault": true }] }))
+            }
+            ("/v1internal:onboardUser", "Bearer newbie") => common::json(
+                200,
+                json!({ "done": true, "response": { "cloudaicompanionProject": { "id": "proj-2" } } }),
+            ),
+            // A fresh free-tier account: onboarding is a long-running
+            // operation, polled by name, and answers with a bare string.
+            ("/v1internal:loadCodeAssist", "Bearer patient") => {
+                common::json(200, json!({ "allowedTiers": [{ "id": "free-tier", "isDefault": true }] }))
+            }
+            ("/v1internal:onboardUser", "Bearer patient") => {
+                common::json(200, json!({ "name": "operations/abc", "done": false }))
+            }
+            ("/operations/abc", "Bearer patient") => common::json(
+                200,
+                json!({ "done": true, "response": { "cloudaicompanionProject": "projects/2" } }),
+            ),
+            ("/v1internal:streamGenerateContent?alt=sse", "Bearer patient") => common::sse(SSE),
+            ("/v1internal:streamGenerateContent?alt=sse", "Bearer newbie") => common::sse(SSE),
+            ("/v1internal:fetchAvailableModels", "Bearer fresh") => common::json(
+                200,
+                json!({ "models": { "gemini-3-pro": { "displayName": "Gemini 3 Pro", "maxTokens": 1000000,
+                        "quotaInfo": { "remainingFraction": 0.4, "resetTime": "2026-12-01T00:00:00Z" } } } }),
+            ),
+            // A Gemini CLI account is refused the Antigravity
+            // catalogue; its quota buckets still name its models.
+            ("/v1internal:fetchAvailableModels", "Bearer quotaed") => common::json(
+                403,
+                json!({ "error": { "code": 403, "status": "PERMISSION_DENIED", "message": "The caller does not have permission" } }),
+            ),
+            ("/v1internal:retrieveUserQuota", "Bearer quotaed") => common::json(
+                200,
+                json!({ "buckets": [{ "modelId": "gemini-3-pro" }, { "modelId": "gemini-3-flash" }, { "modelId": "gemini-3-pro" }] }),
+            ),
+            ("/v1internal:streamGenerateContent?alt=sse", "Bearer fresh") => common::sse(SSE),
+            ("/v1internal:streamGenerateContent?alt=sse", "Bearer limited") => common::json(
+                429,
+                json!({ "error": { "code": 429, "status": "RESOURCE_EXHAUSTED", "message": "Quota exceeded" } }),
+            ),
+            _ => common::json(401, json!({ "error": { "message": "no" } })),
         }
-    }
+    })
 }
 
 fn token(email: &str, access: &str, refresh: &str, expires_at: u64, project: &str) -> GoogleToken {
@@ -179,7 +130,7 @@ fn request() -> Request {
 async fn google_accounts_renew_find_a_project_and_rotate_past_a_quota() {
     // One auth server per process: the token endpoint override is set once.
     let seen = Arc::new(Mutex::new(Seen { requests: vec![] }));
-    let base = server(seen.clone()).await;
+    let base = server(seen.clone());
     google::use_auth_server_for_tests(base.clone());
     google::use_licenses_server_for_tests(base.clone());
     let far = u64::MAX / 2;

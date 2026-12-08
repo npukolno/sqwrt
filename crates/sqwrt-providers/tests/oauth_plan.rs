@@ -13,8 +13,9 @@ use serde_json::{Value, json};
 use sqwrt_llm::{ContentBlock, Message, Provider, Request, Role, StreamEvent};
 use sqwrt_providers::oauth::{self, Login, OAuthToken};
 use sqwrt_providers::{Credentials, Pool, ProviderConfig, Secret, Store, Strategy};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpListener;
+
+mod common;
+use common::Seen;
 
 const CHAT: &str = concat!("data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hi\"},\"finish_reason\":\"stop\"}]}\n\n", "data: [DONE]\n\n");
 const MESSAGES: &str = concat!(
@@ -27,15 +28,6 @@ const RESPONSES: &str = concat!(
     "data: {\"type\":\"response.output_text.delta\",\"delta\":\"hi\"}\n\n",
     "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"usage\":{\"input_tokens\":3,\"output_tokens\":1}}}\n\n",
 );
-
-/// One request as the vendor saw it.
-#[derive(Debug, Clone)]
-struct Seen {
-    method: String,
-    target: String,
-    headers: HashMap<String, String>,
-    body: String,
-}
 
 #[derive(Default)]
 struct Vendor {
@@ -156,65 +148,24 @@ fn respond(v: &mut Vendor, base: &str, r: &Seen) -> (u16, &'static str, String) 
     }
 }
 
-/// The vendor, on its own thread so every test can reach it.
+/// The vendor, once for every test.
 fn vendor() -> (String, Arc<Mutex<Vendor>>) {
     static VENDOR: std::sync::OnceLock<(String, Arc<Mutex<Vendor>>)> = std::sync::OnceLock::new();
     VENDOR
         .get_or_init(|| {
             let state = Arc::new(Mutex::new(Vendor::default()));
-            let (tx, rx) = std::sync::mpsc::channel();
             let shared = state.clone();
-            std::thread::spawn(move || {
-                let rt = tokio::runtime::Runtime::new().unwrap();
-                rt.block_on(async move {
-                    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-                    let base = format!("http://{}", listener.local_addr().unwrap());
-                    tx.send(base.clone()).unwrap();
-                    loop {
-                        let (mut sock, _) = listener.accept().await.unwrap();
-                        let (state, base) = (shared.clone(), base.clone());
-                        tokio::spawn(async move {
-                            let Some(seen) = read(&mut sock).await else { return };
-                            let (status, kind, body) = {
-                                let mut v = state.lock().unwrap();
-                                v.seen.push(seen.clone());
-                                respond(&mut v, &base, &seen)
-                            };
-                            let head = format!("HTTP/1.1 {status} X\r\ncontent-type: {kind}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", body.len());
-                            let _ = sock.write_all(format!("{head}{body}").as_bytes()).await;
-                            sock.shutdown().await.ok();
-                        });
-                    }
-                });
+            let base = common::serve(move |seen| {
+                let mut v = shared.lock().unwrap();
+                v.seen.push(seen.clone());
+                // Copilot's token names the API host, which is this server.
+                let (status, kind, body) = respond(&mut v, &format!("http://{}", seen.header("host")), seen);
+                common::reply(status, kind, body)
             });
-            let base = rx.recv().unwrap();
             oauth::use_server_for_tests(base.clone());
             (base, state)
         })
         .clone()
-}
-
-async fn read(sock: &mut tokio::net::TcpStream) -> Option<Seen> {
-    let mut buf = Vec::new();
-    let mut chunk = [0u8; 8192];
-    loop {
-        let n = sock.read(&mut chunk).await.ok()?;
-        buf.extend_from_slice(&chunk[..n]);
-        let text = String::from_utf8_lossy(&buf).into_owned();
-        if let Some((head, body)) = text.split_once("\r\n\r\n") {
-            let headers: HashMap<String, String> =
-                head.lines().skip(1).filter_map(|l| l.split_once(": ")).map(|(k, v)| (k.to_lowercase(), v.to_owned())).collect();
-            let len = headers.get("content-length").and_then(|l| l.parse().ok()).unwrap_or(0);
-            if body.len() >= len || n == 0 {
-                let mut first = head.split_whitespace();
-                let (method, target) = (first.next()?.to_owned(), first.next()?.to_owned());
-                return Some(Seen { method, target, headers, body: body.to_owned() });
-            }
-        }
-        if n == 0 {
-            return None;
-        }
-    }
 }
 
 fn last(state: &Arc<Mutex<Vendor>>, method: &str, path: &str) -> Seen {

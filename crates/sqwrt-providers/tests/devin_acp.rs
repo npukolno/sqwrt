@@ -11,8 +11,8 @@ use serde_json::json;
 use sqwrt_llm::{ContentBlock, LlmError, Message, Provider, Request, Role, StopReason, StreamEvent, ToolSpec};
 use sqwrt_providers::oauth::{self, Login, OAuthToken};
 use sqwrt_providers::{Credentials, Pool, Protocol, ProviderConfig, Secret, devin};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpListener;
+
+mod common;
 
 const SCRIPT: &str = r#"#!/bin/sh
 log='LOG'
@@ -162,20 +162,9 @@ async fn a_token_the_cli_refuses_signs_the_account_out() {
 #[tokio::test]
 async fn devin_signs_in_through_its_browser_page_and_the_cli_names_the_account() {
     fake_cli();
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base = format!("http://{}", listener.local_addr().unwrap());
-    tokio::spawn(async move {
-        loop {
-            let (mut sock, _) = listener.accept().await.unwrap();
-            let mut buf = vec![0u8; 8192];
-            let n = sock.read(&mut buf).await.unwrap();
-            let req = String::from_utf8_lossy(&buf[..n]).into_owned();
-            let ok = req.starts_with("POST /auth/cli/token") && req.contains(r#""code":"dc""#) && req.contains("code_verifier");
-            let body = if ok { json!({ "token": "good" }) } else { json!({ "error": "bad" }) }.to_string();
-            let status = if ok { "200 OK" } else { "400 Bad Request" };
-            let resp = format!("HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{body}", body.len());
-            sock.write_all(resp.as_bytes()).await.unwrap();
-        }
+    let base = common::serve(|r| {
+        let ok = r.method == "POST" && r.target.starts_with("/auth/cli/token") && r.body.contains(r#""code":"dc""#) && r.body.contains("code_verifier");
+        if ok { common::json(200, json!({ "token": "good" })) } else { common::json(400, json!({ "error": "bad" })) }
     });
     oauth::use_server_for_tests(base);
 

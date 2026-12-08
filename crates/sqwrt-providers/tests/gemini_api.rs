@@ -6,8 +6,8 @@ use std::sync::{Arc, Mutex};
 use futures::StreamExt;
 use sqwrt_llm::{Message, Provider, Request, StopReason, StreamEvent};
 use sqwrt_providers::{Credentials, Pool, Protocol, ProviderConfig, Secret, Strategy, discover};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpListener;
+
+mod common;
 
 const SSE: &str = concat!(
     "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"weighing it\",\"thought\":true}]}}]}\n\n",
@@ -15,51 +15,26 @@ const SSE: &str = concat!(
     "\"usageMetadata\":{\"promptTokenCount\":7,\"candidatesTokenCount\":1}}\n\n",
 );
 
-async fn server(seen: Arc<Mutex<Vec<(String, String, String)>>>) -> String {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base = format!("http://{}/v1beta", listener.local_addr().unwrap());
-    tokio::spawn(async move {
-        loop {
-            let (mut sock, _) = listener.accept().await.unwrap();
-            let seen = seen.clone();
-            tokio::spawn(async move {
-                let mut buf = Vec::new();
-                let mut chunk = [0u8; 8192];
-                let (head, body) = loop {
-                    let n = sock.read(&mut chunk).await.unwrap();
-                    buf.extend_from_slice(&chunk[..n]);
-                    let text = String::from_utf8_lossy(&buf).into_owned();
-                    if let Some((head, body)) = text.split_once("\r\n\r\n") {
-                        let len = head.lines().find_map(|l| l.to_lowercase().strip_prefix("content-length: ").map(|v| v.trim().parse::<usize>().unwrap())).unwrap_or(0);
-                        if body.len() >= len || n == 0 {
-                            break (head.to_owned(), body.to_owned());
-                        }
-                    }
-                };
-                let target = head.split_whitespace().nth(1).unwrap_or_default().to_owned();
-                let key = head.lines().find_map(|l| l.to_lowercase().strip_prefix("x-goog-api-key: ").map(str::to_owned)).unwrap_or_default();
-                seen.lock().unwrap().push((target.clone(), key.clone(), body));
-                let (kind, reply) = match (target.as_str(), key.as_str()) {
-                    (_, k) if k != "aiza-key" => ("application/json", r#"{"error":{"code":400,"status":"INVALID_ARGUMENT","message":"API key not valid."}}"#.to_owned()),
-                    ("/v1beta/models?pageSize=1000", _) => ("application/json", r#"{"models":[{"name":"models/gemini-3-pro","supportedGenerationMethods":["generateContent"]}],"nextPageToken":"p2"}"#.to_owned()),
-                    ("/v1beta/models?pageSize=1000&pageToken=p2", _) => ("application/json", r#"{"models":[{"name":"models/gemini-3-flash","supportedGenerationMethods":["generateContent"]}]}"#.to_owned()),
-                    ("/v1beta/models/gemini-3-pro:streamGenerateContent?alt=sse", _) => ("text/event-stream", SSE.to_owned()),
-                    _ => ("application/json", "{}".to_owned()),
-                };
-                let status = if key == "aiza-key" { "200 OK" } else { "400 Bad Request" };
-                let resp = format!("HTTP/1.1 {status}\r\ncontent-type: {kind}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{reply}", reply.len());
-                sock.write_all(resp.as_bytes()).await.unwrap();
-                sock.shutdown().await.ok();
-            });
-        }
+fn server(seen: Arc<Mutex<Vec<(String, String, String)>>>) -> String {
+    let base = common::serve(move |r| {
+        let key = r.header("x-goog-api-key").to_owned();
+        seen.lock().unwrap().push((r.target.clone(), key.clone(), r.body.clone()));
+        let (kind, reply) = match (r.target.as_str(), key.as_str()) {
+            (_, k) if k != "aiza-key" => ("application/json", r#"{"error":{"code":400,"status":"INVALID_ARGUMENT","message":"API key not valid."}}"#),
+            ("/v1beta/models?pageSize=1000", _) => ("application/json", r#"{"models":[{"name":"models/gemini-3-pro","supportedGenerationMethods":["generateContent"]}],"nextPageToken":"p2"}"#),
+            ("/v1beta/models?pageSize=1000&pageToken=p2", _) => ("application/json", r#"{"models":[{"name":"models/gemini-3-flash","supportedGenerationMethods":["generateContent"]}]}"#),
+            ("/v1beta/models/gemini-3-pro:streamGenerateContent?alt=sse", _) => ("text/event-stream", SSE),
+            _ => ("application/json", "{}"),
+        };
+        common::reply(if key == "aiza-key" { 200 } else { 400 }, kind, reply)
     });
-    base
+    format!("{base}/v1beta")
 }
 
 #[tokio::test]
 async fn an_ai_studio_key_lists_every_page_and_streams_thoughts_and_text() {
     let seen = Arc::new(Mutex::new(Vec::new()));
-    let base = server(seen.clone()).await;
+    let base = server(seen.clone());
     let http = reqwest::Client::new();
 
     // Tried after the protocols that most servers speak; Google's own URL
