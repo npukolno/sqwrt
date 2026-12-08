@@ -11,20 +11,19 @@
 //! Every wire protocol here is one sqwrt already speaks. What a service adds
 //! is how its token is renewed and the headers its own client sends.
 
-use std::collections::{BTreeMap, HashMap};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::collections::BTreeMap;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use base64::Engine;
 use base64::engine::general_purpose::{STANDARD_NO_PAD, URL_SAFE_NO_PAD};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use sqwrt_llm::{ContentBlock, LlmError, Request};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
-pub use crate::chatgpt::TokenError;
+pub use crate::signin::TokenError;
+use crate::signin::{self, challenge, claims, encode, now, random};
 use crate::usage::{self, Limit, Usage, number, time};
 use crate::{ModelInfo, Protocol};
 
@@ -406,7 +405,7 @@ impl OAuthToken {
     }
 
     pub fn expires_soon(&self) -> bool {
-        let soon = |at: u64| at != 0 && at <= now() + REFRESH_AHEAD;
+        let soon = |at: u64| at != 0 && signin::expires_soon(at, REFRESH_AHEAD);
         soon(self.expires_at) || (self.needs_key() && (self.api_key.is_empty() || soon(self.api_expires_at)))
     }
 
@@ -435,25 +434,6 @@ impl OAuthToken {
         let life = v["expires_in"].as_u64().or_else(|| v["expires_in"].as_str()?.parse().ok()).unwrap_or(default_life);
         self.expires_at = if life == 0 { 0 } else { now() + life };
     }
-}
-
-fn now() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
-}
-
-fn random(n: usize) -> String {
-    let mut buf = vec![0u8; n];
-    getrandom::fill(&mut buf).expect("system randomness");
-    URL_SAFE_NO_PAD.encode(buf)
-}
-
-/// The claims of a JWT, unverified: only to name the account.
-fn claims(jwt: &str) -> Value {
-    jwt.split('.')
-        .nth(1)
-        .and_then(|p| URL_SAFE_NO_PAD.decode(p.trim_end_matches('=')).ok())
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or_default()
 }
 
 fn named(c: &Value) -> Option<String> {
@@ -788,7 +768,7 @@ impl Login {
                 }
             }
             Kind::Cline => {
-                let listener = TcpListener::bind(("127.0.0.1", 0)).await.context("opening the local callback port")?;
+                let listener = signin::bind(&[]).await?;
                 let redirect_uri = format!("http://127.0.0.1:{}{CALLBACK}", listener.local_addr()?.port());
                 let url = format!(
                     "{}/auth/authorize?client_type=extension&callback_url={r}&redirect_uri={r}",
@@ -804,7 +784,7 @@ impl Login {
                 let redirect_uri = format!("http://127.0.0.1:{DEVIN_PORT}{CALLBACK}");
                 // The Devin CLI sends a 96-byte verifier.
                 let (state, verifier) = (random(32), random(96));
-                let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
+                let challenge = challenge(&verifier);
                 let params = [
                     ("redirect_uri", redirect_uri.as_str()),
                     ("state", &state),
@@ -812,13 +792,12 @@ impl Login {
                     ("code_challenge", &challenge),
                     ("code_challenge_method", "S256"),
                 ];
-                let query: Vec<String> = params.iter().map(|(k, v)| format!("{k}={}", encode(v))).collect();
-                let url = format!("{}?{}", at(DEVIN_AUTHORIZE), query.join("&"));
+                let url = format!("{}?{}", at(DEVIN_AUTHORIZE), signin::query(&params));
                 Step::Browser { url, listener: Some(listener), redirect_uri, state, verifier }
             }
             Kind::Claude => {
                 let (state, verifier) = (random(32), random(48));
-                let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
+                let challenge = challenge(&verifier);
                 let params = [
                     ("code", "true"),
                     ("client_id", CLAUDE_CLIENT),
@@ -832,8 +811,7 @@ impl Login {
                     // take over the first one's session.
                     ("prompt", "login"),
                 ];
-                let query: Vec<String> = params.iter().map(|(k, v)| format!("{k}={}", encode(v))).collect();
-                let url = format!("{}?{}", at(CLAUDE_AUTHORIZE), query.join("&"));
+                let url = format!("{}?{}", at(CLAUDE_AUTHORIZE), signin::query(&params));
                 Step::Browser { url, listener: None, redirect_uri: CLAUDE_REDIRECT.into(), state, verifier }
             }
         };
@@ -870,7 +848,7 @@ impl Login {
         match &self.step {
             Step::Device { code, interval, deadline, .. } => Ok(Callback(Answer::Tokens(self.poll(code, *interval, *deadline).await?))),
             Step::Browser { listener: Some(listener), .. } => {
-                tokio::time::timeout(LOGIN_TIMEOUT, self.listen(listener)).await.context("the sign-in timed out")?
+                signin::callback(listener, CALLBACK, LOGIN_TIMEOUT, |query| self.parse(query)).await
             }
             // The page shows the code; only a paste finishes it.
             Step::Browser { listener: None, .. } => std::future::pending().await,
@@ -892,14 +870,9 @@ impl Login {
     }
 
     fn parse(&self, query: &str) -> Result<Callback> {
-        let params: HashMap<String, String> =
-            query.split(['&', '#']).filter_map(|kv| kv.split_once('=')).map(|(k, v)| (decode(k), decode(v))).collect();
-        if let Some(err) = params.get("error") {
-            if err == "access_denied" {
-                bail!("access was declined in the browser");
-            }
-            bail!("{err}: {}", params.get("error_description").map_or("", |d| d.as_str()));
-        }
+        // Some vendors put the answer after a `#`.
+        let params = signin::params(&query.replace('#', "&"));
+        signin::refusal(&params)?;
         let code = params.get("code").context("no authorization code in the answer")?;
         self.check(code, params.get("state").cloned())
     }
@@ -915,31 +888,6 @@ impl Login {
             bail!("no authorization code in the answer");
         }
         Ok(Callback(Answer::Code { code: code.to_owned(), state }))
-    }
-
-    async fn listen(&self, listener: &TcpListener) -> Result<Callback> {
-        loop {
-            let (mut sock, _) = listener.accept().await?;
-            let mut buf = vec![0u8; 16384];
-            let n = sock.read(&mut buf).await.unwrap_or(0);
-            let head = String::from_utf8_lossy(&buf[..n]).into_owned();
-            let target = head.split_whitespace().nth(1).unwrap_or("/").to_owned();
-            let Some(query) = target.strip_prefix(CALLBACK).map(|q| q.trim_start_matches('?').to_owned()) else {
-                let _ = sock.write_all(b"HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n").await;
-                continue;
-            };
-            let result = self.parse(&query);
-            let page = match &result {
-                Ok(_) => "<h3>Signed in. You can close this tab and go back to sqwrt.</h3>".to_owned(),
-                Err(e) => format!("<h3>Sign-in did not finish</h3><p>{}</p>", html(&format!("{e:#}"))),
-            };
-            let resp = format!(
-                "HTTP/1.1 200 OK\r\ncontent-type: text/html; charset=utf-8\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{page}",
-                page.len()
-            );
-            let _ = sock.write_all(resp.as_bytes()).await;
-            return result;
-        }
     }
 
     /// Ask the vendor until the user is through, declines, or the code expires.
@@ -1352,7 +1300,7 @@ pub async fn refresh(http: &reqwest::Client, t: &OAuthToken) -> Result<OAuthToke
         }
         Kind::Copilot => {
             // A GitHub token that expires is renewed first; most never do.
-            if !t.refresh_token.is_empty() && t.expires_at != 0 && t.expires_at <= now() + REFRESH_AHEAD {
+            if !t.refresh_token.is_empty() && t.expires_at != 0 && signin::expires_soon(t.expires_at, REFRESH_AHEAD) {
                 let v = grant(http.post(at(GITHUB_TOKEN)).form(&form(COPILOT_CLIENT))).await?;
                 if v["error"].is_string() {
                     return Err(TokenError::SignInAgain(v["error"].as_str().unwrap_or_default().to_owned()));
@@ -1591,44 +1539,6 @@ fn kimi_usage(v: &Value) -> Usage {
         limits.push(Limit::new(name, ratio * 100.0, reset));
     }
     Usage { plan: None, limits }
-}
-
-// ── text ────────────────────────────────────────────────────────────────
-
-fn encode(s: &str) -> String {
-    let mut out = String::new();
-    for b in s.bytes() {
-        match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(b as char),
-            _ => out.push_str(&format!("%{b:02X}")),
-        }
-    }
-    out
-}
-
-fn decode(s: &str) -> String {
-    let bytes = s.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        match bytes[i] {
-            b'+' => out.push(b' '),
-            b'%' if i + 2 < bytes.len() => match u8::from_str_radix(&s[i + 1..i + 3], 16) {
-                Ok(b) => {
-                    out.push(b);
-                    i += 2;
-                }
-                Err(_) => out.push(b'%'),
-            },
-            b => out.push(b),
-        }
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
-fn html(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
 }
 
 #[cfg(test)]

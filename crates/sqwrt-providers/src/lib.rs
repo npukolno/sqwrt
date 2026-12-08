@@ -17,6 +17,7 @@ pub mod oauth;
 mod openai;
 mod pool;
 mod responses;
+mod signin;
 mod store;
 pub mod usage;
 

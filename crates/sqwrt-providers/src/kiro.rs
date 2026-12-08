@@ -12,17 +12,17 @@
 //! The chat request is JSON; the answer is an AWS binary event stream.
 
 use std::collections::HashMap;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
-use base64::Engine;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use sqwrt_llm::{ContentBlock, Effort, LlmError, Reasoning, ReasoningFormat, Request, Role, StopReason, StreamEvent};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::AsyncWriteExt;
 use tokio::net::TcpListener;
+
+pub use crate::signin::TokenError;
+use crate::signin::{self, challenge, encode, now, params, random};
 
 use crate::usage::{self, Limit, Usage};
 use crate::{ModelInfo, finish_tool_call};
@@ -160,7 +160,7 @@ impl std::fmt::Debug for KiroToken {
 
 impl KiroToken {
     pub fn expires_soon(&self) -> bool {
-        self.expires_at <= now() + REFRESH_AHEAD
+        signin::expires_soon(self.expires_at, REFRESH_AHEAD)
     }
 
     /// The subscription that pays, in words worth showing.
@@ -192,20 +192,6 @@ impl KiroToken {
             None => format!("https://management.{}.kiro.dev", self.region()),
         }
     }
-}
-
-fn now() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
-}
-
-fn random(n: usize) -> String {
-    let mut buf = vec![0u8; n];
-    getrandom::fill(&mut buf).expect("system randomness");
-    URL_SAFE_NO_PAD.encode(buf)
-}
-
-fn challenge(verifier: &str) -> String {
-    URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()))
 }
 
 /// What the browser brought back: a code, and for a social sign-in the
@@ -242,19 +228,9 @@ pub struct Login {
 impl Login {
     /// Prepare a sign-in: a new account, or `again` to renew one.
     pub async fn start(http: &reqwest::Client, again: Option<&KiroToken>) -> Result<Self> {
-        let mut listener = None;
-        for port in PORTS {
-            if let Ok(l) = TcpListener::bind(("127.0.0.1", port)).await {
-                listener = Some(l);
-                break;
-            }
-        }
-        let listener = match listener {
-            Some(l) => l,
-            // Only an organisation's own provider insists on a registered
-            // port; everything else takes any, so a busy machine still works.
-            None => TcpListener::bind(("127.0.0.1", 0)).await.context("opening the local callback port")?,
-        };
+        // Only an organisation's own provider insists on a registered
+        // port; everything else takes any, so a busy machine still works.
+        let listener = signin::bind(&PORTS).await?;
         let port = listener.local_addr()?.port();
         let origin = format!("http://localhost:{port}");
         let (state, verifier) = (random(24), random(32));
@@ -266,9 +242,8 @@ impl Login {
             // What kiro-cli itself says it is; the portal maps it to KiroCLI.
             ("redirect_from", "kirocli".to_owned()),
         ];
-        let query: Vec<String> = params.iter().map(|(k, v)| format!("{k}={}", encode(v))).collect();
         Ok(Self {
-            url: format!("{PORTAL}?{}", query.join("&")),
+            url: format!("{PORTAL}?{}", signin::query(&params)),
             listener,
             origin,
             state,
@@ -290,17 +265,12 @@ impl Login {
     pub async fn callback(&self) -> Result<Callback> {
         let wait = async {
             loop {
-                let (mut sock, _) = self.listener.accept().await?;
-                let mut buf = vec![0u8; 16384];
-                let n = sock.read(&mut buf).await.unwrap_or(0);
-                let head = String::from_utf8_lossy(&buf[..n]).into_owned();
-                let target = head.split_whitespace().nth(1).unwrap_or("/").to_owned();
-                let (path, query) = target.split_once('?').unwrap_or((target.as_str(), ""));
+                let (mut sock, path, query) = signin::accept(&self.listener).await?;
                 if path != CALLBACK && path != SIGNIN_CALLBACK {
-                    let _ = sock.write_all(b"HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n").await;
+                    signin::not_found(&mut sock).await;
                     continue;
                 }
-                match self.arrived(query).await {
+                match self.arrived(&query).await {
                     // Done: tell the portal to show that it worked.
                     Ok(Arrived::Done(cb)) => {
                         let _ = sock.write_all(redirect(&format!("{PORTAL}?auth_status=success&redirect_from=kirocli")).as_bytes()).await;
@@ -603,24 +573,6 @@ impl Tokens {
 
 // ── tokens ──────────────────────────────────────────────────────────────
 
-/// Why a token request failed.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum TokenError {
-    /// The refresh token is gone for good: sign in again.
-    SignInAgain(String),
-    /// Network trouble or a server error; the tokens may still be fine.
-    Temporary(String),
-}
-
-impl std::fmt::Display for TokenError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            TokenError::SignInAgain(why) => write!(f, "signed out ({why}); sign in again in /providers"),
-            TokenError::Temporary(why) => f.write_str(why),
-        }
-    }
-}
-
 /// A new access token for `t`. Every path here rotates its refresh token, so
 /// the answer's one replaces the old.
 pub async fn refresh(http: &reqwest::Client, t: &KiroToken) -> Result<KiroToken, TokenError> {
@@ -704,11 +656,7 @@ pub async fn revoke(http: &reqwest::Client, t: &KiroToken) -> Result<()> {
 /// The `email` an OIDC access token carries, for a provider that has no
 /// usage endpoint to ask.
 fn claim_email(access: &str) -> Option<String> {
-    let claims: Value = access
-        .split('.')
-        .nth(1)
-        .and_then(|p| URL_SAFE_NO_PAD.decode(p.trim_end_matches('=')).ok())
-        .and_then(|b| serde_json::from_slice(&b).ok())?;
+    let claims = signin::claims(access);
     ["email", "preferred_username", "upn", "unique_name"]
         .iter()
         .find_map(|k| claims[*k].as_str())
@@ -817,7 +765,7 @@ async fn whoami(http: &reqwest::Client, t: &KiroToken) -> (Option<String>, Optio
     }
     let v: Value = resp.json().await.unwrap_or(Value::Null);
     let email = v["userInfo"]["email"].as_str().filter(|e| !e.is_empty()).map(str::to_owned);
-    let plan = v["subscriptionInfo"]["subscriptionTitle"].as_str().filter(|p| !p.is_empty()).map(titlecase);
+    let plan = v["subscriptionInfo"]["subscriptionTitle"].as_str().filter(|p| !p.is_empty()).map(usage::titlecase);
     (email, plan)
 }
 
@@ -861,22 +809,8 @@ fn limits(v: &Value) -> Usage {
             out.extend(counted(bonus, format!("Bonus · {name}"), ends).map(Limit::ending));
         }
     }
-    let plan = v["subscriptionInfo"]["subscriptionTitle"].as_str().filter(|p| !p.is_empty()).map(titlecase);
+    let plan = v["subscriptionInfo"]["subscriptionTitle"].as_str().filter(|p| !p.is_empty()).map(usage::titlecase);
     Usage { plan, limits: out }
-}
-
-/// `KIRO FREE` is how the control plane shouts it; users read `Kiro Free`.
-fn titlecase(s: &str) -> String {
-    s.split_whitespace()
-        .map(|w| {
-            let mut c = w.chars();
-            match c.next() {
-                Some(first) => format!("{}{}", first.to_uppercase(), c.as_str().to_lowercase()),
-                None => String::new(),
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
 }
 
 /// The models this account may use, as its plan allows.
@@ -1428,46 +1362,6 @@ pub fn explain(body: &str) -> Option<String> {
     }
 }
 
-fn encode(s: &str) -> String {
-    let mut out = String::new();
-    for b in s.bytes() {
-        match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(b as char),
-            _ => out.push_str(&format!("%{b:02X}")),
-        }
-    }
-    out
-}
-
-fn decode(s: &str) -> String {
-    let bytes = s.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        match bytes[i] {
-            b'+' => out.push(b' '),
-            b'%' if i + 2 < bytes.len() => match u8::from_str_radix(&s[i + 1..i + 3], 16) {
-                Ok(b) => {
-                    out.push(b);
-                    i += 2;
-                }
-                Err(_) => out.push(b'%'),
-            },
-            b => out.push(b),
-        }
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
-fn params(query: &str) -> HashMap<String, String> {
-    query
-        .split('&')
-        .filter_map(|kv| kv.split_once('='))
-        .map(|(k, v)| (decode(k), decode(v)))
-        .collect()
-}
-
 /// An event stream frame, for tests and nothing else: the two checksums make
 /// one tedious to write by hand.
 #[cfg(test)]
@@ -1699,7 +1593,7 @@ mod tests {
 
     #[test]
     fn a_sign_in_only_takes_its_own_answer() {
-        assert_eq!(titlecase("KIRO PRO+"), "Kiro Pro+");
+        assert_eq!(usage::titlecase("KIRO PRO+"), "Kiro Pro+");
         assert_eq!(status_of("ThrottlingException"), 429);
         assert!(explain(r#"{"reason":"MONTHLY_REQUEST_COUNT"}"#).is_some());
         assert_eq!(explain(r#"{"reason":"REQUEST_BODY_INVALID"}"#), None);
