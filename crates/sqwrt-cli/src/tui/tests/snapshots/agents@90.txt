@@ -2,13 +2,12 @@
       ▄██▄       ▄█▀▀▀▀ ▄█▀▀█▄ ██   ██ ██▀▀█▄ ▀▀██▀▀
     ▄████╭ extensions ───────────────────────────────────────────────────── esc ╮
     ▀████│                                                                      │
-         │  Servers 2   Skills 2   Agents 2   Hooks 2   Discover                │
+         │  Servers 2   Skills 2   Agents 3   Hooks 2   Discover                │
   or/clau│                                                                      │
   2 MCP s│                                                                      │
   /help f│  › explore  Read-only search through the code              built-in  │
          │    general  Anything the main agent can do                 built-in  │
-         │                                                                      │
-         │                                                                      │
+         │    deploy   Ships the build to production             project · off  │
          │                                                                      │
          │                                                                      │
          │                                                                      │
@@ -21,6 +20,7 @@
          │                                                                      │
          │                                                                      │
          │  read_file, grep, glob · the current model                           │
+         │  project agents come with the repo, so they are off · t trust        │
          │                                                                      │
          │  the model starts them with its task tool · .sqwrt/agents/*.md       │
          │  f filter · ← → tabs · esc close                                     │

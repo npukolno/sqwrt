@@ -7,7 +7,7 @@
   2 MCP servers · 2 skills · 2 hooks                                                                       │                              │
   /help for commands · ctrl+k goes╭ extensions ───────────────────────────────────────────────────── esc ╮ │ ▼ MCP                    1/2 │
                                   │                                                                      │ │ ● fake             connected │
-                                  │  Servers 2   Skills 2   Agents 2   Hooks 2   Discover                │ │ ● gone                 error │
+                                  │  Servers 2   Skills 2   Agents 3   Hooks 2   Discover                │ │ ● gone                 error │
                                   │  /                                                                   │ │                              │
                                   │                                                                      │ │                              │
                                   │  type what you are after and press enter: skills.sh and the MCP      │ │                              │

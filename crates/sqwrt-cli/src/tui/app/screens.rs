@@ -28,7 +28,7 @@ impl App {
         // Tests list their own, not what this machine has.
         if !cfg!(test) {
             self.skills = crate::skills::discover(self.store.dir(), &self.cwd);
-            self.agents = crate::agents::discover(self.store.dir(), &self.cwd);
+            self.agents = crate::agents::Agents::load(self.store.dir(), &self.cwd);
         }
     }
 
@@ -171,6 +171,7 @@ impl App {
         match &self.overlay {
             Some(Overlay::Screen(s)) if s.current() == Tab::Servers => self.trust_mcp(),
             Some(Overlay::Screen(s)) if s.current() == Tab::Hooks => self.trust_hooks(),
+            Some(Overlay::Screen(s)) if s.current() == Tab::Agents => self.trust_agents(),
             _ => {}
         }
     }
@@ -181,6 +182,7 @@ impl App {
             (Action::Trust, Target::Server(_)) => self.trust_mcp(),
             (Action::Switch, Target::Server(i)) => self.switch_mcp(i),
             (Action::Trust, Target::Hook(_)) => self.trust_hooks(),
+            (Action::Trust, Target::Agent(_)) => self.trust_agents(),
             (Action::Open, Target::Skill(i)) => self.pick_skill(i),
             (Action::Open, Target::Command(i)) => self.run_listed(i),
             (Action::Open, Target::Found(i)) => self.look_at(i),
@@ -265,6 +267,22 @@ impl App {
         }
         match self.hooks.trust_project() {
             Ok(()) => self.toast("project hooks are on", Level::Info),
+            Err(e) => self.toast(format!("could not save trust: {e:#}"), Level::Error),
+        }
+    }
+
+    // ── subagents ───────────────────────────────────────────────────────
+
+    /// Offer the project's subagents, and remember its agent files as
+    /// trusted. The task tool lists its agents when a session starts, so a
+    /// session that runs keeps the ones it had.
+    fn trust_agents(&mut self) {
+        if !self.agents.untrusted() {
+            return;
+        }
+        match self.agents.trust_project() {
+            Ok(()) if self.session.is_some() => self.toast("project subagents are on from the next session: /new", Level::Info),
+            Ok(()) => self.toast("project subagents are on", Level::Info),
             Err(e) => self.toast(format!("could not save trust: {e:#}"), Level::Error),
         }
     }

@@ -445,8 +445,9 @@ pub struct App {
     pub has_providers: bool,
     /// Skills visible from this folder, for `/name` and the skills popup.
     pub skills: Vec<Skill>,
-    /// Subagents the model can start from this folder, for their tab.
-    pub agents: Vec<sqwrt_core::AgentDef>,
+    /// Subagents the model can start from this folder, and the project's
+    /// that wait for trust, for their tab.
+    pub agents: crate::agents::Agents,
     /// MCP servers of this folder, shared by every session.
     pub mcp: Arc<Mcp>,
     /// Hooks of this folder, shared by every session.
@@ -581,7 +582,7 @@ impl App {
             sqwrtik: Sqwrtik::default(),
             has_providers: false,
             skills: Vec::new(),
-            agents: Vec::new(),
+            agents: Default::default(),
             mcp,
             hooks,
             sandbox,
@@ -627,15 +628,11 @@ impl App {
 
         app.look_around();
         app.skills = crate::skills::discover(app.store.dir(), &app.cwd);
-        app.agents = crate::agents::discover(app.store.dir(), &app.cwd);
-        let waiting = match (app.hooks.untrusted(), app.mcp.untrusted()) {
-            (true, true) => Some("this project has hooks and MCP servers — /hooks and /mcp to review and turn them on"),
-            (true, false) => Some("this project has hooks — /hooks to review and turn them on"),
-            (false, true) => Some("this project has MCP servers — /mcp to review and turn them on"),
-            (false, false) => None,
-        };
-        if let Some(text) = waiting {
-            app.toast(text, Level::Info);
+        app.agents = crate::agents::Agents::load(app.store.dir(), &app.cwd);
+        let held = [(app.hooks.untrusted(), "hooks", "/hooks"), (app.agents.untrusted(), "subagents", "/agents"), (app.mcp.untrusted(), "MCP servers", "/mcp")];
+        let (what, commands): (Vec<_>, Vec<_>) = held.into_iter().filter(|h| h.0).map(|(_, what, command)| (what, command)).unzip();
+        if !what.is_empty() {
+            app.toast(format!("this project has {} — {} to review and turn them on", and(&what), and(&commands)), Level::Info);
         }
         let config = app.store.load_config()?;
         app.has_providers = !config.providers.is_empty();
@@ -828,4 +825,13 @@ pub use super::input::IMAGE_MARK;
 /// What the `n`th picture of a prompt is called: `[Image #1]`.
 pub fn image_label(n: usize) -> String {
     format!("{IMAGE_MARK}{n}]")
+}
+
+/// `a`, `a and b`, `a, b and c`.
+fn and(items: &[&str]) -> String {
+    match items {
+        [] => String::new(),
+        [one] => (*one).to_owned(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
 }

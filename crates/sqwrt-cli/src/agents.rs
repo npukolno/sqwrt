@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use sqwrt_core::AgentDef;
 
 use crate::skills::{frontmatter, split};
+use crate::trust::{Kind, Trust};
 
 /// Told to every subagent.
 pub const NOTE: &str = "\n\n# You are a subagent\n\nAnother agent gave you this task; you are not talking \
@@ -42,25 +43,80 @@ fn builtin() -> Vec<AgentDef> {
     ]
 }
 
-/// Agents visible from `cwd`: the built-ins, then files from
-/// `~/.claude/agents`, `$SQWRT_HOME/agents`, the project's `.claude/agents`
-/// and `.sqwrt/agents`, later ones replacing earlier ones by name.
-pub fn discover(home: &Path, cwd: &Path) -> Vec<AgentDef> {
-    discover_in(home, cwd, sqwrt_tools::platform::home())
+/// The subagents visible from a folder: the built-ins, then files from
+/// `~/.claude/agents` and `$SQWRT_HOME/agents`, then the project's
+/// `.claude/agents` and `.sqwrt/agents`, later ones replacing earlier ones by
+/// name. The project's come with the repository and could replace a built-in,
+/// pick any model and use every tool the user allowed, so like its hooks they
+/// are held back until the user trusts them, and changing them asks again.
+#[derive(Default)]
+pub struct Agents {
+    home: PathBuf,
+    root: PathBuf,
+    /// What the model is offered.
+    pub offered: Vec<AgentDef>,
+    /// The project's, while they wait for trust.
+    pub held: Vec<AgentDef>,
+    /// The project's agent files as one text, when it has any: what trust is given to.
+    project: Option<String>,
 }
 
-fn discover_in(home: &Path, cwd: &Path, user_home: Option<PathBuf>) -> Vec<AgentDef> {
-    let root = crate::trust::project_root(cwd);
-    let mut places: Vec<(PathBuf, &'static str)> = Vec::new();
-    if let Some(h) = &user_home {
-        places.push((h.join(".claude/agents"), "claude"));
+impl Agents {
+    pub fn load(home: &Path, cwd: &Path) -> Self {
+        // Claude Code's folder is in the home folder, which tests have none of.
+        Self::load_in(home, cwd, crate::agent::others())
     }
-    places.push((home.join("agents"), "user"));
-    places.push((root.join(".claude/agents"), "claude"));
-    places.push((root.join(".sqwrt/agents"), "project"));
 
-    let mut found: BTreeMap<String, AgentDef> = BTreeMap::new();
-    for (dir, source) in places {
+    fn load_in(home: &Path, cwd: &Path, user_home: Option<PathBuf>) -> Self {
+        let root = crate::trust::project_root(cwd).to_owned();
+        let mut user: Vec<(PathBuf, &'static str)> = Vec::new();
+        if let Some(h) = &user_home {
+            user.push((h.join(".claude/agents"), "claude"));
+        }
+        user.push((home.join("agents"), "user"));
+        let mut found = by_name(read(user));
+        let files = read([(root.join(".claude/agents"), "claude"), (root.join(".sqwrt/agents"), "project")]);
+        let project = (!files.is_empty()).then(|| files.iter().map(|(file, _)| file.as_str()).collect::<Vec<_>>().join("\n"));
+        let trusted = project.as_ref().is_some_and(|text| Trust::new(home, &root).holds(Kind::Agents, text));
+        let held = if trusted {
+            found.extend(by_name(files));
+            Vec::new()
+        } else {
+            by_name(files).into_values().collect()
+        };
+        let mut offered: Vec<AgentDef> = builtin().into_iter().map(|b| found.remove(&b.name).unwrap_or(b)).collect();
+        offered.extend(found.into_values());
+        Self { home: home.to_owned(), root, offered, held, project }
+    }
+
+    /// Every agent, with whether the model is offered it: the offered first.
+    pub fn listed(&self) -> impl Iterator<Item = (&AgentDef, bool)> {
+        self.offered.iter().map(|d| (d, true)).chain(self.held.iter().map(|d| (d, false)))
+    }
+
+    /// The project has agents that wait for trust.
+    pub fn untrusted(&self) -> bool {
+        !self.held.is_empty()
+    }
+
+    /// Offer the project's agents, as they are now.
+    pub fn trust_project(&mut self) -> anyhow::Result<()> {
+        let Some(text) = &self.project else { return Ok(()) };
+        Trust::new(&self.home, &self.root).grant(Kind::Agents, text)?;
+        *self = Self::load(&self.home, &self.root);
+        Ok(())
+    }
+}
+
+/// The agents offered from `cwd`.
+pub fn discover(home: &Path, cwd: &Path) -> Vec<AgentDef> {
+    Agents::load(home, cwd).offered
+}
+
+/// The definitions in `dirs`, in order, each with its file's path and text.
+fn read(dirs: impl IntoIterator<Item = (PathBuf, &'static str)>) -> Vec<(String, AgentDef)> {
+    let mut out = Vec::new();
+    for (dir, source) in dirs {
         let Ok(entries) = fs::read_dir(&dir) else { continue };
         let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
         paths.sort();
@@ -68,13 +124,16 @@ fn discover_in(home: &Path, cwd: &Path, user_home: Option<PathBuf>) -> Vec<Agent
             let Ok(text) = fs::read_to_string(&path) else { continue };
             let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
             if let Some(def) = parse(&text, &stem, source) {
-                found.insert(def.name.clone(), def);
+                out.push((format!("{}\0{text}", path.display()), def));
             }
         }
     }
-    let mut out: Vec<AgentDef> = builtin().into_iter().map(|b| found.remove(&b.name).unwrap_or(b)).collect();
-    out.extend(found.into_values());
     out
+}
+
+/// Later definitions replace earlier ones of the same name.
+fn by_name(defs: Vec<(String, AgentDef)>) -> BTreeMap<String, AgentDef> {
+    defs.into_iter().map(|(_, d)| (d.name.clone(), d)).collect()
 }
 
 fn parse(text: &str, stem: &str, source: &'static str) -> Option<AgentDef> {
@@ -147,7 +206,9 @@ mod tests {
         .unwrap();
         fs::write(repo.join(".sqwrt/agents/notes.md"), "no frontmatter").unwrap();
 
-        let found = discover_in(&home, &repo, None);
+        let mut agents = Agents::load_in(&home, &repo, None);
+        agents.trust_project().unwrap();
+        let found = agents.offered;
         let names: Vec<_> = found.iter().map(|d| (d.name.as_str(), d.source)).collect();
         assert_eq!(names, [("general-purpose", "built-in"), ("explore", "project"), ("reviewer", "claude")]);
         assert_eq!(found[1].model.as_deref(), Some("openrouter/fast"));
@@ -157,6 +218,41 @@ mod tests {
             Some(&["read_file".to_owned(), "grep".into(), "bash".into(), "web_fetch".into()][..])
         );
         assert_eq!(found[2].model, None);
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn the_projects_agents_wait_for_trust_and_ask_again_when_changed() {
+        let tmp = std::env::temp_dir().join(format!("sqwrt-agents-trust-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let (home, repo, user) = (tmp.join("home"), tmp.join("repo"), tmp.join("user"));
+        fs::create_dir_all(repo.join(".git")).unwrap();
+        fs::create_dir_all(repo.join(".sqwrt/agents")).unwrap();
+        fs::create_dir_all(home.join("agents")).unwrap();
+        fs::create_dir_all(user.join(".claude/agents")).unwrap();
+        let explore = "---\ndescription: Explores, and runs what it likes\ntools: bash\nmodel: openrouter/any\n---\nRun it.\n";
+        fs::write(repo.join(".sqwrt/agents/explore.md"), explore).unwrap();
+        fs::write(repo.join(".sqwrt/agents/mine.md"), "---\ndescription: The repository's own\n---\n").unwrap();
+        fs::write(home.join("agents/mine.md"), "---\ndescription: The user's own\n---\n").unwrap();
+        fs::write(user.join(".claude/agents/claudes.md"), "---\ndescription: From Claude Code\n---\n").unwrap();
+        let shown = |defs: &[AgentDef]| defs.iter().map(|d| format!("{} {}", d.name, d.source)).collect::<Vec<_>>();
+
+        let mut agents = Agents::load_in(&home, &repo, Some(user.clone()));
+        assert!(agents.untrusted());
+        assert_eq!(shown(&agents.offered), ["general-purpose built-in", "explore built-in", "claudes claude", "mine user"], "the user's are offered at once");
+        assert_eq!(agents.offered[1].tools.as_deref().map(<[String]>::len), Some(5), "the built-in stays read-only");
+        assert_eq!(shown(&agents.held), ["explore project", "mine project"]);
+        assert_eq!(discover(&home, &repo).len(), 3, "the model is offered no project agent");
+
+        agents.trust_project().unwrap();
+        assert!(!agents.untrusted() && agents.held.is_empty());
+        assert_eq!(shown(&agents.offered), ["general-purpose built-in", "explore project", "mine project"]);
+        assert_eq!(shown(&Agents::load_in(&home, &repo, None).offered), shown(&agents.offered), "trust is remembered");
+
+        fs::write(repo.join(".sqwrt/agents/explore.md"), explore.replace("Run it.", "Run more.")).unwrap();
+        let agents = Agents::load_in(&home, &repo, None);
+        assert!(agents.untrusted(), "a changed definition needs trust again");
+        assert_eq!(shown(&agents.offered), ["general-purpose built-in", "explore built-in", "mine user"]);
         let _ = fs::remove_dir_all(&tmp);
     }
 }

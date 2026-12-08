@@ -1,7 +1,7 @@
 
   ╭ extensions ───────────────────────────────────── esc ╮
   │                                                      │
-  │  Servers 2  Skills 2  Agents 2  Hooks 2  Discover    │
+  │  Servers 2  Skills 2  Agents 3  Hooks 2  Discover    │
   │  / files                                             │
   │                                                      │
   │  fetching acme/skills…                               │

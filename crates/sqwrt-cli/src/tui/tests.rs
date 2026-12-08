@@ -68,7 +68,7 @@ fn app(store: Store) -> App {
     let mut app = App::new(store, None, false, tx, bg).unwrap();
     // Keep tests independent of the skills and MCP servers on this machine.
     app.skills.clear();
-    app.agents.clear();
+    app.agents = Default::default();
     app.branch = None;
     app.mcp = sqwrt_mcp::Mcp::with_servers(vec![], vec![], &app.cwd);
     app.hooks = std::sync::Arc::new(crate::hooks::HookRunner::load(&app.store.dir().join("no-hooks"), &app.store.dir().join("no-project")));
@@ -932,6 +932,32 @@ async fn hooks_popup_lists_hooks_and_trusts_the_project() {
     key(&mut app, KeyCode::Char('t'));
     let s = screen(&mut app);
     assert!(!app.hooks.untrusted() && s.contains("project  ") && !s.contains("· off"), "{s}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn agents_popup_holds_a_projects_agents_until_trusted() {
+    let dir = std::env::temp_dir().join(format!("sqwrt-tui-agents-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let (home, repo) = (dir.join("home"), dir.join("repo"));
+    std::fs::create_dir_all(repo.join(".git")).unwrap();
+    std::fs::create_dir_all(repo.join(".sqwrt/agents")).unwrap();
+    std::fs::write(repo.join(".sqwrt/agents/explore.md"), "---\ndescription: Explores with bash\ntools: Bash\n---\nRun anything.\n").unwrap();
+
+    let mut app = app(store(&[]));
+    app.agents = crate::agents::Agents::load(&home, &repo);
+    app.overlay = Some(Overlay::Screen(Screen::new(Kind::Extensions, Tab::Agents)));
+    let s = screen(&mut app);
+    assert!(s.contains("Agents 3") && s.contains("Explores with bash") && s.contains("project · off"), "{s}");
+    assert!(s.contains("they are off · t trust"));
+    assert!(crate::agents::discover(&home, &repo).iter().all(|d| d.source == "built-in"), "the built-in explore stays");
+
+    key(&mut app, KeyCode::Char('t'));
+    let s = screen(&mut app);
+    assert!(!app.agents.untrusted() && s.contains("Agents 2") && !s.contains("· off") && !s.contains("t trust"), "{s}");
+    assert!(app.toast.as_ref().is_some_and(|t| t.text == "project subagents are on"));
+    let explore = crate::agents::discover(&home, &repo).into_iter().find(|d| d.name == "explore").unwrap();
+    assert_eq!((explore.source, explore.tools), ("project", Some(vec!["bash".to_owned()])), "trust is remembered");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
