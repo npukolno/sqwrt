@@ -1361,23 +1361,13 @@ pub(crate) async fn models(http: &reqwest::Client, base: &str, t: &OAuthToken, k
         _ => format!("{base}/models"),
     };
     let fetched = async {
-        let resp = request_headers(http.get(url), t, key, None).send().await.map_err(|e| LlmError::Transport(e.to_string()))?;
-        let status = resp.status();
-        let text = resp.text().await.map_err(|e| LlmError::Transport(e.to_string()))?;
-        if !status.is_success() {
-            return Err(LlmError::Api { status: status.as_u16(), body: text.chars().take(300).collect() });
+        let mut v = usage::fetch(request_headers(http.get(url), t, key, None)).await?;
+        if kind == Kind::Copilot
+            && let Some(items) = v["data"].as_array_mut()
+        {
+            items.retain(copilot_offers);
         }
-        let text = match kind {
-            Kind::Copilot => {
-                let mut v: Value = serde_json::from_str(&text).map_err(|e| LlmError::Decode(e.to_string()))?;
-                if let Some(items) = v["data"].as_array_mut() {
-                    items.retain(copilot_offers);
-                }
-                v.to_string()
-            }
-            _ => text,
-        };
-        crate::discover::parse_models(&text)
+        crate::discover::models_in(&v)
     };
     match (fetched.await, kind) {
         (Ok(models), _) if !models.is_empty() => Ok(models),

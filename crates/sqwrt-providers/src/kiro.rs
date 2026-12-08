@@ -820,13 +820,7 @@ pub async fn models(http: &reqwest::Client, t: &KiroToken) -> Result<Vec<ModelIn
         t.management(),
         encode(&t.profile_arn)
     );
-    let resp = authorized(http.get(url), t).send().await.map_err(|e| LlmError::Transport(e.to_string()))?;
-    let status = resp.status();
-    let text = resp.text().await.map_err(|e| LlmError::Transport(e.to_string()))?;
-    if !status.is_success() {
-        return Err(LlmError::Api { status: status.as_u16(), body: explain(&text).unwrap_or(text) });
-    }
-    let v: Value = serde_json::from_str(&text).map_err(|e| LlmError::Decode(e.to_string()))?;
+    let v = usage::fetch_with(authorized(http.get(url), t), explain).await?;
     let mut models: Vec<ModelInfo> = v["models"]
         .as_array()
         .into_iter()
