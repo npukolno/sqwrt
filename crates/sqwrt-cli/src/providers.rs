@@ -320,17 +320,23 @@ pub fn models(store: &Store, provider: Option<&str>) -> Result<()> {
     Ok(())
 }
 
-/// Make, replace or (with no models) remove the chain `name`.
+/// Remove the chain `name`, and stop using it by default if it was.
+pub fn combo_remove(store: &Store, name: &str) -> Result<()> {
+    let mut config = store.load_config()?;
+    config.combos.remove(name).with_context(|| format!("no chain `{name}`"))?;
+    if config.default_model.as_deref() == Some(format!("{}/{name}", sqwrt_providers::COMBO).as_str()) {
+        config.default_model = None;
+    }
+    store.save_config(&config)?;
+    eprintln!("removed the chain {name}");
+    Ok(())
+}
+
+/// Make or replace the chain `name`.
 pub fn combo_set(store: &Store, name: &str, models: Vec<String>) -> Result<()> {
     let mut config = store.load_config()?;
     if models.is_empty() {
-        config.combos.remove(name).with_context(|| format!("no chain `{name}`"))?;
-        if config.default_model.as_deref() == Some(format!("{}/{name}", sqwrt_providers::COMBO).as_str()) {
-            config.default_model = None;
-        }
-        store.save_config(&config)?;
-        eprintln!("removed the chain {name}");
-        return Ok(());
+        bail!("a chain needs a model at least");
     }
     if !name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')) || name.is_empty() {
         bail!("a chain's name is letters, digits, `-`, `_` and `.`");
