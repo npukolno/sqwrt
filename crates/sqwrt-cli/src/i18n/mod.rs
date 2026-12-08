@@ -81,7 +81,12 @@ pub fn get() -> Lang {
     })
 }
 
+/// The language from now on. In tests, for this thread only: `/lang` in
+/// one test must not change what the others read.
 pub fn set(lang: Lang) {
+    if cfg!(test) {
+        return SCOPED.with(|s| s.set(Some(lang)));
+    }
     LANG.store(lang as u8, Ordering::Relaxed);
 }
 
