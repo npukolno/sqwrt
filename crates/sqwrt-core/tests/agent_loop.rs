@@ -1014,12 +1014,12 @@ async fn rewind_forgets_the_conversation_and_puts_the_files_back() {
     assert!(until_turn_end_all(&mut rx).await.iter().any(|e| matches!(e, EventKind::Checkpoint { id: 1, files: true, saved: Some(_), note: None })));
 
     // Back to before "second": its exchange is forgotten, the files of then return.
-    s.ops.send(Op::Rewind { checkpoint: 1, conversation: true, files: true }).unwrap();
+    s.ops.send(Op::Rewind { id: 1, conversation: true, files: true }).unwrap();
     let files = Some(vec!["src/a.rs".to_owned()]);
     assert_eq!(after_usage(&mut rx).await, EventKind::Rewound { id: 1, conversation: true, files: files.clone(), undo: Some(2) });
     assert_eq!(*saves.restored.lock().unwrap(), ["files-2"], "what was saved at the second prompt");
     assert_eq!(*journal.0.lock().unwrap(), [2], "the first prompt and its answer remain");
-    s.ops.send(Op::Rewind { checkpoint: 1, conversation: true, files: false }).unwrap();
+    s.ops.send(Op::Rewind { id: 1, conversation: true, files: false }).unwrap();
     assert!(matches!(after_usage(&mut rx).await, EventKind::Error { .. }), "a point gone back past is gone");
 
     s.ops.send(prompt("again")).unwrap();
@@ -1028,10 +1028,10 @@ async fn rewind_forgets_the_conversation_and_puts_the_files_back() {
     assert_eq!(sent, ["first", "one", "again"]);
 
     // Files alone: the conversation stays, and the model is told they changed under it.
-    s.ops.send(Op::Rewind { checkpoint: 0, conversation: false, files: true }).unwrap();
+    s.ops.send(Op::Rewind { id: 0, conversation: false, files: true }).unwrap();
     assert_eq!(after_usage(&mut rx).await, EventKind::Rewound { id: 0, conversation: false, files: files.clone(), undo: Some(4) });
     // Undoing that: the files as they were just before it.
-    s.ops.send(Op::Rewind { checkpoint: 4, conversation: false, files: true }).unwrap();
+    s.ops.send(Op::Rewind { id: 4, conversation: false, files: true }).unwrap();
     assert_eq!(after_usage(&mut rx).await, EventKind::Rewound { id: 4, conversation: false, files, undo: Some(5) });
     assert_eq!(saves.restored.lock().unwrap().last().unwrap(), "before-files-1");
     s.ops.send(prompt("and now")).unwrap();
@@ -1054,9 +1054,9 @@ async fn a_compaction_leaves_only_the_files_to_go_back_to() {
     s.ops.send(Op::Compact { focus: None }).unwrap();
     until_turn_end(&mut rx).await;
 
-    s.ops.send(Op::Rewind { checkpoint: 0, conversation: true, files: true }).unwrap();
+    s.ops.send(Op::Rewind { id: 0, conversation: true, files: true }).unwrap();
     assert!(matches!(after_usage(&mut rx).await, EventKind::Error { message } if message.contains("compacted")));
-    s.ops.send(Op::Rewind { checkpoint: 0, conversation: false, files: true }).unwrap();
+    s.ops.send(Op::Rewind { id: 0, conversation: false, files: true }).unwrap();
     assert!(matches!(after_usage(&mut rx).await, EventKind::Rewound { conversation: false, files: Some(_), .. }));
 }
 

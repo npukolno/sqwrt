@@ -335,8 +335,8 @@ impl Session {
                     }
                     continue;
                 }
-                Op::Rewind { checkpoint, conversation, files } => {
-                    self.rewind(checkpoint, conversation, files).await;
+                Op::Rewind { id, conversation, files } => {
+                    self.rewind(id, conversation, files).await;
                     continue;
                 }
                 // Approvals and interrupts outside a turn are stale.

@@ -281,7 +281,7 @@ impl App {
             return self.toast(missing, Level::Info);
         }
         self.overlay = None;
-        self.send(Op::Rewind { checkpoint, conversation, files });
+        self.send(Op::Rewind { id: checkpoint, conversation, files });
     }
 
     /// Go to an entry of the transcript: scroll it to the top and open it.
