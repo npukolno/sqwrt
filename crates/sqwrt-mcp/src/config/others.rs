@@ -85,7 +85,10 @@ pub fn servers(user: &Path, root: &Path, errors: &mut Vec<String>) -> Vec<Server
             Shape::Under(key) => vec![&file[key]],
             Shape::Opencode => vec![&file["mcp"]],
             Shape::Codex => vec![&file["mcp_servers"]],
-            Shape::Claude => vec![&file["mcpServers"], &file["projects"][root.to_string_lossy().as_ref()]["mcpServers"]],
+            Shape::Claude => {
+                let mine = file["projects"].as_object().into_iter().flatten().filter(|(at, _)| same_place(at, &root.to_string_lossy(), cfg!(windows)));
+                std::iter::once(&file["mcpServers"]).chain(mine.map(|(_, project)| &project["mcpServers"])).collect()
+            }
         };
         for (name, entry) in lists.into_iter().filter_map(Value::as_object).flatten() {
             if let Some(transport) = transport(entry) {
@@ -94,6 +97,20 @@ pub fn servers(user: &Path, root: &Path, errors: &mut Vec<String>) -> Vec<Server
         }
     }
     out
+}
+
+/// Whether Claude Code's name for a project is `root`. On Windows it writes
+/// `C:/Users/me/app` where the path reads `C:\Users\me\app`, and the
+/// drive's case and a `\\?\` in front do not matter there either.
+fn same_place(claude: &str, root: &str, windows: bool) -> bool {
+    let plain = |p: &str| {
+        let p = p.trim_end_matches(['/', '\\']);
+        if !windows {
+            return p.to_owned();
+        }
+        p.strip_prefix(r"\\?\").unwrap_or(p).replace('\\', "/").to_lowercase()
+    };
+    plain(claude) == plain(root)
 }
 
 /// One server, whichever of the tools wrote it down. None for one that is
@@ -196,6 +213,15 @@ mod tests {
     fn put(path: PathBuf, text: &str) {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, text).unwrap();
+    }
+
+    #[test]
+    fn claudes_name_for_a_project_is_matched_as_windows_writes_it() {
+        assert!(same_place("C:/Users/WorkP", r"C:\Users\WorkP", true));
+        assert!(same_place("c:/users/workp/", r"\\?\C:\Users\WorkP", true));
+        assert!(!same_place("C:/Users/WorkP/app", r"C:\Users\WorkP", true));
+        assert!(same_place("/home/me/app/", "/home/me/app", false));
+        assert!(!same_place("/home/me/App", "/home/me/app", false), "case matters off Windows");
     }
 
     #[test]
