@@ -86,3 +86,23 @@ breaks the snapshots.
 files the agent wrote. A new tool that can send data out should be
 `Risk::Network`, or be covered in `leak`. Every rule gets a line in the
 tables of the tests at the bottom of risk.rs.
+
+## Shared pieces
+
+- `sqwrt-cli/src/front.rs`: what every frontend (TUI, line mode, ACP)
+  reads from events: whose an event is (`Family`), what a call is about
+  (`about`, `brief`, `title`, `question`). A new tool's one-line summary
+  goes there, not into one frontend.
+- `sqwrt-cli/src/text.rs`: `cut`, `squash`, `now`, `ago`, `age`. The TUI's
+  `popup::cut` is different on purpose: it cuts by terminal width.
+- `sqwrt-providers/src/signin.rs`: the loopback, random states, percent
+  coding and `TokenError` every sign-in uses; `lib.rs` has `events` (the
+  SSE decoder), `PartialCall`, `stream_status` (the status an error inside
+  a stream means) and `explain`.
+- `sqwrt-providers/tests/common`: the one fake HTTP server for the
+  providers' integration tests.
+- A project's hooks, `.mcp.json` servers and subagents (`.sqwrt/agents`,
+  `.claude/agents`) wait for trust (`trust.rs`, `t` in their screen);
+  anything new a repository can bring should too.
+- The sandbox's write list is `TOOL_DIRS` in `sqwrt-cli/src/sandbox.rs`;
+  what stays read-only inside it is `KEPT`.
