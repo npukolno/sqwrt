@@ -255,11 +255,6 @@ impl ToolRegistry {
         self.edits += 1;
     }
 
-    pub fn unregister(&mut self, name: &str) {
-        self.tools.remove(name);
-        self.edits += 1;
-    }
-
     /// Offer only the named tools from now on.
     pub fn restrict(&mut self, names: impl IntoIterator<Item = String>) {
         self.only = Some(names.into_iter().collect());
@@ -302,10 +297,6 @@ impl ToolRegistry {
     fn sourced(&self) -> Vec<Arc<dyn Tool>> {
         let out = self.sources.iter().flat_map(|s| s.tools());
         out.filter(|t| !self.tools.contains_key(t.name()) && self.allowed(t.name())).collect()
-    }
-
-    pub fn specs(&self) -> Vec<ToolSpec> {
-        self.all().iter().map(|t| spec(t.as_ref())).collect()
     }
 
     /// The tools for a request that may give their definitions `budget`
