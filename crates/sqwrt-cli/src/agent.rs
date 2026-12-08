@@ -180,7 +180,7 @@ impl Journal for Journals {
 /// folder. Tests have none, so that they start what they set up and not
 /// what this machine has.
 pub fn others() -> Option<PathBuf> {
-    if cfg!(test) { None } else { std::env::var_os("HOME").map(PathBuf::from) }
+    if cfg!(test) { None } else { sqwrt_tools::platform::home() }
 }
 
 /// Connect to the MCP servers configured for `cwd`, in the background: the
