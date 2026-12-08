@@ -460,13 +460,19 @@ fn ascii(s: &str) -> String {
     }
 }
 
-fn hostname() -> String {
-    let name = std::fs::read_to_string("/etc/hostname").ok().or_else(|| std::env::var("HOSTNAME").ok());
-    ascii(&name.or_else(|| std::env::var("COMPUTERNAME").ok()).unwrap_or_default())
+/// Read once: Kimi's and Cline's headers carry it on every request.
+fn hostname() -> &'static str {
+    static NAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    NAME.get_or_init(|| {
+        let name = std::fs::read_to_string("/etc/hostname").ok().or_else(|| std::env::var("HOSTNAME").ok());
+        ascii(&name.or_else(|| std::env::var("COMPUTERNAME").ok()).unwrap_or_default())
+    })
 }
 
-fn os_release() -> String {
-    ascii(&std::fs::read_to_string("/proc/sys/kernel/osrelease").unwrap_or_default())
+/// Read once, like the host name.
+fn os_release() -> &'static str {
+    static RELEASE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    RELEASE.get_or_init(|| ascii(&std::fs::read_to_string("/proc/sys/kernel/osrelease").unwrap_or_default()))
 }
 
 fn os_name() -> &'static str {
@@ -484,9 +490,9 @@ fn kimi_identity(extra: &BTreeMap<String, String>) -> Headers {
     vec![
         ("X-Msh-Platform", "kimi_code_cli".into()),
         ("X-Msh-Version", KIMI_VERSION.into()),
-        ("X-Msh-Device-Name", hostname()),
+        ("X-Msh-Device-Name", hostname().into()),
         ("X-Msh-Device-Model", format!("{} {release} {}", os_name(), std::env::consts::ARCH)),
-        ("X-Msh-Os-Version", release),
+        ("X-Msh-Os-Version", release.into()),
         ("X-Msh-Device-Id", extra.get("device_id").cloned().unwrap_or_default()),
     ]
 }
@@ -620,7 +626,7 @@ pub(crate) fn request_headers(
                 ("x-client-type", "sqwrt".into()),
                 ("x-client-version", version.into()),
                 ("x-platform", std::env::consts::OS.into()),
-                ("x-platform-version", os_release()),
+                ("x-platform-version", os_release().into()),
                 ("x-core-version", version.into()),
             ]
         }
