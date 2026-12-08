@@ -340,10 +340,23 @@ impl Store {
 
 fn load<T: for<'de> Deserialize<'de> + Default>(path: &Path) -> Result<T> {
     match fs::read_to_string(path) {
-        Ok(text) => toml::from_str(&text).with_context(|| format!("parsing {}", path.display())),
+        Ok(text) => toml::from_str(&text).map_err(|e| broken(path, &text, &e)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(T::default()),
         Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
     }
+}
+
+/// Where a file does not parse and why, in one line a person can act on:
+/// `config.toml:3:9: invalid basic string`.
+fn broken(path: &Path, text: &str, e: &toml::de::Error) -> anyhow::Error {
+    let place = e.span().map(|span| {
+        let before = &text[..span.start.min(text.len())];
+        let line = before.matches('\n').count() + 1;
+        let column = before.rsplit('\n').next().unwrap_or_default().chars().count() + 1;
+        format!(":{line}:{column}")
+    });
+    let path = path.display().to_string().replace(std::path::MAIN_SEPARATOR, "/");
+    anyhow::anyhow!("{path}{}: {}; fix the file, or move it away to start over", place.unwrap_or_default(), e.message().trim().replace('\n', ", "))
 }
 
 /// Write via a temp file and rename, so a crash never leaves half a config.
@@ -373,6 +386,17 @@ fn save<T: Serialize>(path: &Path, value: &T, secret: bool) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_broken_config_says_where_and_what_to_do() {
+        let dir = std::env::temp_dir().join(format!("sqwrt-store-broken-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("config.toml"), "default_model = \"or/x\"\n[[provider]\n").unwrap();
+        let e = Store::at(dir.clone()).load_config().unwrap_err().to_string();
+        assert!(e.contains("config.toml:2:") && e.ends_with("; fix the file, or move it away to start over"), "{e}");
+        assert!(!e.contains('\n'), "one line: {e}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn round_trip_and_credentials_are_private() {

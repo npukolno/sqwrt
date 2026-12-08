@@ -18,7 +18,9 @@ use crate::front::brief;
 
 const MCP_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 
-pub async fn run(store: &Store, model: Option<String>, prompt: Option<String>, yolo: bool) -> Result<()> {
+/// Whether the last turn finished: one that was cut short fails a one-shot
+/// prompt.
+pub async fn run(store: &Store, model: Option<String>, prompt: Option<String>, yolo: bool) -> Result<bool> {
     let config = store.load_config()?;
     let model_ref = model
         .or_else(|| config.default_model.clone())
@@ -79,7 +81,7 @@ pub async fn run(store: &Store, model: Option<String>, prompt: Option<String>, y
         session.ops.send(Op::UserInput { text: line, images: vec![] })?;
         drive(&session, &mut heard, &mut events, &mut stdin).await?;
     }
-    Ok(())
+    Ok(true)
 }
 
 /// What earlier events told, for the turns after them.
@@ -91,13 +93,13 @@ struct Heard {
 }
 
 /// Render events until the current turn ends: the answer on stdout, the
-/// rest on stderr.
+/// rest on stderr. Whether it finished rather than was cut short.
 async fn drive(
     session: &SessionHandle,
     heard: &mut Heard,
     events: &mut UnboundedReceiver<Event>,
     stdin: &mut Lines<BufReader<Stdin>>,
-) -> Result<()> {
+) -> Result<bool> {
     loop {
         let event = tokio::select! {
             ev = events.recv() => ev.context("session ended")?,
@@ -155,11 +157,11 @@ async fn drive(
             }
             EventKind::TurnComplete => {
                 println!();
-                return Ok(());
+                return Ok(true);
             }
             EventKind::TurnAborted { reason } => {
                 eprintln!("\n[aborted: {reason}]");
-                return Ok(());
+                return Ok(false);
             }
             EventKind::Error { message } => eprintln!("\n[error: {message}]"),
             EventKind::HookNote { event, text, is_error } => {

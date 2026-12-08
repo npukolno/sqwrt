@@ -22,7 +22,7 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-use serde::Deserialize;
+use crate::settings::{Sandbox as Settings, Servers};
 use sqwrt_mcp::Confine;
 use sqwrt_tools::Sandbox;
 
@@ -66,64 +66,10 @@ const SECRETS: &[&str] = &[
     ".local/share/fish/fish_history",
 ];
 
-#[derive(Deserialize)]
-#[serde(default)]
-struct Settings {
-    enabled: bool,
-    network: bool,
-    writable: Vec<String>,
-    mcp: Servers,
-}
-
-impl Default for Settings {
-    fn default() -> Self {
-        Self { enabled: true, network: true, writable: Vec::new(), mcp: Servers::default() }
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(default)]
-struct Servers {
-    enabled: bool,
-    /// More to keep from them, besides [`SECRETS`] and sqwrt's own folder.
-    hidden: Vec<String>,
-    /// Servers, by name, that run as they always did.
-    unconfined: Vec<String>,
-}
-
-impl Default for Servers {
-    fn default() -> Self {
-        Self { enabled: true, hidden: Vec::new(), unconfined: Vec::new() }
-    }
-}
-
-#[derive(Deserialize, Default)]
-struct File {
-    #[serde(default)]
-    sandbox: Settings,
-    #[serde(default)]
-    lsp: Lsp,
-}
-
-#[derive(Deserialize)]
-#[serde(default)]
-struct Lsp {
-    enabled: bool,
-}
-
-impl Default for Lsp {
-    fn default() -> Self {
-        Self { enabled: true }
-    }
-}
-
 /// Whether language servers check what the agent writes:
 /// `{"lsp": {"enabled": false}}` in settings.json turns them off.
 pub fn lsp(home: &Path) -> bool {
-    std::fs::read_to_string(home.join("settings.json"))
-        .ok()
-        .and_then(|t| serde_json::from_str::<File>(&t).ok())
-        .is_none_or(|f| f.lsp.enabled)
+    crate::settings::load(home).map_or(true, |s| s.lsp.enabled)
 }
 
 /// Why there is no sandbox, when there is none.
@@ -133,12 +79,13 @@ pub enum Off {
     Unsupported(String),
 }
 
+/// The sandbox's settings. A file that broke before sqwrt ever read it
+/// (sqwrt checks it at the start, so only in tests and the like) gets the
+/// strictest ones, never the looser defaults.
 fn settings(home: &Path) -> Settings {
-    std::fs::read_to_string(home.join("settings.json"))
-        .ok()
-        .and_then(|t| serde_json::from_str::<File>(&t).ok())
-        .unwrap_or_default()
-        .sandbox
+    crate::settings::load(home)
+        .map(|s| s.sandbox)
+        .unwrap_or_else(|_| Settings { network: false, ..Settings::default() })
 }
 
 /// `~/x` under the user's home folder.

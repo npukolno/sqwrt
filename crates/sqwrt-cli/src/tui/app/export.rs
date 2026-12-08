@@ -27,10 +27,9 @@ impl App {
         } else {
             arg.to_owned()
         };
-        let path = self.cwd.join(name);
-        match std::fs::write(&path, self.markdown()) {
-            Ok(()) => self.toast(format!("wrote {}", path.display()), Level::Info),
-            Err(e) => self.toast(format!("{}: {e}", path.display()), Level::Error),
+        match write_new(&self.cwd.join(name), &self.markdown()) {
+            Ok(path) => self.toast(format!("wrote {}", path.display()), Level::Info),
+            Err((path, e)) => self.toast(format!("{}: {e}", path.display()), Level::Error),
         }
     }
 
@@ -66,5 +65,22 @@ impl App {
             }
         }
         out
+    }
+}
+
+/// Writes `text` to `path`, or beside it as `name-1.md`, `name-2.md`… when
+/// a file is there already: an export never writes over one.
+fn write_new(path: &std::path::Path, text: &str) -> Result<PathBuf, (PathBuf, std::io::Error)> {
+    use std::io::Write;
+    let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let ext = path.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
+    let mut n = 0;
+    loop {
+        let candidate = if n == 0 { path.to_owned() } else { path.with_file_name(format!("{stem}-{n}{ext}")) };
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&candidate) {
+            Ok(mut file) => return file.write_all(text.as_bytes()).map(|()| candidate.clone()).map_err(|e| (candidate, e)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && n < 1000 => n += 1,
+            Err(e) => return Err((candidate, e)),
+        }
     }
 }

@@ -1860,6 +1860,7 @@ async fn the_last_reply_is_copied_and_the_conversation_exported() {
 
     let (mut app, main) = app_with_model();
     let dir = std::env::temp_dir().join(format!("sqwrt-tui-export-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     app.cwd = dir.clone();
     let ev = |app: &mut App, kind| app.on_event(CoreEvent { session: main, kind });
@@ -1885,6 +1886,14 @@ async fn the_last_reply_is_copied_and_the_conversation_exported() {
     assert!(written.starts_with("# what is here?\n\n## You\n\nwhat is here?\n"));
     assert!(written.contains("- ✓ **bash** `ls`") && written.contains("````\nCargo.toml\n```\nsrc\n````"), "a fence that holds the output's own");
     assert!(written.trim_end().ends_with("A **Rust** crate."));
+
+    // A second export goes beside the first rather than over it.
+    std::fs::write(dir.join("talk.md"), "my notes").unwrap();
+    typed(&mut app, "/export talk.md");
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(std::fs::read_to_string(dir.join("talk.md")).unwrap(), "my notes");
+    assert_eq!(std::fs::read_to_string(dir.join("talk-1.md")).unwrap(), written);
+    assert!(app.toast.as_ref().is_some_and(|t| t.text.contains("talk-1.md")));
 
     // ctrl+g leaves the prompt to the editor, which the event loop runs.
     app.on_terminal(Event::Key(KeyEvent::new(KeyCode::Char('g'), KeyModifiers::CONTROL)));

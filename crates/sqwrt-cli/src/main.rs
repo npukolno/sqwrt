@@ -5,12 +5,14 @@ mod checkpoints;
 mod context;
 mod front;
 mod hooks;
+mod i18n;
 mod market;
 mod providers;
 mod running;
 mod run;
 mod sandbox;
 mod sessions;
+mod settings;
 mod signin;
 mod skills;
 mod text;
@@ -19,6 +21,7 @@ mod trust;
 mod tui;
 
 use std::io::IsTerminal;
+use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 use sqwrt_providers::{Protocol, Store, Strategy};
@@ -250,18 +253,30 @@ fn parse_strategy(s: &str) -> Result<Strategy, String> {
     }
 }
 
-fn main() -> anyhow::Result<()> {
+fn main() -> ExitCode {
     // The sandbox helper confines itself before any thread exists, so it
     // comes before the runtime.
     if std::env::args_os().nth(1).is_some_and(|a| a == sandbox::ARG) {
         sandbox::enter(std::env::args_os().skip(2).collect());
     }
-    let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
+    let runtime = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
+        Ok(runtime) => runtime,
+        Err(e) => return failed(&e.into()),
+    };
     let result = runtime.block_on(cli());
     // Dropping the sessions stops the commands they run. A read of the
     // terminal that will never return is not waited for.
     runtime.shutdown_timeout(std::time::Duration::from_secs(2));
-    result
+    result.unwrap_or_else(|e| failed(&e))
+}
+
+/// An error and what caused it, in the user's language.
+fn failed(e: &anyhow::Error) -> ExitCode {
+    eprintln!("{} {}", i18n::t!("Error:"), i18n::tr(&e.to_string()));
+    for cause in e.chain().skip(1) {
+        eprintln!("  {} {}", i18n::t!("caused by:"), i18n::tr(&cause.to_string()));
+    }
+    ExitCode::FAILURE
 }
 
 /// Resolves when sqwrt is asked to end from outside: SIGTERM, or SIGHUP when
@@ -283,9 +298,18 @@ pub(crate) async fn asked_to_stop() {
     std::future::pending::<()>().await
 }
 
-async fn cli() -> anyhow::Result<()> {
-    let cli = Cli::parse();
+async fn cli() -> anyhow::Result<ExitCode> {
     let store = Store::open()?;
+    // The language comes before the arguments, for `--help`; a settings
+    // file that does not parse stops everything else.
+    let settings = settings::check(store.dir());
+    i18n::init(settings.as_ref().ok().and_then(|s| s.lang));
+    let cli = Cli::parse();
+    if let Err(e) = settings {
+        eprintln!("sqwrt: {}", i18n::tr(&e.to_string()));
+        eprintln!("{}", i18n::t!("sqwrt does not start while its settings are broken: fix the file, or move it away to start with the defaults."));
+        return Ok(ExitCode::from(2));
+    }
     // The desktop tools come wherever sqwrt knows how to operate the desktop.
     match sqwrt_desktop::detect() {
         Ok(desktop) => agent::enable_desktop(desktop),
@@ -293,17 +317,19 @@ async fn cli() -> anyhow::Result<()> {
         Err(_) => {}
     }
 
-    match cli.command {
+    let done: anyhow::Result<()> = match cli.command {
         None if cli.prompt.is_none() && std::io::stdout().is_terminal() && std::io::stdin().is_terminal() => {
             let _running = running::mark(&store);
             tui::run(store, cli.model, cli.yolo).await
         }
         None => {
             let _running = running::mark(&store);
-            tokio::select! {
-                result = run::run(&store, cli.model, cli.prompt, cli.yolo) => result,
+            // A turn that did not finish fails the command, for scripts.
+            let finished = tokio::select! {
+                result = run::run(&store, cli.model, cli.prompt, cli.yolo) => result?,
                 () = asked_to_stop() => anyhow::bail!("stopped by a signal"),
-            }
+            };
+            return Ok(if finished { ExitCode::SUCCESS } else { ExitCode::FAILURE });
         }
         Some(Command::Models { provider }) => providers::models(&store, provider.as_deref()),
         Some(Command::Use { model }) => providers::use_model(&store, &model),
@@ -370,5 +396,6 @@ async fn cli() -> anyhow::Result<()> {
                 Ok(())
             }
         },
-    }
+    };
+    done.map(|()| ExitCode::SUCCESS)
 }
