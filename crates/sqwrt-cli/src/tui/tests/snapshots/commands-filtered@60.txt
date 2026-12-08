@@ -16,7 +16,7 @@
 
  ╭ commands ──────────────────────────────────────────────╮
  │ › /resume      pick up a past session from this folder │
- │   /rewind      go back to before a prompt: conversatio │
+ │   /rewind      go back to before a prompt: conversati… │
  ╰────────────────── ↑↓ choose · enter run · tab complete ╯
  ╭────────────────────────────────────────────────────────╮
  │ › /re                                                  │

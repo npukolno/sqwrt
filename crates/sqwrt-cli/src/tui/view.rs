@@ -803,7 +803,9 @@ fn draw_panel(f: &mut Frame, panel: &Panel, area: Rect, hits: &mut Hits) {
             };
             f.render_widget(Paragraph::new(Line::from(vec![Span::styled("/ ", theme::fg(ACCENT)), Span::raw(query.to_string())])), inner);
             f.render_widget(Paragraph::new(Line::from(Span::styled(tally, theme::fg(MUTED))).right_aligned()), inner);
-            f.set_cursor_position((inner.x + 2 + query.width() as u16, inner.y));
+            // A query longer than the box keeps the cursor at its edge.
+            let at = (2 + query.width() as u16).min(inner.width.saturating_sub(1));
+            f.set_cursor_position((inner.x + at, inner.y));
         }
         Panel::Approval { tool, lines: command, choice, reason } => {
             let title = format!("allow {tool}?");
@@ -845,7 +847,7 @@ fn draw_panel(f: &mut Frame, panel: &Panel, area: Rect, hits: &mut Hits) {
             for (row, (i, (cmd, desc))) in cmds.iter().enumerate().skip(first).take(rows).enumerate() {
                 hits.push((Rect { y: inner.y + row as u16, height: 1, ..inner }, Hit::Command(i)));
                 let (mark, style) = if i == *choice { ("› ", theme::bold(TEXT)) } else { ("  ", theme::fg(TEXT)) };
-                let desc: String = desc.chars().take(room).collect();
+                let desc = popup::cut(desc, room);
                 lines.push(Line::from(vec![
                     Span::styled(mark, theme::fg(ACCENT)),
                     Span::styled(format!("{cmd:<w$} "), style),

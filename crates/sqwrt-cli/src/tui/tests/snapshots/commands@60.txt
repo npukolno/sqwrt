@@ -14,7 +14,7 @@
  │   /providers   add and manage providers                │
  │   /resume      pick up a past session from this folder │
  │   /new         start a fresh session                   │
- │   /compact     summarize the conversation to free cont │
+ │   /compact     summarize the conversation to free con… │
  │   /expand      show full tool output (ctrl+o)          │
  │   /help        keys and commands                       │
  ╰────────────────── ↑↓ choose · enter run · tab complete ╯

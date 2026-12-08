@@ -250,12 +250,10 @@ fn models(p: &Picker, app: &App) -> Body {
 
     let at = rows.iter().position(|(_, i)| *i == Some(p.selected)).unwrap_or(0);
     let visible = MODEL_ROWS.min(rows.len());
-    // Keep the selection in view, and its group header when it is the first item.
-    let mut first = at.saturating_sub(visible - 1);
-    if at > 0 && first == at && rows[at - 1].1.is_none() {
-        first -= 1;
-    }
-    let first = first.min(rows.len() - visible);
+    // Keep the selection in view: once the list scrolls it is on the last
+    // row, so the header of its group, on the row above when it is the
+    // group's first item, is in view too.
+    let first = at.saturating_sub(visible - 1).min(rows.len() - visible);
     for (line, i) in rows.into_iter().skip(first).take(visible) {
         match i {
             Some(i) => b.row(line, Hit::Row(i)),
@@ -409,17 +407,24 @@ pub fn home_relative(path: &std::path::Path) -> String {
     }
 }
 
-/// Cut `s` to `width` cells, with an ellipsis when it did not fit.
+/// Cut `s` to `width` cells, with an ellipsis when it did not fit. No
+/// room at all is nothing, not an ellipsis that spills over.
 pub fn cut(s: &str, width: usize) -> String {
     if s.width() <= width {
         return s.to_owned();
     }
+    if width == 0 {
+        return String::new();
+    }
     let mut out = String::new();
+    let mut taken = 0;
     for c in s.chars() {
-        if out.width() + unicode_width::UnicodeWidthChar::width(c).unwrap_or(0) + 1 > width {
+        let w = unicode_width::UnicodeWidthChar::width(c).unwrap_or(0);
+        if taken + w + 1 > width {
             break;
         }
         out.push(c);
+        taken += w;
     }
     out.push('…');
     out
@@ -743,4 +748,17 @@ fn risk(b: &mut Body, r: &dialog::Risk, inner_w: usize) {
         Span::raw("  "),
         Span::styled(no, theme::button(r.selected == 1)),
     ]));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cut_keeps_to_the_width_with_its_ellipsis() {
+        assert_eq!(cut("summarize", 20), "summarize");
+        assert_eq!(cut("summarize", 5), "summ…");
+        assert_eq!(cut("日本語", 4), "日…", "a wide character that does not fit stays out");
+        assert_eq!(cut("summarize", 0), "", "no room is nothing");
+    }
 }

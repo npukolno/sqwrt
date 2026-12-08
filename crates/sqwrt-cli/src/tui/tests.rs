@@ -2283,3 +2283,15 @@ async fn a_tab_is_not_typed_into_the_prompt() {
     key(&mut app, KeyCode::Tab);
     assert_eq!(app.input.text(), "a");
 }
+
+#[tokio::test]
+async fn a_long_search_keeps_the_cursor_in_its_box() {
+    let mut app = app(store(&[]));
+    app.on_terminal(Event::Key(KeyEvent::new(KeyCode::Char('f'), KeyModifiers::CONTROL)));
+    typed(&mut app, &"x".repeat(100));
+    let mut term = Terminal::new(TestBackend::new(60, 20)).unwrap();
+    term.draw(|f| view::draw(f, &mut app)).unwrap();
+    // The box's border is at column 58, with a cell of padding inside it.
+    let at = term.get_cursor_position().unwrap();
+    assert_eq!(at.x, 56, "{at:?}");
+}
