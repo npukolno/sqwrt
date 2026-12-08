@@ -29,7 +29,7 @@ impl App {
         let bg = self.bg_tx.clone();
         tokio::spawn(async move {
             let (skills, servers) = tokio::join!(market::skills::search(&query), market::servers::search(&query));
-            let said = |e: anyhow::Error| format!("{e:#}");
+            let said = |e: anyhow::Error| tr(&format!("{e:#}")).into_owned();
             let _ = bg.send(Bg::Found { query, skills: skills.map_err(said), servers: servers.map_err(said) });
         });
     }
@@ -69,10 +69,10 @@ impl App {
         let bg = self.bg_tx.clone();
         let Some(d) = self.discover() else { return };
         let Some(found) = d.found.get(i).cloned() else { return };
-        let said = |e: anyhow::Error| format!("{e:#}");
+        let said = |e: anyhow::Error| tr(&format!("{e:#}")).into_owned();
         match found {
             Found::Skill(skill) => {
-                d.looking = Some(Looking::Fetching(format!("fetching {}…", skill.source)));
+                d.looking = Some(Looking::Fetching(t!("fetching {}…", skill.source)));
                 if cfg!(test) {
                     return;
                 }
@@ -83,7 +83,7 @@ impl App {
                 });
             }
             Found::Server(server) => {
-                d.looking = Some(Looking::Fetching(format!("asking the registry about {}…", server.name)));
+                d.looking = Some(Looking::Fetching(t!("asking the registry about {}…", server.name)));
                 if cfg!(test) {
                     return;
                 }
@@ -114,10 +114,10 @@ impl App {
         let done = match offer {
             Offer::Skills(o) => o.accept().map(|()| {
                 let names = o.names();
-                format!("installed {} · /{} runs it", names.join(", "), names.first().copied().unwrap_or_default())
+                t!("installed {} · /{} runs it", names.join(", "), names.first().copied().unwrap_or_default())
             }),
             // Sessions are given their servers when sqwrt starts.
-            Offer::Server(o) => o.accept().map(|()| format!("added `{}` to {} · it starts with the next sqwrt", o.key, o.path.display())),
+            Offer::Server(o) => o.accept().map(|()| t!("added `{}` to {} · it starts with the next sqwrt", o.key, o.path.display())),
         };
         match done {
             Ok(said) => {
@@ -125,7 +125,7 @@ impl App {
                 self.rediscover();
                 self.toast(said, Level::Info);
             }
-            Err(e) => d.looking = Some(Looking::Failed(format!("{e:#}"))),
+            Err(e) => d.looking = Some(Looking::Failed(tr(&format!("{e:#}")).into_owned())),
         }
     }
 }

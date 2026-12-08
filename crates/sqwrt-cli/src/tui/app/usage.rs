@@ -112,7 +112,7 @@ impl App {
         let Some(p) = self.plans.accounts.get(account) else { return };
         let url = crate::signin::usage_url(&p.provider);
         if !url.is_empty() && !crate::signin::open_browser(url) {
-            self.toast(format!("open {url}"), Level::Info);
+            self.toast(t!("open {}", url), Level::Info);
         }
     }
 }

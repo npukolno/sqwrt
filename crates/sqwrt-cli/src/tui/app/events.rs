@@ -164,7 +164,8 @@ impl App {
             EventKind::ApprovalRequest { call_id, tool, input, reason } => {
                 self.tell_desktop(format!("{} {}", crate::front::question(&tool), crate::front::brief(&input)));
                 self.approval_choice = 0;
-                self.approval_reason = reason;
+                // The rules' reason, said in the user's language.
+                self.approval_reason = reason.map(|r| tr(&r).into_owned());
                 self.place(EntryKind::card(call_id, tool, input, ToolState::AwaitingApproval, owner))
             }
             EventKind::ToolCallBegin { call_id, tool, input } => match self.owned_entry(owner.as_deref(), &call_id) {
@@ -208,9 +209,9 @@ impl App {
                 self.tool_event(Some(task), k)
             }
             EventKind::HookNote { event, text, is_error } => {
-                self.notice(format!("{event} hook: {text}"), if is_error { Level::Error } else { Level::Info })
+                self.notice(t!("{} hook: {}", event, text), if is_error { Level::Error } else { Level::Info })
             }
-            EventKind::Error { message } => self.notice(message, Level::Error),
+            EventKind::Error { message } => self.notice(tr(&message), Level::Error),
             EventKind::Tokens { input, output, cache_read, cache_write } => {
                 self.add_spent(Tokens { input, output, cache_read, cache_write })
             }
@@ -274,7 +275,7 @@ impl App {
                 // A Google account's plan is looked up on its first request.
                 self.refresh_plan();
                 if self.turns_pending <= 1 {
-                    self.tell_desktop(format!("done: {}", self.title().unwrap_or("the turn")));
+                    self.tell_desktop(t!("done: {}", self.title().unwrap_or(t!("the turn"))));
                 }
                 self.turn_finished();
                 self.flash(Mood::Happy);
@@ -283,11 +284,12 @@ impl App {
                 self.turn_finished();
                 // Say why the turn ended: the user, or what went wrong.
                 if reason == "interrupted" {
-                    self.notice("■ canceled by user", Level::Info);
+                    self.notice(t!("■ canceled by user"), Level::Info);
                 } else {
                     self.flash(Mood::Sad);
-                    self.tell_desktop(format!("stopped: {}", crate::tui::errors::of_json(&reason).unwrap_or_else(|| reason.clone())));
-                    self.notice(format!("■ stopped · {reason}"), Level::Error);
+                    let short = crate::tui::errors::of_json(&reason).unwrap_or_else(|| reason.clone());
+                    self.tell_desktop(t!("stopped: {}", tr(&short)));
+                    self.notice(t!("■ stopped · {}", tr(&reason)), Level::Error);
                 }
             }
             EventKind::ModeChanged { mode } => self.mode = mode,
@@ -312,9 +314,10 @@ impl App {
                 }
                 self.cache.truncate(self.entries.len());
                 // One line for the tries of one request, not one each.
-                let text = format!("connection dropped · retrying {attempt}/{of} · {reason}");
+                let dropped = t!("connection dropped · retrying");
+                let text = format!("{dropped} {attempt}/{of} · {}", tr(&reason));
                 match self.entries.last_mut() {
-                    Some(Entry { kind: EntryKind::Notice { text: last, times, .. }, rev }) if attempt > 1 && last.starts_with("connection dropped · retrying ") => {
+                    Some(Entry { kind: EntryKind::Notice { text: last, times, .. }, rev }) if attempt > 1 && last.starts_with(&format!("{dropped} ")) => {
                         (*last, *times) = (text, 1);
                         *rev += 1;
                     }
@@ -335,7 +338,7 @@ impl App {
                 }
             }
             EventKind::ModelChanged { model } => {
-                self.toast(format!("model → {model}"), Level::Info);
+                self.toast(t!("model → {}", model), Level::Info);
                 self.model = Some(model);
                 self.account = None;
                 self.limits = None;
@@ -344,11 +347,11 @@ impl App {
             EventKind::Titled { title } => self.named = Some(title),
             EventKind::HookNote { event, text, is_error } => {
                 let level = if is_error { Level::Error } else { Level::Info };
-                self.notice(format!("{event} hook: {text}"), level);
+                self.notice(t!("{} hook: {}", event, text), level);
             }
             EventKind::Checkpoint { id, files, saved, note } => {
                 if let Some(why) = note {
-                    self.toast(format!("files not saved for /rewind: {why}"), Level::Error);
+                    self.toast(t!("files not saved for /rewind: {}", tr(&why)), Level::Error);
                 }
                 // It stands before the first prompt that has no mark yet.
                 let from = self.marks.iter().rev().find_map(|m| m.entry).map_or(self.marks_from, |e| e + 1);
@@ -386,17 +389,16 @@ impl App {
                 }
                 self.toast(
                     match files.map(|f| f.len()) {
-                        None => "went back · the files are as they were".to_owned(),
-                        Some(0) => "went back · no file had changed".to_owned(),
-                        Some(1) => "went back · 1 file put back · /rewind undoes it".to_owned(),
-                        Some(n) => format!("went back · {n} files put back · /rewind undoes it"),
+                        None => t!("went back · the files are as they were").to_owned(),
+                        Some(0) => t!("went back · no file had changed").to_owned(),
+                        Some(n) => plural(n as u64, "went back · {} file put back · /rewind undoes it", "went back · {} files put back · /rewind undoes it"),
                     },
                     Level::Info,
                 );
             }
             EventKind::Error { message } => {
                 self.flash(Mood::Sad);
-                self.notice(message, Level::Error);
+                self.notice(tr(&message), Level::Error);
             }
         }
     }

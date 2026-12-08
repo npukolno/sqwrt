@@ -16,7 +16,7 @@ impl App {
                 true
             }
             Err(e) => {
-                self.notice(format!("{e:#}"), Level::Error);
+                self.notice(tr(&format!("{e:#}")), Level::Error);
                 false
             }
         }
@@ -54,13 +54,13 @@ impl App {
     pub fn interrupt(&mut self) {
         if self.busy() {
             self.send(Op::Interrupt);
-            self.toast("interrupted by `sqwrt stop`", Level::Info);
+            self.toast(t!("interrupted by `sqwrt stop`"), Level::Info);
         }
     }
 
     pub(super) fn select_model(&mut self, model_ref: String) {
         if let Err(e) = self.save_default(&model_ref) {
-            self.toast(format!("could not save default model: {e:#}"), Level::Error);
+            self.toast(t!("could not save default model: {}", tr(&format!("{e:#}"))), Level::Error);
         }
         if self.session.is_some() {
             if let Some(note) = self.switch_note(&model_ref) {
@@ -68,7 +68,7 @@ impl App {
             }
             self.send(Op::SetModel { model: model_ref });
         } else if self.start_session(&model_ref) {
-            self.toast(format!("model → {model_ref}"), Level::Info);
+            self.toast(t!("model → {}", model_ref), Level::Info);
         }
     }
 
@@ -80,15 +80,16 @@ impl App {
         if self.model.as_deref() == Some(model_ref) {
             return None;
         }
-        let mut note = format!(
-            "switching to {model_ref}: it reads the conversation so far (~{} tokens) anew, at full price, since \
+        let mut note = t!(
+            "switching to {}: it reads the conversation so far (~{} tokens) anew, at full price, since \
              nothing of it is in its prompt cache, and the reasoning the earlier model kept is not passed on.",
+            model_ref,
             super::super::side::tokens(used)
         );
         // The same limit the session compacts at, for a reply of the usual size.
         let window = agent::window(&self.store, model_ref);
         if window.is_some_and(|w| used > w / 5 * 4) {
-            note.push_str(" It is more than the new model's context holds, so it will be compacted first.");
+            note.push_str(t!(" It is more than the new model's context holds, so it will be compacted first."));
         }
         Some(note)
     }
@@ -102,17 +103,17 @@ impl App {
     /// Load a saved session, show it, and carry on talking in it.
     pub(super) fn resume(&mut self, id: SessionId) {
         let Some(model) = self.model.clone() else {
-            self.nudge("pick a model first — /model");
+            self.nudge(t!("pick a model first — /model"));
             return self.open_models();
         };
         let sessions = agent::sessions(&self.store, &self.cwd);
         let history = match sessions.load(id) {
             Ok(h) => h,
-            Err(e) => return self.toast(format!("{e:#}"), Level::Error),
+            Err(e) => return self.toast(tr(&format!("{e:#}")), Level::Error),
         };
         let mut agent = match agent::build(self.resolver.clone(), &self.shared(), &model, self.cwd.clone()) {
             Ok(a) => a,
-            Err(e) => return self.toast(format!("{e:#}"), Level::Error),
+            Err(e) => return self.toast(tr(&format!("{e:#}")), Level::Error),
         };
         agent.mode = self.mode;
         self.effort = agent.effort;
@@ -134,8 +135,7 @@ impl App {
         self.marks.clear();
         self.marks_from = self.entries.len();
         let prompts = history.iter().filter_map(crate::sessions::prompt).count();
-        let s = if prompts == 1 { "" } else { "s" };
-        self.toast(format!("resumed · {prompts} prompt{s}"), Level::Info);
+        self.toast(plural(prompts as u64, "resumed · {} prompt", "resumed · {} prompts"), Level::Info);
     }
 }
 
@@ -152,7 +152,7 @@ fn replay(history: &[Message]) -> Vec<EntryKind> {
                 (Role::Assistant, ContentBlock::Text { text }) => out.push(EntryKind::Assistant(text.clone())),
                 // Until its result shows up it never finished.
                 (_, ContentBlock::ToolUse { id, name, input }) => {
-                    out.push(EntryKind::card(id, name, input.clone(), ToolState::Done { ok: false }, None).printed("interrupted"))
+                    out.push(EntryKind::card(id, name, input.clone(), ToolState::Done { ok: false }, None).printed(t!("interrupted")))
                 }
                 // What it showed of its thinking; how long it took is not kept.
                 (_, ContentBlock::Reasoning(r)) if !r.text.trim().is_empty() => {

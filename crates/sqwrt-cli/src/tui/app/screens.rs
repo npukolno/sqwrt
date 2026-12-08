@@ -232,8 +232,8 @@ impl App {
             _ => return,
         };
         match result {
-            Ok(()) => self.toast(format!("forgot: {shown}"), Level::Info),
-            Err(e) => self.toast(format!("{e:#}"), Level::Error),
+            Ok(()) => self.toast(t!("forgot: {}", shown), Level::Info),
+            Err(e) => self.toast(tr(&format!("{e:#}")), Level::Error),
         }
     }
 
@@ -252,7 +252,7 @@ impl App {
     pub(super) fn run_skill(&mut self, skill: &Skill, line: &str, args: &str) {
         let body = match skill.prompt() {
             Ok(b) => b,
-            Err(e) => return self.toast(e, Level::Error),
+            Err(e) => return self.toast(tr(&e), Level::Error),
         };
         let request = if args.is_empty() { "Follow the skill now." } else { args };
         let text = format!("<skill name=\"{}\">\n{body}\n</skill>\n\n{request}", skill.name);
@@ -266,8 +266,8 @@ impl App {
             return;
         }
         match self.hooks.trust_project() {
-            Ok(()) => self.toast("project hooks are on", Level::Info),
-            Err(e) => self.toast(format!("could not save trust: {e:#}"), Level::Error),
+            Ok(()) => self.toast(t!("project hooks are on"), Level::Info),
+            Err(e) => self.toast(t!("could not save trust: {}", tr(&format!("{e:#}"))), Level::Error),
         }
     }
 
@@ -281,9 +281,9 @@ impl App {
             return;
         }
         match self.agents.trust_project() {
-            Ok(()) if self.session.is_some() => self.toast("project subagents are on from the next session: /new", Level::Info),
-            Ok(()) => self.toast("project subagents are on", Level::Info),
-            Err(e) => self.toast(format!("could not save trust: {e:#}"), Level::Error),
+            Ok(()) if self.session.is_some() => self.toast(t!("project subagents are on from the next session: /new"), Level::Info),
+            Ok(()) => self.toast(t!("project subagents are on"), Level::Info),
+            Err(e) => self.toast(t!("could not save trust: {}", tr(&format!("{e:#}"))), Level::Error),
         }
     }
 
@@ -292,12 +292,12 @@ impl App {
     /// Go back to a point, as far as it allows of what was asked.
     fn rewind(&mut self, checkpoint: u32, conversation: bool, files: bool) {
         if self.busy() {
-            return self.toast("wait for the turn to end, or stop it with esc, then go back", Level::Info);
+            return self.toast(t!("wait for the turn to end, or stop it with esc, then go back"), Level::Info);
         }
         let Some(mark) = self.marks.iter().find(|m| m.id == checkpoint) else { return };
         let (conversation, files) = (conversation && mark.entry.is_some(), files && mark.files);
         if !conversation && !files {
-            let missing = if mark.entry.is_some() { "the files were not saved at that point" } else { "that point holds files only" };
+            let missing = if mark.entry.is_some() { t!("the files were not saved at that point") } else { t!("that point holds files only") };
             return self.toast(missing, Level::Info);
         }
         self.overlay = None;
@@ -320,7 +320,7 @@ impl App {
     /// End a background command and what it started.
     fn kill_shell(&mut self, id: String) {
         let Some(shells) = self.shells.clone() else { return };
-        self.toast(format!("killing {id}"), Level::Info);
+        self.toast(t!("killing {}", id), Level::Info);
         tokio::spawn(async move {
             shells.kill(&id).await;
         });
@@ -330,14 +330,14 @@ impl App {
     /// named, or the first of the session.
     pub(super) fn diff_since(&mut self, mark: Option<u32>) {
         if self.busy() {
-            return self.toast("wait for the turn to end: the files are still changing", Level::Info);
+            return self.toast(t!("wait for the turn to end: the files are still changing"), Level::Info);
         }
         let mark = match mark {
             Some(id) => self.marks.iter().find(|m| m.id == id),
             None => self.marks.iter().find(|m| m.saved.is_some()),
         };
         let Some((saved, since)) = mark.and_then(|m| Some((m.saved.clone()?, m.text.lines().next().unwrap_or_default().to_owned()))) else {
-            return self.toast("the files were not saved at that point · they are inside a git repository only", Level::Info);
+            return self.toast(t!("the files were not saved at that point · they are inside a git repository only"), Level::Info);
         };
         let Some(shadow) = crate::checkpoints::Shadow::for_dir(self.store.dir(), &self.cwd) else { return };
         let bg = self.bg_tx.clone();
@@ -350,10 +350,10 @@ impl App {
     /// The patch is here: something to read, or nothing to say.
     pub(super) fn changed(&mut self, since: String, result: Result<String, String>) {
         match result {
-            Err(e) => self.toast(e, Level::Error),
-            Ok(patch) if patch.trim().is_empty() => self.toast("no file has changed since", Level::Info),
+            Err(e) => self.toast(tr(&e), Level::Error),
+            Ok(patch) if patch.trim().is_empty() => self.toast(t!("no file has changed since"), Level::Info),
             Ok(patch) => {
-                self.overlay = Some(Overlay::Pager(Pager::new(format!("changed since: {since}"), &patch)));
+                self.overlay = Some(Overlay::Pager(Pager::new(t!("changed since: {}", since), &patch)));
             }
         }
     }
@@ -368,9 +368,9 @@ impl App {
         match trust.grant(crate::trust::Kind::Mcp, file) {
             Ok(()) => {
                 mcp.trust_project();
-                self.toast("project MCP servers are on", Level::Info);
+                self.toast(t!("project MCP servers are on"), Level::Info);
             }
-            Err(e) => self.toast(format!("could not save trust: {e:#}"), Level::Error),
+            Err(e) => self.toast(t!("could not save trust: {}", tr(&format!("{e:#}"))), Level::Error),
         }
     }
 
@@ -379,11 +379,11 @@ impl App {
         let Some(s) = self.mcp.servers().into_iter().nth(i) else { return };
         let on = s.status == Status::Off;
         if let Err(e) = crate::market::servers::switch(&self.store, &s.name, on) {
-            return self.toast(format!("{e:#}"), Level::Error);
+            return self.toast(tr(&format!("{e:#}")), Level::Error);
         }
         self.mcp_failed.retain(|n| *n != s.name);
         self.mcp.set_enabled(&s.name, on);
-        let said = if on { "is on" } else { "is off · its tools are gone from new sessions, and fail in this one" };
+        let said = if on { t!("is on") } else { t!("is off · its tools are gone from new sessions, and fail in this one") };
         self.toast(format!("{} {said}", s.name), Level::Info);
     }
 
@@ -401,7 +401,7 @@ impl App {
         let new: Vec<&String> = failed.iter().filter(|n| !self.mcp_failed.contains(n)).collect();
         if !new.is_empty() {
             let names = new.iter().map(|n| n.as_str()).collect::<Vec<_>>().join(", ");
-            self.toast(format!("MCP server {names} failed · /mcp"), Level::Error);
+            self.toast(t!("MCP server {} failed · /mcp", names), Level::Error);
         }
         self.mcp_failed = failed;
     }

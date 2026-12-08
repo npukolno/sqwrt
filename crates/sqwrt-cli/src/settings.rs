@@ -212,6 +212,7 @@ pub fn update(home: &Path, change: impl FnOnce(&mut Map<String, Value>)) -> anyh
 
 /// The object at `keys` under `root`, made when it is not there (or is
 /// not an object).
+#[cfg_attr(not(test), allow(dead_code))] // for settings below the top level; only `/lang` writes one so far, at the top
 pub fn object<'a>(root: &'a mut Map<String, Value>, keys: &[&str]) -> &'a mut Map<String, Value> {
     let mut at = root;
     for key in keys {

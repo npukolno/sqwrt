@@ -7,7 +7,7 @@ impl App {
     pub(super) fn attach_clipboard(&mut self) {
         match clipboard_image() {
             Some(bytes) => self.attach(None, &bytes),
-            None => self.toast("no image on the clipboard (wl-paste or xclip reads it)", Level::Error),
+            None => self.toast(t!("no image on the clipboard (wl-paste or xclip reads it)"), Level::Error),
         }
     }
 
@@ -42,14 +42,14 @@ impl App {
         match Image::from_bytes(bytes) {
             Ok(image) => {
                 let kb = bytes.len().div_ceil(1024);
-                let what = file.map_or(label.clone(), |f| format!("{f} as {label}"));
-                self.toast(format!("attached {what} · {kb} KB · backspace over its name takes it off"), Level::Info);
+                let what = file.map_or(label.clone(), |f| format!("{f}{}{label}", t!(" as ")));
+                self.toast(t!("attached {} · {} KB · backspace over its name takes it off", what, kb), Level::Info);
                 let before = self.input.text()[..self.input.cursor()].chars().next_back();
                 let gap = if before.is_some_and(|c| !c.is_whitespace()) { " " } else { "" };
                 self.input.insert_str(&format!("{gap}{label} "));
                 self.attachments.push((label, image));
             }
-            Err(e) => self.toast(format!("{}: {e}", file.unwrap_or(label)), Level::Error),
+            Err(e) => self.toast(format!("{}: {}", file.unwrap_or(label), tr(&e.to_string())), Level::Error),
         }
     }
 
@@ -59,7 +59,7 @@ impl App {
         let before = self.attachments.len();
         self.attachments.retain(|(label, _)| named.contains(&label.as_str()));
         if self.attachments.len() < before {
-            self.toast(if before - self.attachments.len() == 1 { "picture taken off".into() } else { "pictures taken off".to_owned() }, Level::Info);
+            self.toast(if before - self.attachments.len() == 1 { t!("picture taken off") } else { t!("pictures taken off") }, Level::Info);
         }
     }
 }

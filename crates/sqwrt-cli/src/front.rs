@@ -1,7 +1,8 @@
 //! What the frontends (the TUI, the line-mode runner and the ACP server)
 //! read alike out of the core's events: whose an event is, what a tool call
 //! is about, and the question a call that needs a yes asks. Each frontend
-//! words and colours them its own way.
+//! words and colours them its own way. What they say is in the user's
+//! language; tool names and what the call carries stay as they are.
 
 use std::collections::HashMap;
 
@@ -9,6 +10,7 @@ use serde_json::Value;
 use sqwrt_protocol::{Event, EventKind, SessionId};
 use sqwrt_tools::builtin::{TodoStatus, todos};
 
+use crate::i18n::t;
 use crate::text::cut;
 
 /// Whose an event is.
@@ -122,13 +124,13 @@ pub fn brief(input: &Value) -> String {
         About::Task { kind: Some(kind), description } => return format!("{kind} · {description}"),
         About::Task { kind: None, description } => return description.to_owned(),
         // The TUI draws the list itself.
-        About::Todos { done, of } => return format!("{done}/{of} done"),
+        About::Todos { done, of } => return t!("{}/{} done", done, of),
         // A script: its first line.
         About::Script(code) => code.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or_default().to_owned(),
         // Like a shell's trailing `&`.
         About::Command { command, background: true } => format!("{command} &"),
         About::Command { command, background: false } => command.to_owned(),
-        About::Search { pattern, path: Some(path) } => format!("{pattern}  in {path}"),
+        About::Search { pattern, path: Some(path) } => format!("{pattern}{}{path}", t!("  in ")),
         About::Search { pattern, path: None } => pattern.to_owned(),
         About::Edit { path, .. } | About::Write { path, .. } | About::Path(path) => path.to_owned(),
         About::Out(s) | About::Shell(s) => s.to_owned(),
@@ -148,7 +150,7 @@ pub fn title(tool: &str, input: &Value) -> String {
 
 /// What a call that needs a yes asks; what the call is about goes after it.
 pub fn question(tool: &str) -> String {
-    format!("allow {tool}?")
+    t!("allow {}?", tool)
 }
 
 #[cfg(test)]
@@ -171,6 +173,15 @@ mod tests {
         assert_eq!(title("screenshot", &json!({})), "screenshot");
         assert_eq!(brief(&json!({ "n": 1 })), r#"{"n":1}"#);
         assert_eq!(brief(&json!({ "command": "x".repeat(200) })).chars().count(), BRIEF_LEN);
+    }
+
+    #[test]
+    fn what_a_call_is_about_in_russian() {
+        let _ru = crate::i18n::scoped(crate::i18n::Lang::Ru);
+        assert_eq!(question("bash"), "разрешить bash?");
+        assert_eq!(brief(&json!({ "pattern": "fn main", "path": "src" })), "fn main  в src");
+        assert_eq!(brief(&json!({ "todos": [{ "content": "a", "status": "completed" }, { "content": "b", "status": "pending" }] })), "готово 1/2");
+        assert_eq!(title("bash", &json!({ "command": "cargo test" })), "bash cargo test", "tools and commands stay");
     }
 
     #[test]
