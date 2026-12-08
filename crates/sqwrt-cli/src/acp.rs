@@ -25,6 +25,7 @@ use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 
 use crate::agent::{self, Shared, StoreResolver};
+use crate::front::{self, Family, Whose};
 
 const PROTOCOL: u64 = 1;
 /// What a tool's result is cut to in an update; the model has it whole.
@@ -330,9 +331,10 @@ impl Pump {
     async fn run(self, mut events: tokio::sync::mpsc::UnboundedReceiver<sqwrt_protocol::Event>) {
         let session = &self.session;
         let main: Option<SessionId> = lock(&self.state).sessions.get(session).map(|l| l.handle.id);
+        let mut family = Family::default();
         while let Some(ev) = events.recv().await {
             // A subagent's calls show among the session's; its words are its report.
-            let child = Some(ev.session) != main;
+            let child = family.whose(main, &ev) != Whose::Main;
             match ev.kind {
                 EventKind::TextDelta { text: t } if !child => self.send(update(session, json!({ "sessionUpdate": "agent_message_chunk", "content": text(&t) }))),
                 EventKind::Thinking { text: t } if !child => self.send(update(session, json!({ "sessionUpdate": "agent_thought_chunk", "content": text(&t) }))),
@@ -415,12 +417,8 @@ impl Pump {
     /// Tell the editor of a tool call; what it was told, for a title to reuse.
     fn announce(&self, call_id: &str, tool: &str, input: &Value, status: &str, child: bool) -> Value {
         let session = &self.session;
-        let brief = crate::run::brief(input);
-        let title = match (child, brief.is_empty()) {
-            (true, _) => format!("↳ {tool} {brief}"),
-            (false, true) => tool.to_owned(),
-            (false, false) => format!("{tool} {brief}"),
-        };
+        let title = front::title(tool, input);
+        let title = if child { format!("↳ {title}") } else { title };
         let mut call = json!({
             "sessionUpdate": "tool_call",
             "toolCallId": call_id,

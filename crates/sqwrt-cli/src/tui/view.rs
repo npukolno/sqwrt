@@ -22,7 +22,7 @@ use super::mascot::{self, Mood, spinner};
 use super::theme::{self, *};
 use super::wrap::{text_of, wrap};
 use super::{errors, markdown, pictures, popup, side};
-use crate::run::brief;
+use crate::front::{About, about, brief, question};
 use sqwrt_tools::builtin::{TodoStatus, todos};
 
 /// Lines of a failed tool's output shown without expanding.
@@ -808,7 +808,7 @@ fn draw_panel(f: &mut Frame, panel: &Panel, area: Rect, hits: &mut Hits) {
             f.set_cursor_position((inner.x + at, inner.y));
         }
         Panel::Approval { tool, lines: command, choice, reason } => {
-            let title = format!("allow {tool}?");
+            let title = question(tool);
             let keys = keymap::hint(&[Place::Approval], area.width.saturating_sub(6) as usize);
             let block = frame(&title, true).title_bottom(hint(&keys));
             let inner = block.inner(area).inner(Margin { horizontal: 1, vertical: 0 });
@@ -861,24 +861,21 @@ fn draw_panel(f: &mut Frame, panel: &Panel, area: Rect, hits: &mut Hits) {
 
 /// What the approval panel shows: the command, the path, or the input as JSON.
 fn command_lines(input: &Value, width: u16) -> Vec<String> {
-    let field = |k: &str| input.get(k).and_then(|v| v.as_str());
-    let text = match (field("command"), field("path"), field("old_string"), field("new_string"), field("content")) {
-        (Some(cmd), ..) if input.get("background") == Some(&Value::Bool(true)) => format!("{cmd}  (in the background)"),
-        (Some(cmd), ..) => cmd.to_owned(),
+    let text = match about(input) {
+        About::Command { command, background: true } => format!("{command}  (in the background)"),
+        About::Command { command, background: false } => command.to_owned(),
         // An edit reads best as a small diff.
-        (None, Some(path), Some(old), Some(new), _) => {
+        About::Edit { path, old, new } => {
             let mut t = path.to_owned();
             t.extend(old.lines().map(|l| format!("\n- {l}")));
             t.extend(new.lines().map(|l| format!("\n+ {l}")));
             t
         }
-        (None, Some(path), _, _, Some(content)) => format!("{path}  ({} lines)", content.lines().count()),
-        (None, Some(path), ..) => path.to_owned(),
-        _ => match field("url").or(field("query")) {
-            // What a fetch or a search sends out.
-            Some(out) => out.to_owned(),
-            None => serde_json::to_string_pretty(input).unwrap_or_default(),
-        },
+        About::Write { path, content } => format!("{path}  ({} lines)", content.lines().count()),
+        About::Path(path) | About::Search { path: Some(path), .. } => path.to_owned(),
+        // What a fetch or a search sends out.
+        About::Out(out) => out.to_owned(),
+        _ => serde_json::to_string_pretty(input).unwrap_or_default(),
     };
     let max = width.saturating_sub(6) as usize;
     let mut lines: Vec<String> = text

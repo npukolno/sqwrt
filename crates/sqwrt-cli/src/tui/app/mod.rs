@@ -471,8 +471,8 @@ pub struct App {
     pub command_choice: usize,
     /// A ChatGPT sign-in in flight and where a pasted address goes.
     sign_in: Option<(tokio::task::JoinHandle<()>, UnboundedSender<String>)>,
-    /// Running subagents: their session and the `task` call they work for.
-    children: std::collections::HashMap<SessionId, String>,
+    /// Subagents: their session and the `task` call they work for.
+    children: crate::front::Family,
     /// Context use of the last response: tokens used, window.
     pub context: Option<(u64, u64)>,
     /// What the last response said is left of the account's rate limit.
@@ -721,7 +721,7 @@ impl App {
 
     /// Subagents whose task has not finished yet.
     pub fn subagents_running(&self) -> usize {
-        self.children.values().filter(|task| !self.task_card(task).0).count()
+        self.children.tasks().filter(|task| !self.task_card(task).0).count()
     }
 
     /// The session's title, once there is a prompt: the name the model
@@ -753,7 +753,7 @@ impl App {
         let what: String = what.chars().take(48).collect();
         match self.mood() {
             Mood::Asking => match self.approval() {
-                Some((tool, _)) => format!("● allow {tool}? · sqwrt"),
+                Some((tool, _)) => format!("● {} · sqwrt", crate::front::question(tool)),
                 None => "● sqwrt".to_owned(),
             },
             Mood::Working | Mood::Thinking => format!("◌ {what} · sqwrt"),

@@ -1,6 +1,7 @@
 //! What the core reports: text, tool calls, and what a turn's end leaves behind.
 
 use super::*;
+use crate::front::Whose;
 
 impl App {
     pub(super) fn push(&mut self, kind: EntryKind) {
@@ -161,7 +162,7 @@ impl App {
     pub(super) fn tool_event(&mut self, owner: Option<String>, kind: EventKind) {
         match kind {
             EventKind::ApprovalRequest { call_id, tool, input, reason } => {
-                self.tell_desktop(format!("allow {tool}? {}", crate::run::brief(&input)));
+                self.tell_desktop(format!("{} {}", crate::front::question(&tool), crate::front::brief(&input)));
                 self.approval_choice = 0;
                 self.approval_reason = reason;
                 self.place(EntryKind::card(call_id, tool, input, ToolState::AwaitingApproval, owner))
@@ -224,16 +225,14 @@ impl App {
     }
 
     fn take_event(&mut self, ev: Event) {
-        if self.session.as_ref().map(|s| s.id) != Some(ev.session) {
-            if let EventKind::SessionStarted { parent: Some(p), call_id: Some(task) } = &ev.kind
-                && self.session.as_ref().is_some_and(|s| s.id == *p)
-            {
-                self.children.insert(ev.session, task.clone());
+        match self.children.whose(self.session.as_ref().map(|s| s.id), &ev) {
+            Whose::Main => {}
+            Whose::Child(task) => {
+                let task = task.to_owned();
+                return self.on_child_event(task, ev.kind);
             }
-            if let Some(task) = self.children.get(&ev.session).cloned() {
-                self.on_child_event(task, ev.kind);
-            }
-            return; // or a session we already dropped
+            // A session we already dropped.
+            Whose::Other => return,
         }
         // Anything the response goes on with ends the thinking before it.
         if matches!(

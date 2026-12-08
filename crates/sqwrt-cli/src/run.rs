@@ -12,7 +12,10 @@ use tokio::io::{AsyncBufReadExt, BufReader, Lines, Stdin};
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
 use crate::agent::{self, StoreResolver};
-use crate::text::cut;
+use crate::front::{Family, Whose, question, title};
+
+/// The task tab reads a call the way the line mode tells it.
+pub(crate) use crate::front::brief;
 
 const MCP_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 
@@ -56,10 +59,11 @@ pub async fn run(store: &Store, model: Option<String>, prompt: Option<String>, y
     let (tx, mut events) = unbounded_channel();
     let session = agent.spawn(tx, None);
     let mut stdin = BufReader::new(tokio::io::stdin()).lines();
+    let mut family = Family::default();
 
     if let Some(prompt) = prompt {
         session.ops.send(Op::UserInput { text: prompt, images: vec![] })?;
-        return drive(&session, &mut events, &mut stdin).await;
+        return drive(&session, &mut family, &mut events, &mut stdin).await;
     }
 
     eprintln!("sqwrt · {model_ref} · ctrl-c interrupts, ctrl-d exits");
@@ -71,7 +75,7 @@ pub async fn run(store: &Store, model: Option<String>, prompt: Option<String>, y
             continue;
         }
         session.ops.send(Op::UserInput { text: line, images: vec![] })?;
-        drive(&session, &mut events, &mut stdin).await?;
+        drive(&session, &mut family, &mut events, &mut stdin).await?;
     }
     Ok(())
 }
@@ -79,6 +83,7 @@ pub async fn run(store: &Store, model: Option<String>, prompt: Option<String>, y
 /// Render events until the current turn ends.
 async fn drive(
     session: &SessionHandle,
+    family: &mut Family,
     events: &mut UnboundedReceiver<Event>,
     stdin: &mut Lines<BufReader<Stdin>>,
 ) -> Result<()> {
@@ -97,10 +102,10 @@ async fn drive(
         };
         // A subagent's events: its calls show indented; its text and turn
         // end are its report's business.
-        let child = event.session != session.id;
+        let child = family.whose(Some(session.id), &event) != Whose::Main;
         match event.kind {
             EventKind::TextDelta { .. } | EventKind::TurnComplete | EventKind::TurnAborted { .. } if child => {}
-            EventKind::ToolCallBegin { tool, input, .. } if child => eprintln!("  ↳ {tool} {}", brief(&input)),
+            EventKind::ToolCallBegin { tool, input, .. } if child => eprintln!("  ↳ {}", title(&tool, &input)),
             EventKind::ToolCallEnd { is_error: true, output, .. } if child => {
                 eprintln!("    ✗ {}", output.lines().next().unwrap_or_default())
             }
@@ -111,7 +116,7 @@ async fn drive(
             }
             EventKind::ApprovalRequest { call_id, tool, input, reason } => {
                 let why = reason.map(|r| format!("  ({r})")).unwrap_or_default();
-                eprint!("\n? allow {tool} {}{why}  [y]es / [a]lways / [N]o: ", brief(&input));
+                eprint!("\n? {} {}{why}  [y]es / [a]lways / [N]o: ", question(&tool), brief(&input));
                 std::io::stderr().flush()?;
                 let Some(answer) = stdin.next_line().await? else {
                     // A pipe or a script that closed stdin cannot say yes: say why the call does not run.
@@ -126,7 +131,7 @@ async fn drive(
                 };
                 session.ops.send(Op::Approval { call_id, decision })?;
             }
-            EventKind::ToolCallBegin { tool, input, .. } => eprintln!("\n● {tool} {}", brief(&input)),
+            EventKind::ToolCallBegin { tool, input, .. } => eprintln!("\n● {}", title(&tool, &input)),
             EventKind::ToolCallEnd { output, is_error, .. } => {
                 let mark = if is_error { "✗" } else { "⎿" };
                 let lines: Vec<&str> = output.lines().collect();
@@ -168,37 +173,4 @@ async fn drive(
             | EventKind::Tokens { .. } => {}
         }
     }
-}
-
-/// The most of a call that [`brief`] shows, in characters.
-const BRIEF_LEN: usize = 121;
-
-pub(crate) fn brief(input: &serde_json::Value) -> String {
-    let field = |k: &str| input.get(k).and_then(|v| v.as_str());
-    // A subagent's task: `explore · find the auth code`.
-    if let Some(d) = field("description").filter(|_| input.get("prompt").is_some()) {
-        return field("subagent_type").map_or(d.to_owned(), |t| format!("{t} · {d}"));
-    }
-    // A task list: `2/5 done`; the TUI draws the list itself.
-    if let Some(todos) = sqwrt_tools::builtin::todos(input) {
-        let done = todos.iter().filter(|t| t.status == sqwrt_tools::builtin::TodoStatus::Completed).count();
-        return format!("{done}/{} done", todos.len());
-    }
-    // A script: its first line.
-    if let Some(code) = field("code") {
-        return cut(code.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or_default(), BRIEF_LEN);
-    }
-    let s = match (field("command"), field("pattern"), field("path")) {
-        // Like a shell's trailing `&`.
-        (Some(c), ..) if input.get("background").and_then(|b| b.as_bool()) == Some(true) => format!("{c} &"),
-        (Some(c), ..) => c.to_owned(),
-        (None, Some(p), Some(path)) => format!("{p}  in {path}"),
-        (None, Some(p), None) => p.to_owned(),
-        (None, None, Some(path)) => path.to_owned(),
-        // No input, or one without fields: a screenshot takes none.
-        _ if input.is_null() || input.as_object().is_some_and(|o| o.is_empty()) => String::new(),
-        // web_fetch, web_search, bash_output and kill_shell.
-        _ => field("url").or(field("query")).or(field("id")).map_or_else(|| input.to_string(), str::to_owned),
-    };
-    cut(&s, BRIEF_LEN)
 }
