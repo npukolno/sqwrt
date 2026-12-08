@@ -119,6 +119,10 @@ tables of the tests at the bottom of risk.rs.
   with its table test), so do not format one in a way it cannot see.
 - The sandbox's write list is `TOOL_DIRS` in `sqwrt-cli/src/sandbox.rs`;
   what stays read-only inside it is `KEPT`.
+- `sqwrt doctor` is `sqwrt-cli/src/doctor.rs`: a new check is a function
+  and a line in its `CHECKS` table. What line mode warns about at the start
+  (broken hook and MCP files, what waits for trust) is `notices.rs`, which
+  both read.
 
 ## Language
 

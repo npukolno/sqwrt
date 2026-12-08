@@ -244,6 +244,23 @@ impl Secret {
     }
 }
 
+impl Secret {
+    /// Whether a sign-in ran out at `now` (Unix seconds) with nothing to
+    /// renew it with, so that only signing in again brings it back. Read
+    /// from the token alone: an access token that expired but can be
+    /// renewed is not lapsed, it is renewed on its next use.
+    pub fn lapsed(&self, now: u64) -> bool {
+        let (expires_at, refresh) = match self {
+            Secret::ApiKey { .. } => return false,
+            Secret::ChatGpt(t) => (t.expires_at, &t.refresh_token),
+            Secret::Google(t) => (t.expires_at, &t.refresh_token),
+            Secret::Kiro(t) => (t.expires_at, &t.refresh_token),
+            Secret::OAuth(t) => (t.expires_at, &t.refresh_token),
+        };
+        expires_at != 0 && expires_at <= now && refresh.is_empty()
+    }
+}
+
 impl std::fmt::Debug for Secret {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -396,6 +413,24 @@ mod tests {
         assert!(e.contains("config.toml:2:") && e.ends_with("; fix the file, or move it away to start over"), "{e}");
         assert!(!e.contains('\n'), "one line: {e}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn only_a_sign_in_that_cannot_be_renewed_lapses() {
+        let oauth = |refresh: &str, expires_at: u64| -> Secret {
+            let token = serde_json::json!({ "service": "kimi", "email": "a@b", "access_token": "t", "refresh_token": refresh, "expires_at": expires_at });
+            Secret::OAuth(serde_json::from_value(token).unwrap())
+        };
+        let now = 1_000;
+        for (secret, lapsed, why) in [
+            (Secret::ApiKey { key: "k".into() }, false, "a key does not expire"),
+            (oauth("", 0), false, "an access token that never expires"),
+            (oauth("", 2_000), false, "not expired yet"),
+            (oauth("r", 500), false, "expired, renewed on its next use"),
+            (oauth("", 500), true, "expired, nothing to renew it with"),
+        ] {
+            assert_eq!(secret.lapsed(now), lapsed, "{why}");
+        }
     }
 
     #[test]

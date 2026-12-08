@@ -41,6 +41,23 @@ pub struct Kind {
     markers: &'static [&'static str],
 }
 
+impl Kind {
+    /// The command that would start it: the first of its ways that is installed.
+    pub fn command(&self) -> Option<&'static [&'static str]> {
+        self.commands.iter().copied().find(|c| which(c[0]))
+    }
+
+    /// The program it is known by, for a person looking for it.
+    pub fn program(&self) -> &'static str {
+        self.commands.first().map_or(self.name, |c| c[0])
+    }
+
+    /// Whether `dir` is the top of a project it works on.
+    pub fn marks(&self, dir: &Path) -> bool {
+        self.markers.iter().any(|m| dir.join(m).exists())
+    }
+}
+
 pub const KINDS: &[Kind] = &[
     Kind { name: "rust-analyzer", files: &[("rs", "rust")], commands: &[&["rust-analyzer"]], markers: &["Cargo.toml"] },
     Kind {
@@ -141,13 +158,13 @@ impl Lsp {
             return None;
         }
         let (kind, lang) = self.kind(path)?;
-        let root = path.ancestors().skip(1).find(|d| kind.markers.iter().any(|m| d.join(m).exists())).or(path.parent())?.to_owned();
+        let root = path.ancestors().skip(1).find(|d| kind.marks(d)).or(path.parent())?.to_owned();
         let mut servers = self.servers.lock().await;
         if let Some(known) = servers.get(&(kind.name, root.clone())) {
             return known.clone().map(|s| (s, lang));
         }
         let sandbox = self.sandbox.lock().unwrap().clone();
-        let started = match kind.commands.iter().find(|c| which(c[0])) {
+        let started = match kind.command() {
             Some(argv) => Server::start(kind.name, argv, &root, sandbox.as_deref()).await.ok(),
             None => None,
         };

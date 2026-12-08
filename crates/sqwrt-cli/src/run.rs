@@ -66,20 +66,15 @@ pub async fn run(store: &Store, opts: Options) -> Result<bool> {
     let shared = agent::Shared::new(store, &cwd);
     let mcp = &shared.mcp;
     mcp.ready(MCP_WAIT).await;
-    for e in shared.hooks.errors() {
-        eprintln!("hooks: {}", tr(&e));
-    }
-    if shared.hooks.untrusted() {
-        eprintln!("hooks: {}", t!("this project's hooks are off until you trust them — review them with /hooks in the TUI"));
-    }
-    for e in mcp.config_errors() {
-        eprintln!("mcp: {}", tr(e));
-    }
-    if mcp.untrusted() {
-        eprintln!("mcp: {}", t!("this project's servers are off until you trust them — review them with /mcp in the TUI"));
-    }
-    if crate::agents::Agents::load(store.dir(), &cwd).untrusted() {
-        eprintln!("agents: {}", t!("this project's subagents are off until you trust them — review them with /agents in the TUI"));
+    let notices = crate::notices::Notices {
+        hook_errors: shared.hooks.errors(),
+        hooks_held: shared.hooks.untrusted(),
+        mcp_errors: mcp.config_errors().to_vec(),
+        servers_held: mcp.untrusted(),
+        agents_held: crate::agents::Agents::load(store.dir(), &cwd).untrusted(),
+    };
+    for n in notices.list() {
+        eprintln!("{}: {}", n.part, n.text);
     }
     for s in mcp.servers() {
         match &s.status {
