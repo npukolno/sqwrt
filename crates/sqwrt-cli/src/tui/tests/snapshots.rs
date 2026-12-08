@@ -67,9 +67,12 @@ fn check(name: &str, app: &mut App) {
         let got = screen_sized(app, w, h).replace(concat!("v", env!("CARGO_PKG_VERSION")), "vX.Y.Z");
         // On Windows the fake MCP server runs as `python`, not `python3`, a
         // missing program is told in other words, and a folder that was
-        // looked up gets its drive: a screen that shows these cannot match.
-        let windowsy = ["python /tmp/", "program not found", "C:\\tmp", "C:/tmp"];
-        if cfg!(windows) && windowsy.iter().any(|w| got.contains(w)) {
+        // looked up gets its drive (whichever the checkout is on); on macOS
+        // /tmp is /private/tmp once looked up: a screen that shows these
+        // cannot match.
+        let windowsy = ["python /tmp/", "program not found", ":\\tmp", ":/tmp"];
+        let macish = cfg!(target_os = "macos") && got.contains("/private/tmp/");
+        if macish || cfg!(windows) && windowsy.iter().any(|w| got.contains(w)) {
             continue;
         }
         let path = dir.join(format!("{name}@{w}.txt"));

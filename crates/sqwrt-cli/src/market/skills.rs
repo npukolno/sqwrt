@@ -326,9 +326,11 @@ pub const CAUTION: &str = "A skill is instructions the model follows, and may br
 /// What installing `skills` into `base` comes to: where they come from,
 /// and for each what it brings and where it goes, a line each.
 fn describe(skills: &[Found], fetched: &Fetched, base: &Path) -> Result<Vec<String>> {
+    // A folder as every path is shown; a URL stays as it is.
+    let source = sqwrt_tools::platform::shown(Path::new(&fetched.source));
     let from = match fetched.commit.as_deref() {
-        Some(c) => t!("from {} at {}", fetched.source, &c[..c.len().min(7)]),
-        None => t!("from {}", fetched.source),
+        Some(c) => t!("from {} at {}", source, &c[..c.len().min(7)]),
+        None => t!("from {}", source),
     };
     let mut about = vec![from, String::new()];
     for s in skills {

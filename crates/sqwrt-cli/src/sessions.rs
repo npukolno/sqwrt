@@ -550,7 +550,10 @@ mod tests {
 
     #[test]
     fn activity_counts_prompts_by_local_day_over_every_folder() {
-        let home = std::env::temp_dir().join(format!("sqwrt-activity-{}", std::process::id()));
+        // The long form of the temp folder: Windows hands out RUNNER~1, whose
+        // tilde a folder's name on disk cannot be told from.
+        let temp = sqwrt_tools::platform::simplified(std::env::temp_dir().canonicalize().unwrap());
+        let home = temp.join(format!("sqwrt-activity-{}", std::process::id()));
         let _ = fs::remove_dir_all(&home);
         let project = home.join("work/my-app");
         fs::create_dir_all(&project).unwrap();

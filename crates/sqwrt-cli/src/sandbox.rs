@@ -468,7 +468,8 @@ mod tests {
     fn writable_dirs_exist_and_are_unique() {
         let root = std::env::temp_dir();
         let dirs = writable(&root, &["/tmp".into(), "/definitely/not/here".into()]);
-        assert!(dirs.iter().all(|d| d.is_dir()));
+        // A file (known_hosts) may be on the list as well as a folder.
+        assert!(dirs.iter().all(|d| d.exists()));
         let mut sorted = dirs.clone();
         sorted.sort();
         sorted.dedup();
