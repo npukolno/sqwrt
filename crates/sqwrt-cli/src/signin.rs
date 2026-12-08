@@ -181,6 +181,49 @@ pub struct SignedIn {
     pub models: usize,
 }
 
+/// What a sign-in tells as it goes, for the user to act on.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Progress {
+    /// The page to open; the code it asks for, whether sqwrt finishes by
+    /// itself (`polls`), or whether only a pasted code can (`paste_only`).
+    Url { url: String, code: Option<String>, polls: bool, paste_only: bool },
+    /// What was pasted did not work; the browser may still finish.
+    BadPaste(String),
+}
+
+/// Sign in to `provider` (again, for the account of `previous`) and save the
+/// account. The page to open and every bad paste go to `progress`; what the
+/// user pastes comes from `pasted`. Whichever of the browser and a paste
+/// comes back first finishes it.
+pub async fn drive(
+    store: &Store,
+    provider: &str,
+    previous: Option<&Secret>,
+    progress: impl Fn(Progress),
+    mut pasted: tokio::sync::mpsc::UnboundedReceiver<String>,
+) -> Result<SignedIn> {
+    let login = Pending::start(provider, store.dir(), previous).await?;
+    progress(Progress::Url {
+        url: login.url().to_owned(),
+        code: login.user_code().map(str::to_owned),
+        polls: login.polls(),
+        paste_only: login.wants_paste(),
+    });
+    let callback = loop {
+        tokio::select! {
+            cb = login.callback() => break cb?,
+            // A closed `pasted` leaves the browser to finish.
+            Some(url) = pasted.recv() => match login.pasted(&url) {
+                Ok(cb) => break cb,
+                // A bad paste is not the end: the browser may still come back.
+                Err(e) => progress(Progress::BadPaste(format!("{e:#}"))),
+            },
+        }
+    };
+    let secret = login.finish(&client(), callback).await?;
+    save(store, provider, secret).await
+}
+
 /// Shown once, after the first account signs in.
 pub fn first_time(provider: &str) -> &'static str {
     match provider {
@@ -412,46 +455,41 @@ pub async fn login_command(store: &Store, provider: &str, again: Option<String>,
         Some(label) => Some(saved(store, provider, label).with_context(|| format!("no `{provider}` account `{label}`"))?),
         None => None,
     };
-    let login = Pending::start(provider, store.dir(), previous.as_ref()).await?;
-    let opened = open_browser(login.url());
     let name = name(provider);
-    let lead = if opened { "Opened the browser." } else { "Open this link to" };
-    match login.user_code() {
-        Some(code) => eprintln!(
-            "{lead} Continue with {name} in the browser:\n\n  {}\n\nThe page asks for this code: {code}\nOn another machine? Open the link there; sqwrt finishes by itself.",
-            login.url()
-        ),
-        None if login.polls() => eprintln!(
-            "{lead} Continue with {name} in the browser:\n\n  {}\n\nOn another machine? Open the link there; sqwrt finishes by itself.",
-            login.url()
-        ),
-        None if login.wants_paste() => eprintln!(
-            "{lead} Continue with {name} in the browser:\n\n  {}\n\nThe page then shows a code: paste it here.",
-            login.url()
-        ),
-        None => eprintln!(
-            "{lead} Continue with {name} in the browser:\n\n  {}\n\nOn another machine? Sign in there, then paste the address the browser ended up on here.",
-            login.url()
-        ),
-    }
-    let mut stdin = tokio::io::BufReader::new(tokio::io::stdin()).lines();
-    let mut stdin_open = true;
-    let callback = loop {
-        tokio::select! {
-            cb = login.callback() => break cb?,
-            line = stdin.next_line(), if stdin_open => match line {
-                Ok(Some(l)) if !l.trim().is_empty() => match login.pasted(&l) {
-                    Ok(cb) => break cb,
-                    Err(e) => eprintln!("that address did not work: {e:#}; the browser can still finish the sign-in"),
-                },
-                Ok(Some(_)) => {}
-                // No terminal input: just wait for the browser.
-                _ => stdin_open = false,
-            },
+    let told = |progress| match progress {
+        Progress::Url { url, code, polls, paste_only } => {
+            let lead = if open_browser(&url) { "Opened the browser." } else { "Open this link to" };
+            match code {
+                Some(code) => eprintln!(
+                    "{lead} Continue with {name} in the browser:\n\n  {url}\n\nThe page asks for this code: {code}\nOn another machine? Open the link there; sqwrt finishes by itself."
+                ),
+                None if polls => eprintln!(
+                    "{lead} Continue with {name} in the browser:\n\n  {url}\n\nOn another machine? Open the link there; sqwrt finishes by itself."
+                ),
+                None if paste_only => eprintln!("{lead} Continue with {name} in the browser:\n\n  {url}\n\nThe page then shows a code: paste it here."),
+                None => eprintln!(
+                    "{lead} Continue with {name} in the browser:\n\n  {url}\n\nOn another machine? Sign in there, then paste the address the browser ended up on here."
+                ),
+            }
         }
+        Progress::BadPaste(e) => eprintln!("that address did not work: {e}; the browser can still finish the sign-in"),
     };
-    let secret = login.finish(&client(), callback).await?;
-    let done = save(store, provider, secret).await?;
+    // What is typed, a line a paste; with no terminal input the browser
+    // finishes alone.
+    let (paste, pasted) = tokio::sync::mpsc::unbounded_channel();
+    let typed = async move {
+        let mut stdin = tokio::io::BufReader::new(tokio::io::stdin()).lines();
+        while let Ok(Some(line)) = stdin.next_line().await {
+            if !line.trim().is_empty() {
+                let _ = paste.send(line);
+            }
+        }
+        std::future::pending::<std::convert::Infallible>().await
+    };
+    let done = tokio::select! {
+        done = drive(store, provider, previous.as_ref(), told, pasted) => done?,
+        never = typed => match never {},
+    };
     eprintln!("✓ signed in as {} · {} models", done.label, done.models);
     if done.first {
         eprintln!("\n{}", first_time(provider));
@@ -474,5 +512,20 @@ mod tests {
         assert!(risk_accepted(&store, "claude"));
         assert_eq!(store.load_config().unwrap().acknowledged, ["claude"]);
         let _ = std::fs::remove_dir_all(store.dir());
+    }
+
+    #[tokio::test]
+    async fn a_sign_in_tells_its_page_and_a_bad_paste_and_waits_on() {
+        let store = Store::at(std::env::temp_dir().join(format!("sqwrt-signin-drive-{}", std::process::id())));
+        let (paste, pasted) = tokio::sync::mpsc::unbounded_channel();
+        let (tell, mut told) = tokio::sync::mpsc::unbounded_channel();
+        paste.send("http://127.0.0.1/?code=c&state=someone-else".to_owned()).unwrap();
+        let drive = drive(&store, ANTIGRAVITY, None, move |p| tell.send(p).unwrap(), pasted);
+        let waited = tokio::time::timeout(std::time::Duration::from_millis(500), drive).await;
+        assert!(waited.is_err(), "a bad paste leaves the sign-in waiting for the browser");
+        let Some(Progress::Url { url, code: None, polls: false, paste_only: false }) = told.recv().await else { panic!("no page") };
+        assert!(url.contains("127.0.0.1"), "the page comes back here: {url}");
+        assert!(matches!(told.recv().await, Some(Progress::BadPaste(e)) if e.contains("state mismatch")));
+        assert!(!store.dir().exists(), "nothing is saved");
     }
 }

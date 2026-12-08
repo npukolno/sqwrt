@@ -6,23 +6,42 @@
 pub mod servers;
 pub mod skills;
 
+use std::fmt::Display;
 use std::io::IsTerminal;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use serde_json::Value;
+use sqwrt_providers::Store;
 
-/// Ask before something from outside is installed. With no terminal there
+/// Show what is about to be installed, and below it what to think twice
+/// about, then ask; a no is the error `refused`. With no terminal there
 /// is nobody to ask, and `--yes` has to have said so.
-fn confirm(question: &str, yes: bool) -> Result<bool> {
+fn agreed(about: &[String], warnings: &[impl Display], question: &str, yes: bool, refused: &str) -> Result<()> {
+    about.iter().for_each(|l| eprintln!("{l}"));
+    eprintln!();
+    warnings.iter().for_each(|l| eprintln!("{l}"));
     if yes {
-        return Ok(true);
+        return Ok(());
     }
     if !std::io::stdin().is_terminal() {
         bail!("nobody to ask: pass --yes to go ahead");
     }
-    Ok(dialoguer::Confirm::new().with_prompt(question).default(false).interact()?)
+    if !dialoguer::Confirm::new().with_prompt(question).default(false).interact()? {
+        bail!("{refused}");
+    }
+    Ok(())
+}
+
+/// Where things are installed: `user` in sqwrt's home, or `in_project`
+/// at the root of the project.
+fn target(store: &Store, project: bool, user: &str, in_project: &str) -> Result<PathBuf> {
+    if !project {
+        return Ok(store.dir().join(user));
+    }
+    let cwd = std::env::current_dir()?;
+    Ok(crate::trust::project_root(&cwd).join(in_project))
 }
 
 /// The JSON a catalog answers with.
@@ -66,9 +85,6 @@ fn write(path: &Path, text: &str) -> Result<()> {
 /// is a stranger's, and may not steer the terminal.
 fn brief(text: &str, max: usize) -> String {
     let text: String = text.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
-    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    match line.char_indices().nth(max) {
-        Some((cut, _)) => format!("{}…", &line[..cut]),
-        None => line,
-    }
+    // `max` characters and then the `…` of a cut.
+    crate::text::cut(&crate::text::squash(&text), max + 1)
 }

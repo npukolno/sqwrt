@@ -19,7 +19,6 @@ use std::fs;
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context as _, Result};
 use futures::future::BoxFuture;
@@ -28,6 +27,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqwrt_core::Journal;
 use sqwrt_llm::{ContentBlock, Message, Role};
+
+use crate::text::{cut, squash};
 use sqwrt_protocol::SessionId;
 use sqwrt_tools::{Risk, Tool, ToolContext, ToolOutput};
 
@@ -295,7 +296,7 @@ fn dead_end_line(d: &DeadEnd, now: u64) -> String {
 }
 
 pub fn age(now: u64, at: u64) -> String {
-    crate::sessions::age(now.saturating_sub(at))
+    crate::text::age(now.saturating_sub(at))
 }
 
 /// What one tool result says about the trail.
@@ -415,24 +416,8 @@ fn relative(cwd: &Path, path: &str) -> String {
     sqwrt_tools::platform::shown(&clean)
 }
 
-/// One line, single spaces.
-fn squash(s: &str) -> String {
-    s.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
-fn cut(s: &str, max: usize) -> String {
-    if s.chars().count() <= max {
-        return s.to_owned();
-    }
-    let mut out: String = s.chars().take(max - 1).collect();
-    out.push('…');
-    out
-}
-
 /// Unix seconds, the trail's clock.
-pub fn now() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
-}
+pub use crate::text::now;
 
 /// The trail of one launch directory, and the journal that lays it down.
 pub struct Trail {

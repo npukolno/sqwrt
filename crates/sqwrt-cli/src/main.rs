@@ -12,6 +12,7 @@ mod sandbox;
 mod sessions;
 mod signin;
 mod skills;
+mod text;
 mod trail;
 mod trust;
 mod tui;
@@ -306,7 +307,7 @@ async fn cli() -> anyhow::Result<()> {
         Some(Command::Models { provider }) => providers::models(&store, provider.as_deref()),
         Some(Command::Use { model }) => providers::use_model(&store, &model),
         Some(Command::Combo(ComboCmd::Set { name, models })) => providers::combo_set(&store, &name, models),
-        Some(Command::Combo(ComboCmd::Remove { name })) => providers::combo_set(&store, &name, Vec::new()),
+        Some(Command::Combo(ComboCmd::Remove { name })) => providers::combo_remove(&store, &name),
         Some(Command::Combo(ComboCmd::List)) => providers::combo_list(&store),
         Some(Command::Stop) => running::stop(&store),
         Some(Command::Acp) => {

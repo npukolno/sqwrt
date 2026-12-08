@@ -36,11 +36,11 @@ impl Skill {
 /// Skills visible from `cwd`, sorted by name. A project skill hides a user
 /// skill of the same name; sqwrt's own folders win over Claude's.
 pub fn discover(home: &Path, cwd: &Path) -> Vec<Skill> {
-    discover_in(home, cwd, std::env::var_os("HOME").map(PathBuf::from))
+    discover_in(home, cwd, sqwrt_tools::platform::home())
 }
 
 fn discover_in(home: &Path, cwd: &Path, user_home: Option<PathBuf>) -> Vec<Skill> {
-    let root = cwd.ancestors().find(|d| d.join(".git").exists()).unwrap_or(cwd);
+    let root = crate::trust::project_root(cwd);
     // Lowest priority first; later ones replace earlier ones by name.
     let mut places: Vec<(PathBuf, &'static str)> = Vec::new();
     if let Some(h) = &user_home {

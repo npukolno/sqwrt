@@ -7,9 +7,9 @@
 
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::SystemTime;
 
 use anyhow::{Context, Result};
 use base64::Engine;
@@ -19,6 +19,10 @@ use sha2::{Digest, Sha256};
 use sqwrt_core::Journal;
 use sqwrt_llm::{ContentBlock, Message, Role, Tokens};
 use sqwrt_protocol::SessionId;
+
+use crate::text::now;
+// Where the TUI looks for them.
+pub use crate::text::{age, ago};
 
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -71,23 +75,20 @@ impl Sessions {
                 let id = path.file_stem()?.to_str()?.parse().ok().map(SessionId)?;
                 let modified = e.metadata().ok()?.modified().ok()?;
                 // Titles and counts come from everything ever typed, compacted or not.
-                let mut named = None;
-                let mut spent = Tokens::default();
-                let history: Vec<Message> = records(&path).ok()?.into_iter().filter_map(|r| match r {
-                    Record::Message { message, .. } => Some(message),
-                    Record::Title { title, .. } => {
-                        named = Some(title);
-                        None
+                let (mut named, mut first, mut prompts, mut spent) = (None, None, 0, Tokens::default());
+                for line in lines(&path).ok()? {
+                    match line.kind.as_str() {
+                        "title" => named = line.title.or(named),
+                        "spent" => spent += line.tokens.unwrap_or_default(),
+                        "message" if line.message.as_ref().is_some_and(Said::typed) => {
+                            prompts += 1;
+                            first = first.or_else(|| line.message?.content.into_iter().next()?.text);
+                        }
+                        _ => {}
                     }
-                    Record::Spent { tokens, .. } => {
-                        spent += tokens;
-                        None
-                    }
-                    Record::Compact { .. } | Record::Rewind { .. } => None,
-                }).collect();
-                let mut prompts = history.iter().filter_map(prompt);
-                let first = prompts.next()?.lines().next().unwrap_or_default().trim().to_owned();
-                Some(Summary { id, title: named.unwrap_or(first), prompts: 1 + prompts.count(), spent, modified })
+                }
+                let first = first?.lines().next().unwrap_or_default().trim().to_owned();
+                Some(Summary { id, title: named.unwrap_or(first), prompts, spent, modified })
             })
             .collect();
         out.sort_by_key(|s| std::cmp::Reverse(s.modified));
@@ -179,23 +180,18 @@ impl Journal for Sessions {
     }
 }
 
-fn now() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
-}
-
 impl Sessions {
     fn append(&self, session: SessionId, record: &Record) -> Result<()> {
         fs::create_dir_all(&self.dir)?;
         let mut line = serde_json::to_string(record)?;
         line.push('\n');
-        let path = self.path(session);
+        let mut f = OpenOptions::new().create(true).read(true).append(true).open(self.path(session))?;
         // A crash can leave a torn last line; start on a fresh one so this
-        // record is not glued to it.
-        let torn = fs::read(&path).ok().is_some_and(|b| b.last().is_some_and(|c| *c != b'\n'));
-        if torn {
+        // record is not glued to it. Only the last byte tells, so only it is read.
+        let mut last = [0];
+        if f.seek(SeekFrom::End(-1)).is_ok() && f.read_exact(&mut last).is_ok() && last[0] != b'\n' {
             line.insert(0, '\n');
         }
-        let mut f = OpenOptions::new().create(true).append(true).open(&path)?;
         f.write_all(line.as_bytes())?;
         Ok(())
     }
@@ -205,6 +201,12 @@ impl Sessions {
 fn records(path: &Path) -> Result<Vec<Record>> {
     let f = fs::File::open(path).with_context(|| format!("no session at {}", path.display()))?;
     Ok(BufReader::new(f).lines().map_while(Result::ok).filter_map(|l| serde_json::from_str::<Record>(&l).ok()).collect())
+}
+
+/// The lines of a session file, read light; a torn one is skipped.
+fn lines(path: &Path) -> std::io::Result<impl Iterator<Item = Line>> {
+    let f = fs::File::open(path)?;
+    Ok(BufReader::new(f).lines().map_while(Result::ok).filter_map(|l| serde_json::from_str(&l).ok()))
 }
 
 /// The conversation as the model last saw it: after the latest compaction,
@@ -277,7 +279,8 @@ pub struct Folder {
     pub spent: Tokens,
 }
 
-/// A line of a session, read for no more than what `/stats` counts.
+/// A line of a session, read for no more than what `/stats` and the resume
+/// list show: what tools sent back and what a compaction kept are skipped.
 #[derive(Deserialize)]
 struct Line {
     #[serde(rename = "type")]
@@ -287,6 +290,7 @@ struct Line {
     message: Option<Said>,
     model: Option<String>,
     tokens: Option<Tokens>,
+    title: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -299,6 +303,7 @@ struct Said {
 struct Block {
     #[serde(rename = "type")]
     kind: String,
+    text: Option<String>,
 }
 
 impl Said {
@@ -331,10 +336,9 @@ impl Activity {
                 if path.extension().is_none_or(|e| e != "jsonl") {
                     continue;
                 }
-                let Ok(f) = fs::File::open(&path) else { continue };
+                let Ok(lines) = lines(&path) else { continue };
                 let (mut first, mut last, mut prompts) = (u64::MAX, 0, 0);
-                for line in BufReader::new(f).lines().map_while(Result::ok) {
-                    let Ok(line) = serde_json::from_str::<Line>(&line) else { continue };
+                for line in lines {
                     if line.at > 0 {
                         (first, last) = (first.min(line.at), last.max(line.at));
                     }
@@ -479,21 +483,6 @@ fn homed(path: &str) -> String {
     match sqwrt_tools::platform::home().map(|h| sqwrt_tools::platform::shown(&h)) {
         Some(h) if !h.is_empty() && path.starts_with(&h) && path[h.len()..].starts_with('/') => format!("~{}", &path[h.len()..]),
         _ => path.to_owned(),
-    }
-}
-
-/// `42s ago`, `5m ago`, `3h ago`, `2d ago`.
-pub fn ago(t: SystemTime) -> String {
-    age(SystemTime::now().duration_since(t).map_or(0, |d| d.as_secs()))
-}
-
-/// [`ago`] for an age in seconds.
-pub fn age(s: u64) -> String {
-    match s {
-        0..60 => "just now".into(),
-        60..3600 => format!("{}m ago", s / 60),
-        3600..86400 => format!("{}h ago", s / 3600),
-        _ => format!("{}d ago", s / 86400),
     }
 }
 

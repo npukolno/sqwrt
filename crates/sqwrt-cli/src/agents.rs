@@ -46,11 +46,11 @@ fn builtin() -> Vec<AgentDef> {
 /// `~/.claude/agents`, `$SQWRT_HOME/agents`, the project's `.claude/agents`
 /// and `.sqwrt/agents`, later ones replacing earlier ones by name.
 pub fn discover(home: &Path, cwd: &Path) -> Vec<AgentDef> {
-    discover_in(home, cwd, std::env::var_os("HOME").map(PathBuf::from))
+    discover_in(home, cwd, sqwrt_tools::platform::home())
 }
 
 fn discover_in(home: &Path, cwd: &Path, user_home: Option<PathBuf>) -> Vec<AgentDef> {
-    let root = cwd.ancestors().find(|d| d.join(".git").exists()).unwrap_or(cwd);
+    let root = crate::trust::project_root(cwd);
     let mut places: Vec<(PathBuf, &'static str)> = Vec::new();
     if let Some(h) = &user_home {
         places.push((h.join(".claude/agents"), "claude"));

@@ -188,3 +188,23 @@ fn a_skill_is_installed_listed_updated_and_removed() {
     let (ok, _, err) = place.sqwrt(&["skill", "remove", "../project"], env);
     assert!(!ok && err.contains("not a skill's name") && place.project.exists(), "{err}");
 }
+
+#[test]
+fn a_claude_skill_is_found_where_the_system_keeps_the_home_folder() {
+    let place = Place::new("claude-home");
+    let user = place.home.parent().unwrap().join("user");
+    let skill = user.join(".claude/skills/tidy");
+    std::fs::create_dir_all(&skill).unwrap();
+    std::fs::write(skill.join("SKILL.md"), "---\nname: tidy\ndescription: Tidy up\n---\n").unwrap();
+    let mut sqwrt = Command::new(env!("CARGO_BIN_EXE_sqwrt"));
+    sqwrt.args(["skill", "list"]).env("SQWRT_HOME", &place.home).current_dir(&place.project).stdin(Stdio::null());
+    // Windows seldom sets HOME; its home folder is USERPROFILE.
+    if cfg!(windows) {
+        sqwrt.env_remove("HOME").env("USERPROFILE", &user);
+    } else {
+        sqwrt.env("HOME", &user);
+    }
+    let Output { stdout, stderr, .. } = sqwrt.output().unwrap();
+    let out = String::from_utf8_lossy(&stdout);
+    assert!(out.starts_with("tidy  claude  "), "{out}{}", String::from_utf8_lossy(&stderr));
+}
