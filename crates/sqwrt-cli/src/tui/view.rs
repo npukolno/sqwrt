@@ -18,7 +18,7 @@ use sqwrt_protocol::Mode;
 
 use super::app::{APPROVAL_CHOICES, App, Around, Cached, EntryKind, Hit, Level, Outline, Placed, ToolState};
 use super::keymap::{self, Place};
-use super::mascot::{self, Mood, SPINNER};
+use super::mascot::{self, Mood, spinner};
 use super::theme::{self, *};
 use super::wrap::{text_of, wrap};
 use super::{errors, markdown, pictures, popup, side};
@@ -413,7 +413,7 @@ fn entry_lines(
                 Err(crate::sandbox::Off::Disabled) => "",
                 Err(crate::sandbox::Off::Unsupported(_)) => " · no sandbox on this system",
             };
-            add(Line::from(Span::styled(format!(" {model} · {}{sandbox}", home_relative(&app.cwd)), theme::fg(MUTED))), 1);
+            add(Line::from(Span::styled(format!(" {model} · {}{sandbox}", popup::home_relative(&app.cwd)), theme::fg(MUTED))), 1);
             // Until something is asked: where the folder stands, what is
             // connected, and what was last worked on here.
             let fresh = app.title().is_none();
@@ -467,7 +467,7 @@ fn entry_lines(
             // long it took. What was thought shows when it is opened.
             let head = match (since, took) {
                 (Some(at), _) => vec![
-                    Span::styled(format!("   {} ", SPINNER[app.sqwrtik.tick % SPINNER.len()]), theme::fg(ACCENT)),
+                    Span::styled(format!("   {} ", spinner(app.sqwrtik.tick)), theme::fg(ACCENT)),
                     Span::styled("Thinking", theme::bold(TEXT)),
                     Span::styled(format!("  {}s", at.elapsed().as_secs()), theme::fg(MUTED)),
                 ],
@@ -491,12 +491,7 @@ fn entry_lines(
             if task_done && !task_open && !app.expand_tools {
                 return out;
             }
-            let (icon, icon_style) = match state {
-                ToolState::AwaitingApproval => ("?", theme::fg(ACCENT)),
-                ToolState::Running => (SPINNER[app.sqwrtik.tick % SPINNER.len()], theme::fg(ACCENT)),
-                ToolState::Done { ok: true } => ("✓", theme::fg(MUTED)),
-                ToolState::Done { ok: false } => ("✗", theme::fg(ERR)),
-            };
+            let (icon, icon_style) = tool_icon(*state, app.sqwrtik.tick);
             add(
                 Line::from(vec![
                     Span::styled("     ⎿ ", theme::fg(MUTED)),
@@ -520,12 +515,7 @@ fn entry_lines(
             let expanded = app.expand_tools || *open;
             let failed = matches!(state, ToolState::Done { ok: false });
             let done = matches!(state, ToolState::Done { .. });
-            let (icon, icon_style) = match state {
-                ToolState::AwaitingApproval => ("?", theme::fg(ACCENT)),
-                ToolState::Running => (SPINNER[app.sqwrtik.tick % SPINNER.len()], theme::fg(ACCENT)),
-                ToolState::Done { ok: true } => ("✓", theme::fg(MUTED)),
-                ToolState::Done { ok: false } => ("✗", theme::fg(ERR)),
-            };
+            let (icon, icon_style) = tool_icon(*state, app.sqwrtik.tick);
             let mut header = vec![
                 Span::styled(format!("   {icon} "), icon_style),
                 Span::styled(tool.clone(), if done { theme::fg(MUTED) } else { theme::bold(TEXT) }),
@@ -605,6 +595,16 @@ fn entry_lines(
     out
 }
 
+/// The glyph a card's state wears, and its colour.
+fn tool_icon(state: ToolState, tick: usize) -> (&'static str, ratatui::style::Style) {
+    match state {
+        ToolState::AwaitingApproval => ("?", theme::fg(ACCENT)),
+        ToolState::Running => (spinner(tick), theme::fg(ACCENT)),
+        ToolState::Done { ok: true } => ("✓", theme::fg(MUTED)),
+        ToolState::Done { ok: false } => ("✗", theme::fg(ERR)),
+    }
+}
+
 /// What a call is about, set off from the tool's name; nothing for a
 /// call that takes no input.
 fn told(input: &Value) -> String {
@@ -619,16 +619,6 @@ fn lasted(t: std::time::Duration) -> String {
     }
 }
 
-fn home_relative(path: &std::path::Path) -> String {
-    use sqwrt_tools::platform::shown;
-    match sqwrt_tools::platform::home() {
-        Some(home) if path.starts_with(&home) => {
-            let rest = path.strip_prefix(&home).unwrap_or(path);
-            if rest.as_os_str().is_empty() { "~".into() } else { format!("~/{}", shown(rest)) }
-        }
-        _ => shown(path),
-    }
-}
 
 // ── prompt and status ───────────────────────────────────────────────────
 
@@ -694,7 +684,7 @@ fn draw_input(f: &mut Frame, app: &App, area: Rect, show_cursor: bool, hits: &mu
 fn draw_status(f: &mut Frame, app: &App, area: Rect, tiny: bool, hits: &mut Hits) {
     let area = area.inner(Margin { horizontal: 1, vertical: 0 });
     let elapsed = app.turn_started.map(|t| t.elapsed().as_secs()).unwrap_or(0);
-    let spin = Span::styled(format!("{} ", SPINNER[app.sqwrtik.tick % SPINNER.len()]), theme::fg(ACCENT));
+    let spin = Span::styled(format!("{} ", spinner(app.sqwrtik.tick)), theme::fg(ACCENT));
     let dim = |s: String| Span::styled(s, theme::fg(MUTED));
 
     let left: Vec<Span> = match app.mood() {

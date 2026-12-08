@@ -2341,3 +2341,11 @@ async fn a_dropped_screenshot_is_attached_and_goes_with_the_prompt() {
     let s = screen(&mut app);
     assert!(s.contains("› compare  with [Image #1] please"), "numbered as it goes: {s}");
 }
+
+#[tokio::test]
+async fn a_tab_is_not_typed_into_the_prompt() {
+    let mut app = app(store(&[]));
+    typed(&mut app, "a");
+    key(&mut app, KeyCode::Tab);
+    assert_eq!(app.input.text(), "a");
+}

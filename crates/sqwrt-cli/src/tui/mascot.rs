@@ -370,7 +370,13 @@ pub fn wordmark(tick: usize) -> Vec<Line<'static>> {
     wordmark_text().into_iter().map(|row| paint(row, WIDTH + GAP, tick)).collect()
 }
 
-pub const SPINNER: [&str; 8] = ["⣾", "⣽", "⣻", "⢿", "⡿", "⣟", "⣯", "⣷"];
+const SPINNER: [&str; 8] = ["⣾", "⣽", "⣻", "⢿", "⡿", "⣟", "⣯", "⣷"];
+
+/// The spinner as it stands at `tick`: what is at work turns with
+/// Sqwrtik's clock.
+pub fn spinner(tick: usize) -> &'static str {
+    SPINNER[tick % SPINNER.len()]
+}
 
 #[cfg(test)]
 mod tests {

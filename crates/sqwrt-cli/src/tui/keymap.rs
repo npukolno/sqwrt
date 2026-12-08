@@ -220,6 +220,9 @@ pub const BINDINGS: &[Binding] = &[
     bind(P::Prompt, &[ctrl('f')], A::Find, "ctrl+f", "search the transcript"),
     bind(P::Prompt, &[ctrl('g')], A::Editor, "ctrl+g", "write the prompt in $EDITOR"),
     also(P::Prompt, &[ctrl('d')], A::Quit),
+    // A tab is not typed into the prompt: it completes a suggestion, when
+    // there is one, and does nothing otherwise.
+    also(P::Prompt, &[key(K::Tab)], A::Complete),
     told(P::Prompt, "click", "open one tool"),
     told(P::Prompt, "drag", "select and copy"),
 
@@ -369,6 +372,7 @@ mod tests {
         // Both of the ways terminals send shift+tab.
         assert_eq!(action(&[P::Prompt], press(K::BackTab, KeyModifiers::SHIFT)), Some(A::CycleMode));
         assert_eq!(action(&[P::Prompt], press(K::Tab, KeyModifiers::SHIFT)), Some(A::CycleMode));
+        assert_eq!(action(&[P::Prompt], press(K::Tab, none)), Some(A::Complete), "a tab is not typed");
         // A capital or a shifted sign is the character it is.
         assert_eq!(action(&[P::List], press(K::Char('/'), KeyModifiers::SHIFT)), Some(A::Filter));
         assert_eq!(action(&[P::List], press(K::Char('f'), none)), Some(A::Filter));

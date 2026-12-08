@@ -13,8 +13,8 @@ use unicode_width::UnicodeWidthStr;
 use sqwrt_mcp::Status;
 
 use super::app::{App, Hit, Section, TodoStatus};
-use super::mascot::{self, SPINNER};
-use super::popup::cut;
+use super::mascot::{self, spinner};
+use super::popup::{Body, cut, dim};
 use super::theme::{self, *};
 use super::wrap::wrap;
 
@@ -37,32 +37,6 @@ pub fn shown(choice: Option<bool>, width: u16) -> bool {
         Some(false) => false,
         None => width >= AUTO,
     }
-}
-
-/// Lines with the clickable ones marked by line index.
-#[derive(Default)]
-struct Body {
-    lines: Vec<Line<'static>>,
-    hits: Vec<(usize, Hit)>,
-}
-
-impl Body {
-    fn line(&mut self, line: Line<'static>) {
-        self.lines.push(line);
-    }
-
-    fn row(&mut self, line: Line<'static>, hit: Hit) {
-        self.hits.push((self.lines.len(), hit));
-        self.lines.push(line);
-    }
-
-    fn blank(&mut self) {
-        self.lines.push(Line::default());
-    }
-}
-
-fn dim(text: impl Into<String>) -> Span<'static> {
-    Span::styled(text.into(), theme::fg(MUTED))
 }
 
 /// `left` and `right` on one line `width` wide, the right one flush right.
@@ -120,9 +94,10 @@ pub fn draw(f: &mut Frame, app: &App, area: Rect, with_mascot: bool, hits: &mut 
     let mascot_at = (with_mascot && b.lines.len() < height.saturating_sub(mascot_rows)).then(|| height - mascot_rows);
 
     b.lines.truncate(height);
-    for (i, hit) in &b.hits {
-        if *i < height {
-            hits.push((Rect { x: inner.x, y: inner.y + *i as u16, width: inner.width, height: 1 }, *hit));
+    // Its rows are clickable across the panel's width.
+    for (i, _, _, hit) in &b.hits {
+        if (*i as usize) < height {
+            hits.push((Rect { x: inner.x, y: inner.y + *i, width: inner.width, height: 1 }, *hit));
         }
     }
     f.render_widget(Paragraph::new(b.lines), inner);
@@ -198,7 +173,7 @@ fn mcp(b: &mut Body, app: &App, w: usize) {
         let (dot, state) = match &s.status {
             Status::Ready => (Span::styled("●", theme::fg(OK)), dim("connected")),
             Status::Untrusted | Status::Off => (Span::styled("○", theme::fg(MUTED)), dim("off")),
-            Status::Connecting => (Span::styled(SPINNER[app.sqwrtik.tick % SPINNER.len()], theme::fg(ACCENT)), dim("connecting…")),
+            Status::Connecting => (Span::styled(spinner(app.sqwrtik.tick), theme::fg(ACCENT)), dim("connecting…")),
             Status::Failed(_) => (Span::styled("●", theme::fg(ERR)), Span::styled("error", theme::fg(ERR))),
         };
         let room = w.saturating_sub(2 + 1 + state.content.width());

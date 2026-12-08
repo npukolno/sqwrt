@@ -12,7 +12,7 @@ use unicode_width::UnicodeWidthStr;
 use super::app::{App, Hit, Overlay, Pager};
 use super::dialog::{self, EffortPicker, Form, Palette, Picker, Providers, Row, View};
 use super::keymap::{self, Place};
-use super::mascot::SPINNER;
+use super::mascot::spinner;
 use super::theme::{self, *};
 use super::{screen, tabs, wrap};
 
@@ -397,6 +397,18 @@ fn effort(p: &EffortPicker, width: usize) -> Body {
 
 // ── shared ──────────────────────────────────────────────────────────────
 
+/// `path` as it is shown: from `~` when it is in the home folder.
+pub fn home_relative(path: &std::path::Path) -> String {
+    use sqwrt_tools::platform::shown;
+    match sqwrt_tools::platform::home() {
+        Some(home) if path.starts_with(&home) => {
+            let rest = path.strip_prefix(&home).unwrap_or(path);
+            if rest.as_os_str().is_empty() { "~".into() } else { format!("~/{}", shown(rest)) }
+        }
+        _ => shown(path),
+    }
+}
+
 /// Cut `s` to `width` cells, with an ellipsis when it did not fit.
 pub fn cut(s: &str, width: usize) -> String {
     if s.width() <= width {
@@ -498,7 +510,7 @@ fn providers(d: &Providers, tick: usize, inner_w: usize) -> Body {
 fn footer(b: &mut Body, d: &Providers, tick: usize, hint: &str) {
     if let Some(busy) = &d.busy {
         b.line(Line::from(vec![
-            Span::styled(format!("{} ", SPINNER[tick % SPINNER.len()]), theme::fg(ACCENT)),
+            Span::styled(format!("{} ", spinner(tick)), theme::fg(ACCENT)),
             dim(busy.clone()),
         ]));
     } else if let Some(err) = &d.error {
@@ -656,11 +668,11 @@ fn sign_in(b: &mut Body, d: &Providers, s: &dialog::SignIn, tick: usize, inner_w
     b.line(Line::from(dim("Requests then use your plan; its limits apply.")));
     b.blank();
     match &s.url {
-        None => b.line(Line::from(vec![Span::styled(format!("{} ", SPINNER[tick % SPINNER.len()]), theme::fg(ACCENT)), dim("starting…")])),
+        None => b.line(Line::from(vec![Span::styled(format!("{} ", spinner(tick)), theme::fg(ACCENT)), dim("starting…")])),
         Some(_) => {
             let how = if s.opened { "Opened in your browser" } else { "Could not open a browser" };
             b.line(Line::from(vec![
-                Span::styled(format!("{} ", SPINNER[tick % SPINNER.len()]), theme::fg(ACCENT)),
+                Span::styled(format!("{} ", spinner(tick)), theme::fg(ACCENT)),
                 Span::raw(format!("{how} · waiting for you to sign in")),
             ]));
             b.line(Line::from(vec![dim("  ctrl+y copies the link · it also opens in another browser")]));

@@ -148,8 +148,8 @@ impl App {
             Some(Action::Quit) if self.input.is_empty() => self.quit = true,
             Some(Action::ScrollUp) => self.scroll += 10,
             Some(Action::ScrollDown) => self.scroll = self.scroll.saturating_sub(10),
-            // A tab is not typed into the prompt.
-            _ if key.code == KeyCode::Tab => {}
+            // A tab with nothing to complete is not typed into the prompt.
+            Some(Action::Complete) => {}
             _ => {
                 if self.input.handle(key) {
                     // ↑ and ↓ only look through the history.
