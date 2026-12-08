@@ -119,12 +119,12 @@ fn text(t: &str) -> Value {
 /// sqwrt's permission modes as the session's modes; bypass only after `--yolo`.
 fn modes(yolo: bool, current: Mode) -> Value {
     let mut available = vec![
-        json!({ "id": "default", "name": "Ask", "description": "Reading is free; writing and running commands ask" }),
-        json!({ "id": "auto", "name": "Auto", "description": "Runs what looks safe, asks before anything risky" }),
-        json!({ "id": "plan", "name": "Plan", "description": "Read-only: investigates and proposes, changes nothing" }),
+        json!({ "id": "default", "name": t!("Ask"), "description": t!("Reading is free; writing and running commands ask") }),
+        json!({ "id": "auto", "name": t!("Auto"), "description": t!("Runs what looks safe, asks before anything risky") }),
+        json!({ "id": "plan", "name": t!("Plan"), "description": t!("Read-only: investigates and proposes, changes nothing") }),
     ];
     if yolo {
-        available.push(json!({ "id": "bypass", "name": "Bypass", "description": "Everything runs without asking" }));
+        available.push(json!({ "id": "bypass", "name": t!("Bypass"), "description": t!("Everything runs without asking") }));
     }
     json!({ "currentModeId": mode_id(current), "availableModes": available })
 }
@@ -180,7 +180,7 @@ impl Server {
                     "session/set_mode" => self.set_mode(&params),
                     // Answered when the turn ends.
                     "session/prompt" => return self.prompt(id, &params),
-                    other => Err(format!("sqwrt does not do `{other}`")),
+                    other => Err(t!("sqwrt does not do `{}`", other)),
                 };
                 self.send(match result {
                     Ok(r) => reply(&id, r),
@@ -200,9 +200,9 @@ impl Server {
 
     /// A new session in the folder `params.cwd`, or the saved one `resume` there.
     fn open(&self, params: &Value, resume: Option<String>) -> Result<Value, String> {
-        let cwd = PathBuf::from(params["cwd"].as_str().ok_or("`cwd` is missing")?);
+        let cwd = PathBuf::from(params["cwd"].as_str().ok_or(t!("`cwd` is missing"))?);
         let config = self.store.load_config().map_err(|e| e.to_string())?;
-        let model = self.model.clone().or(config.default_model).ok_or("no model: set one with `sqwrt use provider/model`")?;
+        let model = self.model.clone().or(config.default_model).ok_or(t!("no model: set one with `sqwrt use provider/model`"))?;
         let shared = {
             let mut state = lock(&self.state);
             state.folders.entry(cwd.clone()).or_insert_with(|| Shared::new(&self.store, &cwd)).clone()
@@ -215,7 +215,7 @@ impl Server {
         let (tx, events) = unbounded_channel();
         let handle = match &resume {
             Some(id) => {
-                let id = SessionId(id.parse().map_err(|_| format!("`{id}` is not a session id"))?);
+                let id = SessionId(id.parse().map_err(|_| t!("`{}` is not a session id", id))?);
                 let history = agent::sessions(&self.store, &cwd).load(id).map_err(|e| format!("{e:#}"))?;
                 // What was said goes back to the editor before the session goes on.
                 for m in &history {
@@ -251,11 +251,11 @@ impl Server {
             Some("auto") => Mode::Auto,
             Some("plan") => Mode::Plan,
             Some("bypass") if self.yolo => Mode::Bypass,
-            other => return Err(format!("no mode {other:?}")),
+            other => return Err(t!("no mode {}", format!("{other:?}"))),
         };
         let state = lock(&self.state);
-        let live = params["sessionId"].as_str().and_then(|s| state.sessions.get(s)).ok_or("no such session")?;
-        live.handle.ops.send(Op::SetMode { mode }).map_err(|_| "the session has ended")?;
+        let live = params["sessionId"].as_str().and_then(|s| state.sessions.get(s)).ok_or(t!("no such session"))?;
+        live.handle.ops.send(Op::SetMode { mode }).map_err(|_| t!("the session has ended"))?;
         Ok(json!({}))
     }
 
@@ -288,13 +288,13 @@ impl Server {
         }
         let mut state = lock(&self.state);
         let Some(live) = params["sessionId"].as_str().and_then(|s| state.sessions.get_mut(s)) else {
-            return self.send(failure(&id, "no such session"));
+            return self.send(failure(&id, t!("no such session")));
         };
         if live.prompt.is_some() {
-            return self.send(failure(&id, "a prompt is already being answered"));
+            return self.send(failure(&id, t!("a prompt is already being answered")));
         }
         if live.handle.ops.send(Op::UserInput { text: said, images }).is_err() {
-            return self.send(failure(&id, "the session has ended"));
+            return self.send(failure(&id, t!("the session has ended")));
         }
         live.prompt = Some(id);
         live.cancelled = false;
@@ -364,16 +364,16 @@ impl Pump {
                     drop(st);
                     let mut tool_call = json!({ "toolCallId": call_id });
                     if let Some(r) = reason {
-                        tool_call["title"] = format!("{} — {r}", call["title"].as_str().unwrap_or(&tool)).into();
+                        tool_call["title"] = format!("{} — {}", call["title"].as_str().unwrap_or(&tool), crate::run::said(&r)).into();
                     }
                     self.send(json!({
                         "jsonrpc": "2.0", "id": id, "method": "session/request_permission",
                         "params": {
                             "sessionId": session,
                             "toolCall": tool_call,
-                            "options": std::iter::once(json!({ "optionId": "allow", "name": "Allow once", "kind": "allow_once" }))
+                            "options": std::iter::once(json!({ "optionId": "allow", "name": t!("Allow once"), "kind": "allow_once" }))
                                 .chain(always)
-                                .chain([json!({ "optionId": "deny", "name": "Deny", "kind": "reject_once" })])
+                                .chain([json!({ "optionId": "deny", "name": t!("Deny"), "kind": "reject_once" })])
                                 .collect::<Vec<_>>(),
                         },
                     }));
@@ -409,7 +409,7 @@ impl Pump {
                 }
                 EventKind::ModeChanged { mode } if !child => self.send(update(session, json!({ "sessionUpdate": "current_mode_update", "currentModeId": mode_id(mode) }))),
                 EventKind::Error { message } if !child => {
-                    self.send(update(session, json!({ "sessionUpdate": "agent_message_chunk", "content": text(&format!("\n[error: {message}]")) })))
+                    self.send(update(session, json!({ "sessionUpdate": "agent_message_chunk", "content": text(&format!("\n{}", t!("[error: {}]", crate::run::said(&message)))) })))
                 }
                 EventKind::TurnComplete | EventKind::TurnAborted { .. } if !child => {
                     let mut st = lock(&self.state);

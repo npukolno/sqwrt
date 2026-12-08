@@ -14,6 +14,7 @@ use sqwrt_providers::oauth::{self, Login as OAuthLogin};
 use sqwrt_providers::{Pool, Protocol, ProviderConfig, Secret, Store, Strategy};
 use tokio::io::AsyncBufReadExt;
 
+use crate::i18n::{t, tr_static};
 use crate::providers::client;
 
 pub const CHATGPT: &str = "chatgpt";
@@ -38,7 +39,7 @@ pub fn name(provider: &str) -> &'static str {
         CHATGPT => "ChatGPT",
         KIRO => "Kiro",
         ANTIGRAVITY => "Google",
-        other => oauth::service(other).map_or("the provider", |s| s.name),
+        other => oauth::service(other).map_or(t!("the provider"), |s| s.name),
     }
 }
 
@@ -104,7 +105,7 @@ impl Pending {
                 // Most of these poll the vendor while the user signs in.
                 Ok(Pending::OAuth(OAuthLogin::start(&client(), id, prev).await?))
             }
-            (other, _) => bail!("no sign-in for `{other}` — add it with `sqwrt provider add`"),
+            (other, _) => bail!(t!("no sign-in for `{}` — add it with `sqwrt provider add`", other)),
         }
     }
 
@@ -166,7 +167,7 @@ impl Pending {
             (Pending::Google(l), Callback::Google(cb)) => Ok(Secret::Google(l.finish(http, cb).await?)),
             (Pending::Kiro(l), Callback::Kiro(cb)) => Ok(Secret::Kiro(l.finish(http, cb).await?)),
             (Pending::OAuth(l), Callback::OAuth(cb)) => Ok(Secret::OAuth(l.finish(http, cb).await?)),
-            _ => bail!("the answer does not belong to this sign-in"),
+            _ => bail!(t!("the answer does not belong to this sign-in")),
         }
     }
 }
@@ -224,8 +225,12 @@ pub async fn drive(
     save(store, provider, secret).await
 }
 
-/// Shown once, after the first account signs in.
+/// Shown once, after the first account signs in, in the user's language.
 pub fn first_time(provider: &str) -> &'static str {
+    tr_static(first_time_en(provider))
+}
+
+fn first_time_en(provider: &str) -> &'static str {
     match provider {
         CHATGPT => {
             "You're using your ChatGPT plan: requests in sqwrt with the chatgpt provider count against it. \
@@ -245,8 +250,13 @@ pub fn first_time(provider: &str) -> &'static str {
     }
 }
 
-/// What a provider's sign-in can cost, when it is worth saying first.
+/// What a provider's sign-in can cost, when it is worth saying first, in
+/// the user's language.
 pub fn risk_notice(provider: &str) -> Option<&'static str> {
+    risk_notice_en(provider).map(tr_static)
+}
+
+fn risk_notice_en(provider: &str) -> Option<&'static str> {
     match provider {
         "antigravity" => Some(
             "Google's terms allow automated access to its models only through clients Google \
@@ -289,18 +299,18 @@ pub fn accept_risk(store: &Store, provider: &str) -> Result<()> {
 /// to ask, and `--yes` has to have said so.
 fn clear_risk(store: &Store, provider: &str, yes: bool) -> Result<()> {
     let Some(notice) = risk_notice(provider).filter(|_| !risk_accepted(store, provider)) else { return Ok(()) };
-    eprintln!("!!! ACCOUNT BAN RISK !!!\n");
+    eprintln!("{}\n", t!("!!! ACCOUNT BAN RISK !!!"));
     for para in notice.lines() {
         eprintln!("{para}\n");
     }
     let go = yes || {
         if !std::io::stdin().is_terminal() {
-            bail!("nobody to ask: pass --yes to accept the risk and sign in");
+            bail!(t!("nobody to ask: pass --yes to accept the risk and sign in"));
         }
-        dialoguer::Confirm::new().with_prompt("Sign in anyway, at your own risk?").default(false).interact()?
+        dialoguer::Confirm::new().with_prompt(t!("Sign in anyway, at your own risk?")).default(false).interact()?
     };
     if !go {
-        bail!("not signed in");
+        bail!(t!("not signed in"));
     }
     accept_risk(store, provider)
 }
@@ -364,11 +374,11 @@ fn allowed(secret: &Secret) -> bool {
 /// Keep a finished sign-in: add or update the account and fetch the models.
 pub async fn save(store: &Store, provider: &str, secret: Secret) -> Result<SignedIn> {
     if !allowed(&secret) {
-        bail!(
+        bail!(t!(
             "{} signed in, but using the ChatGPT plan in sqwrt was not allowed. Sign in again and allow it, or add an \
              OpenAI API key instead",
             email(&secret)
-        );
+        ));
     }
     let mut config = store.load_config()?;
     let creds = store.load_credentials()?;
@@ -452,27 +462,28 @@ pub async fn sign_out(store: &Store, provider: &str, label: &str) -> Result<bool
 pub async fn login_command(store: &Store, provider: &str, again: Option<String>, yes: bool) -> Result<()> {
     clear_risk(store, provider, yes)?;
     let previous = match &again {
-        Some(label) => Some(saved(store, provider, label).with_context(|| format!("no `{provider}` account `{label}`"))?),
+        Some(label) => Some(saved(store, provider, label).with_context(|| t!("no `{}` account `{}`", provider, label))?),
         None => None,
     };
     let name = name(provider);
     let told = |progress| match progress {
         Progress::Url { url, code, polls, paste_only } => {
-            let lead = if open_browser(&url) { "Opened the browser." } else { "Open this link to" };
-            match code {
-                Some(code) => eprintln!(
-                    "{lead} Continue with {name} in the browser:\n\n  {url}\n\nThe page asks for this code: {code}\nOn another machine? Open the link there; sqwrt finishes by itself."
-                ),
-                None if polls => eprintln!(
-                    "{lead} Continue with {name} in the browser:\n\n  {url}\n\nOn another machine? Open the link there; sqwrt finishes by itself."
-                ),
-                None if paste_only => eprintln!("{lead} Continue with {name} in the browser:\n\n  {url}\n\nThe page then shows a code: paste it here."),
-                None => eprintln!(
-                    "{lead} Continue with {name} in the browser:\n\n  {url}\n\nOn another machine? Sign in there, then paste the address the browser ended up on here."
-                ),
-            }
+            let lead = if open_browser(&url) {
+                t!("Opened the browser. Continue with {} in the browser:", name)
+            } else {
+                t!("Open this link to Continue with {} in the browser:", name)
+            };
+            let then = match code {
+                Some(code) => t!("The page asks for this code: {}\nOn another machine? Open the link there; sqwrt finishes by itself.", code),
+                None if polls => t!("On another machine? Open the link there; sqwrt finishes by itself.").to_owned(),
+                None if paste_only => t!("The page then shows a code: paste it here.").to_owned(),
+                None => t!("On another machine? Sign in there, then paste the address the browser ended up on here.").to_owned(),
+            };
+            eprintln!("{lead}\n\n  {url}\n\n{then}");
         }
-        Progress::BadPaste(e) => eprintln!("that address did not work: {e}; the browser can still finish the sign-in"),
+        Progress::BadPaste(e) => {
+            eprintln!("{}", t!("that address did not work: {}; the browser can still finish the sign-in", crate::i18n::tr(&e)))
+        }
     };
     // What is typed, a line a paste; with no terminal input the browser
     // finishes alone.
@@ -490,10 +501,10 @@ pub async fn login_command(store: &Store, provider: &str, again: Option<String>,
         done = drive(store, provider, previous.as_ref(), told, pasted) => done?,
         never = typed => match never {},
     };
-    eprintln!("✓ signed in as {} · {} models", done.label, done.models);
+    eprintln!("✓ {}", t!("signed in as {} · {} models", done.label, done.models));
     if done.first {
         eprintln!("\n{}", first_time(provider));
-        eprintln!("Pick a model with `sqwrt models {provider}` and `sqwrt use {provider}/<model>`.");
+        eprintln!("{}", t!("Pick a model with `sqwrt models {0}` and `sqwrt use {0}/<model>`.", provider));
     }
     Ok(())
 }

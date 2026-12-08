@@ -4,12 +4,12 @@
         (esc — отменить)  1 вызов инструмента
       ⎿ ✓ read_file  Cargo.toml
 
-    соединение прервалось · повтор 2/5 · 403 Forbidden:
-    TOS_VIOLATION: This account is not allowed.  ctrl+o —
-    показать всё
+    соединение прервалось · повтор 2/5 · ошибка API 403
+    Forbidden: TOS_VIOLATION: This account is not allowed.
+    ctrl+o — показать всё
 
-    403 Forbidden: TOS_VIOLATION: This account is not
-    allowed.  ×2  ctrl+o — показать всё
+    ошибка API 403 Forbidden: TOS_VIOLATION: This account
+    is not allowed.  ×2  ctrl+o — показать всё
 
     ⣾ task  explore · find auth  (esc — отменить)  2 вызова
         инструментов

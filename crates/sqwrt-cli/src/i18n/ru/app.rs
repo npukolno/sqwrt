@@ -85,7 +85,6 @@ pub(super) const T: &[(&str, &str)] = &[
     ("project subagents are on from the next session: /new", "субагенты проекта включатся со следующей сессии: /new"),
     ("project subagents are on", "субагенты проекта включены"),
     ("wait for the turn to end, or stop it with esc, then go back", "дождитесь конца хода или остановите его клавишей esc, затем откатитесь"),
-    ("the files were not saved at that point", "в этой точке файлы не сохранялись"),
     ("that point holds files only", "в этой точке только файлы"),
     ("killing {}", "завершение {}"),
     ("wait for the turn to end: the files are still changing", "дождитесь конца хода: файлы ещё меняются"),
@@ -142,7 +141,6 @@ pub(super) const T: &[(&str, &str)] = &[
     ("signed in as {} · {}", "вход выполнен: {} · {}"),
     ("signing out", "выход из аккаунта"),
     ("every {} account", "все аккаунты {}"),
-    ("signed out {}", "выход выполнен: {}"),
     (
         "signed out {} here; the vendor did not confirm, disconnect sqwrt in the account's settings to be sure",
         "выход выполнен здесь: {}; вендор не подтвердил — для надёжности отключите sqwrt в настройках аккаунта",
@@ -197,7 +195,7 @@ pub(super) const T: &[(&str, &str)] = &[
     ("project hooks run repo code, so they are off", "хуки проекта запускают код репозитория, поэтому выключены"),
     ("from .sqwrt/settings.json and ~/.config/sqwrt/settings.json", "из .sqwrt/settings.json и ~/.config/sqwrt/settings.json"),
     ("nothing is installed before you have seen it", "ничего не устанавливается, пока вы это не увидите"),
-    ("{} installs", "установок: {}"),
+    ("installs", "установок"),
     ("cannot be added", "нельзя добавить"),
     ("asking skills.sh and the MCP registry for `{}`…", "запрос к skills.sh и реестру MCP: `{}`…"),
     (

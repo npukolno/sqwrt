@@ -204,7 +204,7 @@ fn discover(s: &Screen, width: usize) -> Page {
     for (i, found) in d.found.iter().enumerate() {
         match found {
             Found::Skill(s) => {
-                let installs = s.installs.map_or(String::new(), |n| t!("{} installs", super::side::tokens(n)));
+                let installs = s.installs.map_or(String::new(), |n| format!("{} {}", super::side::tokens(n), t!("installs")));
                 skills.push(Row::new(Target::Found(i), vec![Cell::Name(s.name.clone()), Cell::dim(s.source.clone())]).tag(installs));
             }
             Found::Server(s) => {

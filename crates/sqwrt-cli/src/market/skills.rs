@@ -15,6 +15,8 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use sqwrt_providers::Store;
 
+use crate::i18n::{plural, t, tr_static};
+
 use super::{base, brief, get};
 use crate::skills::{frontmatter, split};
 
@@ -85,7 +87,7 @@ fn git(dir: &Path, args: &[&str]) -> Result<String> {
         .env("GIT_LFS_SKIP_SMUDGE", "1")
         .stdin(Stdio::null())
         .output()
-        .context("running git")?;
+        .context(t!("running git"))?;
     if !out.status.success() {
         bail!("git {}: {}", args[0], String::from_utf8_lossy(&out.stderr).trim());
     }
@@ -97,20 +99,20 @@ fn git(dir: &Path, args: &[&str]) -> Result<String> {
 fn fetch(source: &str, reference: Option<&str>) -> Result<Fetched> {
     if Path::new(source).is_dir() {
         if reference.is_some() {
-            bail!("--ref picks a commit of a repository; `{source}` is a folder");
+            bail!(t!("--ref picks a commit of a repository; `{}` is a folder", source));
         }
         let dir = sqwrt_tools::platform::simplified(Path::new(source).canonicalize()?);
         return Ok(Fetched { source: dir.display().to_string(), dir, commit: None, cloned: false });
     }
     // Not something git would take for an option.
     if source.starts_with('-') || reference.is_some_and(|r| r.starts_with('-')) {
-        bail!("`{}` cannot name a repository or a commit", if source.starts_with('-') { source } else { reference.unwrap_or_default() });
+        bail!(t!("`{}` cannot name a repository or a commit", if source.starts_with('-') { source } else { reference.unwrap_or_default() }));
     }
     let part = |p: &str| !p.is_empty() && !p.starts_with('.') && p.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c));
     let url = match source.split_once('/') {
         Some((owner, repo)) if part(owner) && part(repo) => format!("https://github.com/{source}.git"),
         _ if source.contains("://") || source.contains('@') => source.to_owned(),
-        _ => bail!("`{source}` is not a folder, a GitHub `owner/repo` or a git URL"),
+        _ => bail!(t!("`{}` is not a folder, a GitHub `owner/repo` or a git URL", source)),
     };
     let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.subsec_nanos());
     let dir = std::env::temp_dir().join(format!("sqwrt-skill-{}-{nanos}", std::process::id()));
@@ -118,7 +120,7 @@ fn fetch(source: &str, reference: Option<&str>) -> Result<Fetched> {
     let mut fetched = Fetched { dir, source: url.clone(), commit: None, cloned: true };
     git(&fetched.dir, &["init", "--quiet"])?;
     git(&fetched.dir, &["fetch", "--quiet", "--depth", "1", &url, reference.unwrap_or("HEAD")])
-        .with_context(|| format!("fetching {url}"))?;
+        .with_context(|| t!("fetching {}", url))?;
     git(&fetched.dir, &["checkout", "--quiet", "FETCH_HEAD"])?;
     fetched.commit = Some(git(&fetched.dir, &["rev-parse", "HEAD"])?);
     Ok(fetched)
@@ -185,10 +187,10 @@ fn skills_in(root: &Path) -> Vec<Found> {
 fn choose(found: Vec<Found>, names: &[String], all: bool) -> Result<Vec<Found>> {
     let known = || found.iter().map(|s| s.name.as_str()).collect::<Vec<_>>().join(", ");
     if let Some(missing) = names.iter().find(|n| !found.iter().any(|s| s.name == **n)) {
-        bail!("no skill `{missing}` there (there are: {})", known());
+        bail!(t!("no skill `{}` there (there are: {})", missing, known()));
     }
     if names.is_empty() && !all && found.len() > 1 {
-        bail!("{} skills there: name the ones to install, or pass --all ({})", found.len(), known());
+        bail!(t!("{} skills there: name the ones to install, or pass --all ({})", found.len(), known()));
     }
     Ok(found.into_iter().filter(|s| names.is_empty() || names.contains(&s.name)).collect())
 }
@@ -197,7 +199,7 @@ fn choose(found: Vec<Found>, names: &[String], all: bool) -> Result<Vec<Found>> 
 /// things that are not files were left out. Not the note of its origin.
 fn files(dir: &Path) -> Result<(Vec<PathBuf>, usize)> {
     fn walk(root: &Path, dir: &Path, out: &mut Vec<PathBuf>, left_out: &mut usize, bytes: &mut u64) -> Result<()> {
-        for entry in fs::read_dir(dir).with_context(|| format!("reading {}", dir.display()))? {
+        for entry in fs::read_dir(dir).with_context(|| t!("reading {}", dir.display()))? {
             let entry = entry?;
             let (path, kind) = (entry.path(), entry.file_type()?);
             let rel = path.strip_prefix(root).unwrap_or(&path);
@@ -210,7 +212,7 @@ fn files(dir: &Path) -> Result<(Vec<PathBuf>, usize)> {
                 *bytes += entry.metadata()?.len();
                 out.push(rel.to_owned());
                 if out.len() > MAX_FILES || *bytes > MAX_BYTES {
-                    bail!("{} is too big to be a skill (over {MAX_FILES} files or {} MB)", root.display(), MAX_BYTES >> 20);
+                    bail!(t!("{} is too big to be a skill (over {} files or {} MB)", root.display(), MAX_FILES, MAX_BYTES >> 20));
                 }
             } else {
                 *left_out += 1;
@@ -270,7 +272,7 @@ fn install(skill: &Found, fetched: &Fetched, reference: Option<&str>, base: &Pat
     for rel in files(&skill.dir)?.0 {
         let to = fresh.join(&rel);
         fs::create_dir_all(to.parent().unwrap_or(&fresh))?;
-        fs::copy(skill.dir.join(&rel), &to).with_context(|| format!("copying {}", rel.display()))?;
+        fs::copy(skill.dir.join(&rel), &to).with_context(|| t!("copying {}", rel.display()))?;
     }
     let origin = Origin {
         source: fetched.source.clone(),
@@ -281,9 +283,9 @@ fn install(skill: &Found, fetched: &Fetched, reference: Option<&str>, base: &Pat
     };
     fs::write(fresh.join(ORIGIN), format!("{}\n", serde_json::to_string_pretty(&origin)?))?;
     if dest.exists() {
-        fs::remove_dir_all(&dest).with_context(|| format!("replacing {}", dest.display()))?;
+        fs::remove_dir_all(&dest).with_context(|| t!("replacing {}", dest.display()))?;
     }
-    fs::rename(&fresh, &dest).with_context(|| format!("placing {}", dest.display()))
+    fs::rename(&fresh, &dest).with_context(|| t!("placing {}", dest.display()))
 }
 
 /// Where skills are installed: the user's folder, or the project's.
@@ -308,13 +310,12 @@ fn contents(dir: &Path) -> Result<String> {
             by_name || by_mode
         })
         .count();
-    let count = |n: usize, what: &str| format!("{n} {what}{}", if n == 1 { "" } else { "s" });
-    let mut parts = vec![count(files.len(), "file")];
+    let mut parts = vec![plural(files.len() as u64, "{} file", "{} files")];
     if scripts > 0 {
-        parts.push(count(scripts, "script"));
+        parts.push(plural(scripts as u64, "{} script", "{} scripts"));
     }
     if left_out > 0 {
-        parts.push(format!("{} left out", count(left_out, "link")));
+        parts.push(plural(left_out as u64, "{} link left out", "{} links left out"));
     }
     Ok(parts.join(", "))
 }
@@ -325,15 +326,18 @@ pub const CAUTION: &str = "A skill is instructions the model follows, and may br
 /// What installing `skills` into `base` comes to: where they come from,
 /// and for each what it brings and where it goes, a line each.
 fn describe(skills: &[Found], fetched: &Fetched, base: &Path) -> Result<Vec<String>> {
-    let at = fetched.commit.as_deref().map(|c| format!(" at {}", &c[..c.len().min(7)])).unwrap_or_default();
-    let mut about = vec![format!("from {}{at}", fetched.source), String::new()];
+    let from = match fetched.commit.as_deref() {
+        Some(c) => t!("from {} at {}", fetched.source, &c[..c.len().min(7)]),
+        None => t!("from {}", fetched.source),
+    };
+    let mut about = vec![from, String::new()];
     for s in skills {
         let dest = base.join(&s.name);
         let replaces = match existing(&dest) {
             Existing::Nothing => String::new(),
-            Existing::Theirs => bail!("{} is there already and sqwrt did not install it: move it away first", dest.display()),
-            Existing::Installed { changed: true, .. } => " (replaces the one there, and the changes made to it)".to_owned(),
-            Existing::Installed { .. } => " (replaces the one there)".to_owned(),
+            Existing::Theirs => bail!(t!("{} is there already and sqwrt did not install it: move it away first", dest.display())),
+            Existing::Installed { changed: true, .. } => format!(" {}", t!("(replaces the one there, and the changes made to it)")),
+            Existing::Installed { .. } => format!(" {}", t!("(replaces the one there)")),
         };
         about.push(format!("  {}  {}", s.name, contents(&s.dir)?));
         about.push(format!("      {}", brief(&s.description, 100)));
@@ -343,13 +347,14 @@ fn describe(skills: &[Found], fetched: &Fetched, base: &Path) -> Result<Vec<Stri
 }
 
 fn place(skills: &[Found], fetched: &Fetched, reference: Option<&str>, base: &Path) -> Result<()> {
-    fs::create_dir_all(base).with_context(|| format!("creating {}", base.display()))?;
+    fs::create_dir_all(base).with_context(|| t!("creating {}", base.display()))?;
     skills.iter().try_for_each(|s| install(s, fetched, reference, base))
 }
 
 /// Show what is about to be installed and ask.
 fn agreed(about: &[String], count: usize, yes: bool) -> Result<()> {
-    super::agreed(about, &[CAUTION], if count == 1 { "install it?" } else { "install them?" }, yes, "nothing installed")
+    let question = if count == 1 { t!("install it?") } else { t!("install them?") };
+    super::agreed(about, &[tr_static(CAUTION)], question, yes, t!("nothing installed"))
 }
 
 /// Skills fetched and about to be installed, to be shown before they are.
@@ -379,7 +384,7 @@ pub fn offer(store: &Store, source: &str, names: &[String], all: bool, project: 
     let fetched = fetch(source, reference)?;
     let found = skills_in(&fetched.dir);
     if found.is_empty() {
-        bail!("no skills in {source}: a skill is a folder with a SKILL.md that says `description:`");
+        bail!(t!("no skills in {}: a skill is a folder with a SKILL.md that says `description:`", source));
     }
     let skills = choose(found, names, all)?;
     let base = folder(store, project)?;
@@ -393,7 +398,11 @@ pub fn add(store: &Store, source: &str, names: &[String], all: bool, project: bo
     agreed(&offer.about, offer.skills.len(), yes)?;
     offer.accept()?;
     let names = offer.names();
-    eprintln!("installed {}; new sessions have {}", names.join(", "), if names.len() == 1 { "it" } else { "them" });
+    if names.len() == 1 {
+        eprintln!("{}", t!("installed {}; new sessions have it", names.join(", ")));
+    } else {
+        eprintln!("{}", t!("installed {}; new sessions have them", names.join(", ")));
+    }
     Ok(())
 }
 
@@ -412,10 +421,10 @@ pub fn update(store: &Store, names: &[String], yes: bool) -> Result<()> {
         }
     }
     if let Some(missing) = names.iter().find(|n| !installed.iter().any(|(name, ..)| name == *n)) {
-        bail!("sqwrt did not install a skill `{missing}`");
+        bail!(t!("sqwrt did not install a skill `{}`", missing));
     }
     if installed.is_empty() {
-        eprintln!("no skills installed with `sqwrt skill add`");
+        eprintln!("{}", t!("no skills installed with `sqwrt skill add`"));
         return Ok(());
     }
     // One fetch per place they came from.
@@ -427,18 +436,18 @@ pub fn update(store: &Store, names: &[String], yes: bool) -> Result<()> {
         let fetched = match fetch(&source, reference.as_deref()) {
             Ok(f) => f,
             Err(e) => {
-                eprintln!("{source}: {e:#}");
+                eprintln!("{source}: {}", crate::run::chain(&e));
                 continue;
             }
         };
         let there = skills_in(&fetched.dir);
         for (name, origin, base) in installed.iter().filter(|(_, o, _)| o.source == source && o.reference == reference) {
             let Some(skill) = there.iter().find(|s| s.path == origin.path).or(there.iter().find(|s| s.name == *name)) else {
-                eprintln!("{name}: no longer in {source}");
+                eprintln!("{name}: {}", t!("no longer in {}", source));
                 continue;
             };
             if digest(&skill.dir)? == origin.sha256 {
-                eprintln!("{name}: up to date");
+                eprintln!("{name}: {}", t!("up to date"));
                 continue;
             }
             // Under the name it has here, whatever it calls itself now.
@@ -448,11 +457,11 @@ pub fn update(store: &Store, names: &[String], yes: bool) -> Result<()> {
                 .and_then(|()| place(&skill, &fetched, reference.as_deref(), base));
             match installed {
                 Ok(()) => updated += 1,
-                Err(e) => eprintln!("{name}: {e:#}"),
+                Err(e) => eprintln!("{name}: {}", crate::run::chain(&e)),
             }
         }
     }
-    eprintln!("updated {updated}");
+    eprintln!("{}", t!("updated {}", updated));
     Ok(())
 }
 
@@ -460,14 +469,14 @@ pub fn update(store: &Store, names: &[String], yes: bool) -> Result<()> {
 pub fn remove(store: &Store, name: &str, project: bool) -> Result<()> {
     let dest = folder(store, project)?.join(name);
     if !valid(name) {
-        bail!("`{name}` is not a skill's name");
+        bail!(t!("`{}` is not a skill's name", name));
     }
     match existing(&dest) {
-        Existing::Nothing => bail!("no skill at {}", dest.display()),
-        Existing::Theirs => bail!("sqwrt did not install {}: it is yours to delete", dest.display()),
-        Existing::Installed { .. } => fs::remove_dir_all(&dest).with_context(|| format!("removing {}", dest.display()))?,
+        Existing::Nothing => bail!(t!("no skill at {}", dest.display())),
+        Existing::Theirs => bail!(t!("sqwrt did not install {}: it is yours to delete", dest.display())),
+        Existing::Installed { .. } => fs::remove_dir_all(&dest).with_context(|| t!("removing {}", dest.display()))?,
     }
-    eprintln!("removed {}", dest.display());
+    eprintln!("{}", t!("removed {}", dest.display()));
     Ok(())
 }
 
@@ -476,12 +485,12 @@ pub fn list(store: &Store) -> Result<()> {
     let cwd = std::env::current_dir()?;
     let skills = crate::skills::discover(store.dir(), &cwd);
     if skills.is_empty() {
-        println!("no skills yet — `sqwrt skill find`, then `sqwrt skill add`");
+        println!("{}", t!("no skills yet — `sqwrt skill find`, then `sqwrt skill add`"));
         return Ok(());
     }
     for s in &skills {
         let from = match existing(&s.dir) {
-            Existing::Installed { origin, changed } => format!("{}{}", origin.brief(), if changed { ", changed here" } else { "" }),
+            Existing::Installed { origin, changed } => format!("{}{}", origin.brief(), if changed { t!(", changed here") } else { "" }),
             _ => s.dir.display().to_string(),
         };
         println!("{}  {}  {from}", s.name, s.source);
@@ -520,14 +529,14 @@ pub async fn search(query: &str) -> Result<Vec<Listed>> {
 pub async fn find(query: &str) -> Result<()> {
     let skills = search(query).await?;
     if skills.is_empty() {
-        eprintln!("skills.sh knows nothing for `{query}`");
+        eprintln!("{}", t!("skills.sh knows nothing for `{}`", query));
         return Ok(());
     }
     for s in &skills {
-        let installs = s.installs.map(|n| format!("  {n} installs")).unwrap_or_default();
+        let installs = s.installs.map(|n| format!("  {}", plural(n, "{} install", "{} installs"))).unwrap_or_default();
         println!("{}  {}{installs}", s.source, s.name);
     }
-    eprintln!("\ninstall one with `sqwrt skill add SOURCE NAME`");
+    eprintln!("\n{}", t!("install one with `sqwrt skill add SOURCE NAME`"));
     Ok(())
 }
 
