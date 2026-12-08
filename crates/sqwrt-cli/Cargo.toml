@@ -43,7 +43,7 @@ unicode-width.workspace = true
 libc.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Time"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_Time"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 landlock = "0.4"
