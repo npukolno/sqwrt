@@ -396,12 +396,22 @@ fn update(weak: &Weak<Mcp>, index: usize, generation: u64, f: impl FnOnce(&mut S
     }
 }
 
-/// An error with the server's last stderr line, which usually says more.
+/// An error with what the server last said on stderr, which usually says
+/// more: its last warning or error, else its last line. A server that hangs
+/// tends to end on "waiting for a response", after the line that says why.
 fn explain(e: &anyhow::Error, conn: &Connection) -> String {
-    match conn.stderr().last() {
-        Some(line) if !format!("{e:#}").contains(line.as_str()) => format!("{e:#} ({line})"),
+    match telling(&conn.stderr()) {
+        Some(line) if !format!("{e:#}").contains(line) => format!("{e:#} ({line})"),
         _ => format!("{e:#}"),
     }
+}
+
+fn telling(lines: &[String]) -> Option<&str> {
+    let alarming = |l: &&String| {
+        let l = l.to_lowercase();
+        ["error", "warning", "exception", "traceback", "fatal", "panicked"].iter().any(|w| l.contains(w))
+    };
+    lines.iter().rev().find(alarming).or(lines.last()).map(String::as_str)
 }
 
 async fn handshake(
@@ -551,6 +561,20 @@ fn render(result: &Value) -> ToolOutput {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_hung_server_is_explained_by_its_last_warning() {
+        let lines = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let blender = lines(&[
+            "INFO - BlenderMCP server starting up",
+            "WARNING - MCP for Blender addon not found in any Blender addons folder.",
+            "INFO - Connected to Blender at localhost:9876",
+            "INFO - Command sent, waiting for response...",
+        ]);
+        assert_eq!(telling(&blender), Some("WARNING - MCP for Blender addon not found in any Blender addons folder."));
+        assert_eq!(telling(&lines(&["listening", "ready"])), Some("ready"), "nothing alarming: the last line");
+        assert_eq!(telling(&[]), None);
+    }
 
     #[test]
     fn names_fit_providers() {
