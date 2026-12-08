@@ -84,7 +84,7 @@ impl App {
         if !text.starts_with('/') || text.contains(char::is_whitespace) || self.overlay.is_some() || self.input.browsing() {
             return Vec::new();
         }
-        let builtins = COMMANDS.iter().map(|(c, d)| (c.to_string(), d.to_string()));
+        let builtins = COMMANDS.iter().map(|(c, d)| (c.to_string(), crate::i18n::tr_static(d).to_owned()));
         let skills = self.skills.iter().map(|s| (format!("/{}", s.name), s.description.clone()));
         builtins.chain(skills).filter(|(c, _)| c.starts_with(text)).collect()
     }

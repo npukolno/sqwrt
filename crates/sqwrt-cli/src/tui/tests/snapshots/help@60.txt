@@ -16,7 +16,7 @@
   │    /trail      files the agent worked with and wha…  │
   │    /skills     skills this folder can use            │
   │    /agents     subagents the model can hand work to  │
-  │    ↓ 11 more                                         │
+  │    ↓ 12 more                                         │
   │  a unique beginning is enough: /mo is /model         │
  ╭│  enter run · f filter · ← → tabs · esc close         │╮
  ││                                                      ││

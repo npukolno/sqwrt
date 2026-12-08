@@ -32,16 +32,16 @@ impl App {
             Bg::Probed { result, key, name } => {
                 let found = match result {
                     Ok(found) => found,
-                    Err(e) => return d.error = Some(e),
+                    Err(e) => return d.error = Some(tr(&e).into_owned()),
                 };
                 let id = if name.is_empty() { id_from_url(&found.base_url) } else { name };
                 let (protocol, count) = (found.protocol, found.models.len());
                 if let Err(e) = save_new_provider(&self.store, &id, found, key) {
-                    return d.error = Some(format!("{e:#}"));
+                    return d.error = Some(tr(&format!("{e:#}")).into_owned());
                 }
                 self.has_providers = true;
                 self.resolver.forget(&id);
-                self.toast(format!("connected {id} · {protocol} · {count} models"), Level::Info);
+                self.toast(format!("{} · {}", t!("connected {} · {}", id, protocol), plural(count as u64, "{} model", "{} models")), Level::Info);
                 if self.model.is_none() {
                     self.open_models();
                     if let Some(Overlay::Models(p)) = &mut self.overlay {
@@ -56,12 +56,12 @@ impl App {
             }
             Bg::KeyChecked { provider, label, key, result } => {
                 if let Err(e) = result {
-                    return d.error = Some(e);
+                    return d.error = Some(tr(&e).into_owned());
                 }
                 match save_account(&self.store, &provider, &label, key) {
                     Ok(n) => {
                         self.resolver.forget(&provider);
-                        self.toast(format!("key `{label}` added · {provider} pool has {n}"), Level::Info);
+                        self.toast(t!("key `{}` added · {} pool has {}", label, provider, n), Level::Info);
                         self.reload_providers();
                         if let Some(Overlay::Providers(d)) = &mut self.overlay {
                             d.go(View::Detail(provider.clone()));
@@ -69,7 +69,7 @@ impl App {
                             d.select(row.unwrap_or(0));
                         }
                     }
-                    Err(e) => d.error = Some(format!("{e:#}")),
+                    Err(e) => d.error = Some(tr(&format!("{e:#}")).into_owned()),
                 }
             }
             Bg::SignInUrl { url, code, polls, paste_only } => {
@@ -79,11 +79,11 @@ impl App {
                     s.code = code;
                     s.polls = polls;
                     if paste_only {
-                        s.paste.fields[0].placeholder = "the code the page shows".into();
+                        s.paste.fields[0].placeholder = t!("the code the page shows").into();
                     }
                 }
             }
-            Bg::SignInBadPaste { error } => d.error = Some(error),
+            Bg::SignInBadPaste { error } => d.error = Some(tr(&error).into_owned()),
             Bg::SignedIn { .. }
             | Bg::SignedOut { .. }
             | Bg::Listed { .. }
@@ -99,7 +99,7 @@ impl App {
             Bg::Refreshed { provider, result } => {
                 let models = match result {
                     Ok(m) => m,
-                    Err(e) => return d.error = Some(e),
+                    Err(e) => return d.error = Some(tr(&e).into_owned()),
                 };
                 let count = models.len();
                 let saved = self.store.load_config().and_then(|mut config| {
@@ -109,10 +109,10 @@ impl App {
                 match saved {
                     Ok(()) => {
                         self.resolver.forget(&provider);
-                        self.toast(format!("{provider}: {count} models"), Level::Info);
+                        self.toast(format!("{provider}: {}", plural(count as u64, "{} model", "{} models")), Level::Info);
                         self.reload_providers();
                     }
-                    Err(e) => d.error = Some(format!("{e:#}")),
+                    Err(e) => d.error = Some(tr(&format!("{e:#}")).into_owned()),
                 }
             }
         }
@@ -140,7 +140,7 @@ impl App {
     /// Remember that the notice was read, so it is shown once.
     pub(in crate::tui) fn accept_risk(&mut self, provider: &str) {
         if let Err(e) = crate::signin::accept_risk(&self.store, provider) {
-            self.toast(format!("could not remember the notice: {e:#}"), Level::Error);
+            self.toast(t!("could not remember the notice: {}", tr(&format!("{e:#}"))), Level::Error);
         }
     }
 
@@ -192,8 +192,8 @@ impl App {
             Ok(done) => done,
             Err(e) => {
                 match self.providers() {
-                    Some(d) if matches!(d.view, View::SignIn(_)) => d.error = Some(e),
-                    _ => self.toast(e, Level::Error),
+                    Some(d) if matches!(d.view, View::SignIn(_)) => d.error = Some(tr(&e).into_owned()),
+                    _ => self.toast(tr(&e), Level::Error),
                 }
                 return;
             }
@@ -201,9 +201,10 @@ impl App {
         let provider = done.provider.as_str();
         self.has_providers = true;
         self.resolver.forget(provider);
-        self.toast(format!("signed in as {} · {} models", done.label, done.models), Level::Info);
+        let models = plural(done.models as u64, "{} model", "{} models");
+        self.toast(t!("signed in as {} · {}", done.label, models), Level::Info);
         if done.first {
-            self.notice(crate::signin::first_time(provider), Level::Info);
+            self.notice(tr(crate::signin::first_time(provider)), Level::Info);
         }
         if self.model.is_none() {
             self.open_models();
@@ -233,7 +234,7 @@ impl App {
         };
         let (store, tx) = (self.store.clone(), self.bg_tx.clone());
         if let Some(d) = self.providers() {
-            d.busy = Some("signing out".into());
+            d.busy = Some(t!("signing out").into());
         }
         let provider_for_task = provider.clone();
         tokio::spawn(async move {
@@ -251,14 +252,14 @@ impl App {
     pub(super) fn signed_out(&mut self, provider: String, label: Option<String>, result: Result<bool, String>) {
         let provider = provider.as_str();
         self.resolver.forget(provider);
-        let who = label.clone().unwrap_or_else(|| format!("every {provider} account"));
+        let who = label.clone().unwrap_or_else(|| t!("every {} account", provider));
         match result {
-            Ok(true) => self.toast(format!("signed out {who}"), Level::Info),
+            Ok(true) => self.toast(t!("signed out {}", who), Level::Info),
             Ok(false) => self.toast(
-                format!("signed out {who} here; the vendor did not confirm, disconnect sqwrt in the account's settings to be sure"),
+                t!("signed out {} here; the vendor did not confirm, disconnect sqwrt in the account's settings to be sure", who),
                 Level::Error,
             ),
-            Err(e) => self.toast(e, Level::Error),
+            Err(e) => self.toast(tr(&e), Level::Error),
         }
         let gone = self.store.load_config().map(|c| c.provider(provider).is_none()).unwrap_or(false);
         if gone && self.model.as_deref().is_some_and(|m| m.split('/').next() == Some(provider)) {
@@ -282,13 +283,13 @@ impl App {
                 self.resolver.forget(&provider);
                 self.account = None;
                 self.refresh_plan();
-                self.toast(format!("{provider} now uses {label}"), Level::Info);
+                self.toast(t!("{} now uses {}", provider, label), Level::Info);
                 self.reload_providers();
                 if let Some(d) = self.providers() {
                     d.select(0);
                 }
             }
-            Err(e) => self.toast(format!("{e:#}"), Level::Error),
+            Err(e) => self.toast(tr(&format!("{e:#}")), Level::Error),
         }
     }
 
@@ -324,7 +325,7 @@ impl App {
                 }
                 self.overlay = Some(Overlay::Providers(d));
             }
-            Err(e) => self.toast(format!("{e:#}"), Level::Error),
+            Err(e) => self.toast(tr(&format!("{e:#}")), Level::Error),
         }
     }
 
@@ -368,7 +369,7 @@ impl App {
         if let Some(d) = self.providers()
             && let Err(e) = d.reload(&store)
         {
-            d.error = Some(format!("{e:#}"));
+            d.error = Some(tr(&format!("{e:#}")).into_owned());
         }
     }
 
@@ -407,7 +408,7 @@ impl App {
                 KeyCode::Char('y') if ctrl && s.polls => {
                     if let Some(url) = s.url.clone() {
                         copy(&url);
-                        self.toast("link copied", Level::Info);
+                        self.toast(t!("link copied"), Level::Info);
                     }
                 }
                 _ if s.polls => {}
@@ -422,7 +423,7 @@ impl App {
                 KeyCode::Char('y') if ctrl => {
                     if let Some(url) = s.url.clone() {
                         copy(&url);
-                        self.toast("link copied", Level::Info);
+                        self.toast(t!("link copied"), Level::Info);
                     }
                 }
                 _ => {
@@ -539,7 +540,7 @@ impl App {
                 self.resolver.forget(&id);
                 self.reload_providers();
             }
-            Err(e) => d.error = Some(format!("{e:#}")),
+            Err(e) => d.error = Some(tr(&format!("{e:#}")).into_owned()),
         }
     }
 
@@ -571,7 +572,7 @@ impl App {
             None => remove_provider(&store, &id),
         };
         if let Err(e) = result {
-            d.error = Some(format!("{e:#}"));
+            d.error = Some(tr(&format!("{e:#}")).into_owned());
             return;
         }
         if account.is_none() && matches!(d.view, View::Detail(_)) {
@@ -580,9 +581,9 @@ impl App {
         self.resolver.forget(&id);
         self.reload_providers();
         match account {
-            Some(label) => self.toast(format!("removed key `{label}` from {id}"), Level::Info),
+            Some(label) => self.toast(t!("removed key `{}` from {}", label, id), Level::Info),
             None => {
-                self.toast(format!("removed {id}"), Level::Info);
+                self.toast(t!("removed {}", id), Level::Info);
                 self.has_providers = self.providers().is_some_and(|d| !d.list.is_empty());
                 if self.model.as_deref().is_some_and(|m| m.split('/').next() == Some(id.as_str())) {
                     self.session = None;
@@ -595,14 +596,14 @@ impl App {
     pub(super) fn refresh_models(&mut self) {
         let creds = match self.store.load_credentials() {
             Ok(c) => c,
-            Err(e) => return self.toast(format!("{e:#}"), Level::Error),
+            Err(e) => return self.toast(tr(&format!("{e:#}")), Level::Error),
         };
         let tx = self.bg_tx.clone();
         let store = self.store.clone();
         let Some(d) = self.providers() else { return };
         let View::Detail(id) = &d.view else { return };
         let Some(p) = d.provider(id).cloned() else { return };
-        d.busy = Some("fetching models".into());
+        d.busy = Some(t!("fetching models").into());
         d.error = None;
         tokio::spawn(async move {
             let result = fetch_models(&store, &p, &creds).await.map_err(|e| format!("{e:#}"));
@@ -627,8 +628,8 @@ impl App {
                     _ => name,
                 };
                 let missing = match preset {
-                    Some(p) if !p.local() && key.is_empty() => Some("paste your API key"),
-                    _ if url.is_empty() => Some("endpoint URL is required"),
+                    Some(p) if !p.local() && key.is_empty() => Some(t!("paste your API key")),
+                    _ if url.is_empty() => Some(t!("endpoint URL is required")),
                     _ => None,
                 };
                 if let Some(e) = missing {
@@ -636,7 +637,7 @@ impl App {
                     d.error = Some(e.into());
                     return;
                 }
-                d.busy = Some("probing the endpoint, fetching models".into());
+                d.busy = Some(t!("probing the endpoint, fetching models").into());
                 d.error = None;
                 let store = self.store.clone();
                 tokio::spawn(async move {
@@ -653,9 +654,9 @@ impl App {
                 let label = Some(form.value(1)).filter(|l| !l.is_empty()).unwrap_or_else(|| form.fields[1].placeholder.clone());
                 let Some(p) = d.list.iter().find(|p| &p.id == id) else { return };
                 let error = if key.is_empty() {
-                    Some("paste a key".to_owned())
+                    Some(t!("paste a key").to_owned())
                 } else if p.accounts.contains(&label) {
-                    Some(format!("`{id}` already has a key `{label}`"))
+                    Some(t!("`{}` already has a key `{}`", id, label))
                 } else {
                     None
                 };
@@ -664,13 +665,13 @@ impl App {
                     return;
                 }
                 let (protocol, base_url, provider) = (p.protocol, p.base_url.clone(), id.clone());
-                d.busy = Some("checking the key".into());
+                d.busy = Some(t!("checking the key").into());
                 d.error = None;
                 tokio::spawn(async move {
                     let result = sqwrt_providers::list_models(&client(), protocol, &base_url, &key, "")
                         .await
                         .map(|_| ())
-                        .map_err(|e| format!("key rejected: {e}"));
+                        .map_err(|e| t!("key rejected: {}", tr(&e.to_string())));
                     let _ = tx.send(Bg::KeyChecked { provider, label, key, result });
                 });
             }

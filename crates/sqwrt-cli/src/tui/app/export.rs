@@ -10,11 +10,11 @@ impl App {
             EntryKind::Assistant(text) if !text.trim().is_empty() => Some(text.trim().to_owned()),
             _ => None,
         });
-        let Some(text) = reply else { return self.toast("nothing said yet to copy", Level::Info) };
+        let Some(text) = reply else { return self.toast(t!("nothing said yet to copy"), Level::Info) };
         if !cfg!(test) {
             copy(&text);
         }
-        self.toast(format!("copied the last reply · {} characters", text.chars().count()), Level::Info);
+        self.toast(plural(text.chars().count() as u64, "copied the last reply · {} character", "copied the last reply · {} characters"), Level::Info);
         self.pointer.copied = Some(text);
     }
 
@@ -28,23 +28,23 @@ impl App {
             arg.to_owned()
         };
         match write_new(&self.cwd.join(name), &self.markdown()) {
-            Ok(path) => self.toast(format!("wrote {}", path.display()), Level::Info),
-            Err((path, e)) => self.toast(format!("{}: {e}", path.display()), Level::Error),
+            Ok(path) => self.toast(t!("wrote {}", path.display()), Level::Info),
+            Err((path, e)) => self.toast(format!("{}: {}", path.display(), tr(&e.to_string())), Level::Error),
         }
     }
 
     /// What was said, as Markdown: prompts and replies as they are, tool
     /// calls in a line each with their output folded away.
     pub fn markdown(&self) -> String {
-        let mut out = format!("# {}\n", self.title().unwrap_or("sqwrt session"));
+        let mut out = format!("# {}\n", self.title().unwrap_or(t!("sqwrt session")));
         for e in &self.entries {
             match &e.kind {
                 EntryKind::Welcome | EntryKind::Notice { .. } => {}
                 EntryKind::Thought { text, .. } if text.trim().is_empty() => {}
                 EntryKind::Thought { text, .. } => {
-                    out.push_str(&format!("\n<details><summary>thought</summary>\n\n{}\n\n</details>\n", text.trim()));
+                    out.push_str(&format!("\n<details><summary>{}</summary>\n\n{}\n\n</details>\n", t!("thought"), text.trim()));
                 }
-                EntryKind::User(text) => out.push_str(&format!("\n## You\n\n{}\n", text.trim())),
+                EntryKind::User(text) => out.push_str(&format!("\n## {}\n\n{}\n", t!("You"), text.trim())),
                 EntryKind::Assistant(text) => out.push_str(&format!("\n{}\n", text.trim())),
                 EntryKind::Tool { tool, input, state, output, owner, .. } => {
                     let mark = match state {
@@ -59,7 +59,7 @@ impl App {
                         // A fence longer than any run of backticks in what it holds.
                         let ticks = output.split(|c| c != '`').map(str::len).max().unwrap_or(0).max(2) + 1;
                         let fence = "`".repeat(ticks);
-                        out.push_str(&format!("\n{indent}  <details><summary>output</summary>\n\n{fence}\n{}\n{fence}\n\n{indent}  </details>\n", output.trim_end()));
+                        out.push_str(&format!("\n{indent}  <details><summary>{}</summary>\n\n{fence}\n{}\n{fence}\n\n{indent}  </details>\n", t!("output"), output.trim_end()));
                     }
                 }
             }

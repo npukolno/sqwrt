@@ -228,13 +228,14 @@ impl App {
     pub(super) fn set_mode(&mut self, mode: Mode) {
         self.mode = mode;
         self.send(Op::SetMode { mode });
-        let what = match mode {
-            Mode::Default => "asks before writing or running commands",
-            Mode::Auto => "runs what looks safe, asks before risky commands",
-            Mode::Plan => "read-only: the agent investigates and proposes a plan",
-            Mode::Bypass => "everything runs without asking",
+        // Whole, so that the mode's name is said as the language says it.
+        let said = match mode {
+            Mode::Default => t!("default · asks before writing or running commands"),
+            Mode::Auto => t!("auto · runs what looks safe, asks before risky commands"),
+            Mode::Plan => t!("plan · read-only: the agent investigates and proposes a plan"),
+            Mode::Bypass => t!("bypass permissions · everything runs without asking"),
         };
-        self.toast(format!("{} · {what}", mode.name()), Level::Info);
+        self.toast(said, Level::Info);
     }
 
     pub(super) fn decide(&mut self, decision: ApprovalDecision) {
@@ -274,19 +275,23 @@ impl App {
             match self.context().remember(scope, fact) {
                 Ok(()) => {
                     self.input.submit();
-                    self.toast(format!("remembered ({}) · next session sees it · /memory", scope.name()), Level::Info);
+                    let said = match scope {
+                        Scope::Project => t!("remembered (project) · next session sees it · /memory"),
+                        Scope::Global => t!("remembered (global) · next session sees it · /memory"),
+                    };
+                    self.toast(said, Level::Info);
                 }
-                Err(e) => self.toast(format!("{e:#}"), Level::Error),
+                Err(e) => self.toast(tr(&format!("{e:#}")), Level::Error),
             }
             return;
         }
         if self.session.is_none() {
             // Keep what was typed; it can be sent once a model is there.
             if self.has_providers {
-                self.nudge("pick a model first — /model");
+                self.nudge(t!("pick a model first — /model"));
                 self.open_models();
             } else {
-                self.nudge("add a provider first — /providers");
+                self.nudge(t!("add a provider first — /providers"));
             }
             return;
         }
@@ -296,7 +301,7 @@ impl App {
 
     pub(super) fn compact(&mut self, focus: &str) {
         if self.session.is_none() {
-            return self.nudge("nothing to compact yet");
+            return self.nudge(t!("nothing to compact yet"));
         }
         let focus = (!focus.is_empty()).then(|| focus.to_owned());
         self.send(Op::Compact { focus });
@@ -307,7 +312,7 @@ impl App {
     /// Show `display` in the transcript and send `text` to the model.
     pub(super) fn send_input(&mut self, display: String, text: String) {
         if self.session.is_none() {
-            return self.nudge(if self.has_providers { "pick a model first — /model" } else { "add a provider first — /providers" });
+            return self.nudge(if self.has_providers { t!("pick a model first — /model") } else { t!("add a provider first — /providers") });
         }
         // The pictures go as the prompt names them, numbered as it does.
         let attached = std::mem::take(&mut self.attachments);
@@ -333,7 +338,7 @@ impl App {
         let resolved = match prefixed.as_slice() {
             _ if names.iter().any(|n| n == cmd) => cmd.to_owned(),
             [one] => (*one).clone(),
-            _ => return self.toast(format!("unknown command {cmd} — /help"), Level::Error),
+            _ => return self.toast(t!("unknown command {} — /help", cmd), Level::Error),
         };
         if let Some(skill) = self.skills.iter().find(|s| resolved.strip_prefix('/') == Some(s.name.as_str())).cloned() {
             let shown = if arg.is_empty() { resolved.clone() } else { format!("{resolved} {arg}") };
@@ -357,6 +362,8 @@ impl App {
             "/stats" => self.open_screen(Tab::Activity, |_| true),
             "/copy" => self.copy_reply(),
             "/export" => self.export(arg),
+            "/lang" if !arg.is_empty() => self.lang_command(arg),
+            "/lang" => self.open_lang(),
             "/help" => self.open_screen(Tab::Commands, |_| true),
             "/memory" => self.open_screen(Tab::Memory, |t| matches!(t, Target::Fact(..))),
             "/trail" => self.open_screen(Tab::Memory, |t| matches!(t, Target::File(_) | Target::DeadEnd(..))),

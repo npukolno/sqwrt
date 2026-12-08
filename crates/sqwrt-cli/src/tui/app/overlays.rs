@@ -8,7 +8,7 @@ impl App {
     pub(super) fn open_models(&mut self) {
         let config = match self.store.load_config() {
             Ok(c) => c,
-            Err(e) => return self.toast(format!("{e:#}"), Level::Error),
+            Err(e) => return self.toast(tr(&format!("{e:#}")), Level::Error),
         };
         // Chains first: they are few, and the user made them.
         let chains = config.combos.iter().map(|(name, models)| (format!("{}/{name}", sqwrt_providers::COMBO), Some(models.join(" → "))));
@@ -16,7 +16,7 @@ impl App {
             .chain(config.providers.iter().flat_map(|p| p.models.iter().map(move |m| (format!("{}/{}", p.id, m.id), m.name.clone()))))
             .collect();
         if items.is_empty() {
-            let text = if config.providers.is_empty() { "add a provider first — /providers" } else { "no models yet — refresh them in /providers" };
+            let text = if config.providers.is_empty() { t!("add a provider first — /providers") } else { t!("no models yet — refresh them in /providers") };
             return self.toast(text, Level::Error);
         }
         let selected = self.model.as_ref().and_then(|m| items.iter().position(|(id, _)| id == m)).unwrap_or(0);
@@ -59,12 +59,12 @@ impl App {
 
     pub(super) fn open_effort(&mut self) {
         let Some(model) = self.model.clone() else {
-            self.nudge("pick a model first — /model");
+            self.nudge(t!("pick a model first — /model"));
             return self.open_models();
         };
         let (levels, default) = match self.store.load_config() {
             Ok(c) => (c.efforts(&model), c.default_effort(&model)),
-            Err(e) => return self.toast(format!("{e:#}"), Level::Error),
+            Err(e) => return self.toast(tr(&format!("{e:#}")), Level::Error),
         };
         self.overlay = Some(Overlay::Effort(EffortPicker::new(model, levels, default, self.effort)));
     }
@@ -72,7 +72,7 @@ impl App {
     /// `/effort high`, `/effort auto`.
     pub(super) fn effort_command(&mut self, arg: &str) {
         let Some(model) = self.model.clone() else {
-            return self.nudge("pick a model first — /model");
+            return self.nudge(t!("pick a model first — /model"));
         };
         let levels = self.store.load_config().map(|c| c.efforts(&model)).unwrap_or_default();
         if matches!(arg, "auto" | "default") {
@@ -80,12 +80,12 @@ impl App {
         }
         match arg.parse::<Effort>() {
             Ok(e) if levels.contains(&e) => self.set_effort(Some(e)),
-            Ok(e) if levels.is_empty() => self.toast(format!("{model} takes no effort setting ({e})"), Level::Error),
+            Ok(e) if levels.is_empty() => self.toast(t!("{} takes no effort setting ({})", model, e), Level::Error),
             Ok(e) => {
                 let names: Vec<_> = levels.iter().map(|l| l.name()).collect();
-                self.toast(format!("{model} has no {e} · auto, {}", names.join(", ")), Level::Error)
+                self.toast(t!("{} has no {} · auto, {}", model, e, names.join(", ")), Level::Error)
             }
-            Err(e) => self.toast(e, Level::Error),
+            Err(e) => self.toast(tr(&e), Level::Error),
         }
     }
 
@@ -102,10 +102,10 @@ impl App {
         self.effort = effort;
         self.send(Op::SetEffort { effort });
         match saved {
-            Err(e) => self.toast(format!("could not save the effort: {e:#}"), Level::Error),
+            Err(e) => self.toast(t!("could not save the effort: {}", tr(&format!("{e:#}"))), Level::Error),
             Ok(()) => {
-                let what = effort.map_or("auto, the model's default", |e| e.name());
-                self.toast(format!("effort → {what} · kept for {model}"), Level::Info);
+                let what = effort.map_or(t!("auto, the model's default"), |e| e.name());
+                self.toast(t!("effort → {} · kept for {}", what, model), Level::Info);
             }
         }
     }
@@ -162,10 +162,10 @@ impl App {
 
     /// Everything that can be gone to by name, in one list.
     pub(super) fn open_palette(&mut self) {
-        let command = |cmd: &str, does: &str| PaletteItem { kind: "command", label: cmd.to_owned(), note: does.to_owned(), pick: Pick::Command(cmd.to_owned()) };
-        let mut items: Vec<PaletteItem> = COMMANDS.iter().map(|(cmd, does)| command(cmd, does)).collect();
+        let command = |cmd: &str, does: &str| PaletteItem { kind: t!("command"), label: cmd.to_owned(), note: does.to_owned(), pick: Pick::Command(cmd.to_owned()) };
+        let mut items: Vec<PaletteItem> = COMMANDS.iter().map(|(cmd, does)| command(cmd, crate::i18n::tr_static(does))).collect();
         items.extend(self.skills.iter().map(|s| PaletteItem {
-            kind: "skill",
+            kind: t!("skill"),
             label: format!("/{}", s.name),
             note: s.description.clone(),
             pick: Pick::Skill(s.name.clone()),
@@ -174,13 +174,13 @@ impl App {
             items.extend(config.providers.iter().flat_map(|p| {
                 p.models.iter().map(move |m| {
                     let id = format!("{}/{}", p.id, m.id);
-                    PaletteItem { kind: "model", label: id.clone(), note: m.name.clone().unwrap_or_default(), pick: Pick::Model(id) }
+                    PaletteItem { kind: t!("model"), label: id.clone(), note: m.name.clone().unwrap_or_default(), pick: Pick::Model(id) }
                 })
             }));
         }
         let current = self.session.as_ref().map(|s| s.id);
         items.extend(agent::sessions(&self.store, &self.cwd).list().into_iter().filter(|s| Some(s.id) != current).map(|s| PaletteItem {
-            kind: "session",
+            kind: t!("session"),
             note: crate::text::ago(s.modified),
             label: s.title,
             pick: Pick::Session(s.id),

@@ -2330,3 +2330,99 @@ async fn a_long_search_keeps_the_cursor_in_its_box() {
     let at = term.get_cursor_position().unwrap();
     assert_eq!(at.x, 56, "{at:?}");
 }
+
+// ── the language ────────────────────────────────────────────────────────
+
+use crate::i18n::{self, Lang};
+
+fn run(app: &mut App, line: &str) {
+    typed(app, line);
+    key(app, KeyCode::Enter);
+}
+
+fn settings_of(app: &App) -> String {
+    std::fs::read_to_string(app.store.dir().join("settings.json")).unwrap_or_default()
+}
+
+#[tokio::test]
+async fn lang_lists_the_languages_switches_the_screen_and_keeps_the_choice() {
+    let _lang = i18n::scoped(Lang::En);
+    let mut app = app(store(&[]));
+    typed(&mut app, "/lang");
+    key(&mut app, KeyCode::Enter);
+    let s = screen(&mut app);
+    assert!(matches!(app.overlay, Some(Overlay::Palette(_))), "{s}");
+    assert!(s.contains("English  ●") && s.contains("Русский"), "each by its own name, the current one marked: {s}");
+
+    key(&mut app, KeyCode::Down);
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(i18n::get(), Lang::Ru);
+    assert!(app.overlay.is_none());
+    assert!(app.toast.as_ref().is_some_and(|t| t.text == "Язык: Русский"), "said in the new language");
+    assert!(settings_of(&app).contains(r#""lang": "ru""#), "{}", settings_of(&app));
+    // What is drawn from now on is Russian.
+    typed(&mut app, "/");
+    let s = screen(&mut app);
+    assert!(s.contains("сменить модель") && !s.contains("switch model"), "{s}");
+    app.input.clear();
+
+    typed(&mut app, "/lang en");
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(i18n::get(), Lang::En);
+    assert!(app.toast.as_ref().is_some_and(|t| t.text == "Language: English"));
+    assert!(settings_of(&app).contains(r#""lang": "en""#));
+    typed(&mut app, "/");
+    assert!(screen(&mut app).contains("switch model"));
+}
+
+#[tokio::test]
+async fn lang_keeps_other_settings_and_switches_for_the_run_when_the_file_is_broken() {
+    let _lang = i18n::scoped(Lang::En);
+    let mut app = app(store(&[]));
+    let path = app.store.dir().join("settings.json");
+    std::fs::write(&path, r#"{ "lsp": { "enabled": false } }"#).unwrap();
+    run(&mut app, "/lang Русский");
+    assert_eq!(i18n::get(), Lang::Ru, "by its name too");
+    let saved = settings_of(&app);
+    assert!(saved.contains(r#""lang": "ru""#) && saved.contains(r#""enabled": false"#), "{saved}");
+
+    std::fs::write(&path, "{ oops").unwrap();
+    run(&mut app, "/lang en");
+    assert_eq!(i18n::get(), Lang::En);
+    assert!(app.toast.as_ref().is_some_and(|t| t.level == super::app::Level::Error && t.text.starts_with("Language: English for this run · not saved: ")));
+    assert_eq!(settings_of(&app), "{ oops", "left as it was");
+
+    run(&mut app, "/lang klingon");
+    assert!(app.toast.as_ref().is_some_and(|t| t.text == "no language `klingon` · en (English), ru (Русский)"));
+    assert_eq!(i18n::get(), Lang::En);
+}
+
+#[tokio::test]
+async fn russian_toasts_notices_and_counts() {
+    let _ru = i18n::scoped(Lang::Ru);
+    let mut app = app(store(&[]));
+    typed(&mut app, "hello");
+    key(&mut app, KeyCode::Enter);
+    assert!(screen(&mut app).contains("сначала добавьте провайдера — /providers"));
+    app.input.clear();
+    typed(&mut app, "/zzz");
+    key(&mut app, KeyCode::Enter);
+    assert!(app.toast.as_ref().is_some_and(|t| t.text == "неизвестная команда /zzz — /help"));
+    key(&mut app, KeyCode::BackTab);
+    assert!(app.toast.as_ref().is_some_and(|t| t.text.starts_with("авто-режим · выполняет безопасное")));
+    let counts = [1, 2, 5, 11, 21, 104].map(|n| i18n::plural(n, "{} tool use", "{} tool uses"));
+    assert_eq!(counts, [
+        "1 вызов инструмента",
+        "2 вызова инструментов",
+        "5 вызовов инструментов",
+        "11 вызовов инструментов",
+        "21 вызов инструмента",
+        "104 вызова инструментов"
+    ]);
+    assert_eq!(i18n::plural(3, "{} model", "{} models"), "3 модели");
+    assert_eq!(crate::text::age(3 * 3600), "3 ч назад");
+    assert_eq!(crate::front::question("edit"), "разрешить edit?");
+    run(&mut app, "/rewind");
+    let s = screen(&mut app);
+    assert!(s.contains("эта сессия") && s.contains("пока некуда откатываться"), "{s}");
+}

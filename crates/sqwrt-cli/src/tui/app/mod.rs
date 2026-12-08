@@ -7,6 +7,7 @@ mod discover;
 mod events;
 mod export;
 mod keys;
+mod lang;
 mod mention;
 mod mouse;
 mod overlays;
@@ -48,6 +49,7 @@ use super::screen::{Screen, Tab, Target};
 use crate::agent::{self, StoreResolver};
 use crate::context::{Context, Scope};
 use crate::hooks::HookRunner;
+use crate::i18n::{plural, t, tr};
 use crate::skills::Skill;
 use crate::trail::{self, Kind};
 use crate::providers::{
@@ -58,7 +60,8 @@ use crate::providers::{
 pub const APPROVAL_CHOICES: [ApprovalDecision; 3] =
     [ApprovalDecision::Approve, ApprovalDecision::ApproveForSession, ApprovalDecision::Deny];
 
-pub const COMMANDS: [(&str, &str); 23] = [
+/// The commands and what each does, in English: shown through `tr_static`.
+pub const COMMANDS: [(&str, &str); 24] = [
     ("/model", "switch model"),
     ("/effort", "how hard the model thinks (ctrl+t)"),
     ("/providers", "add and manage providers"),
@@ -81,6 +84,7 @@ pub const COMMANDS: [(&str, &str); 23] = [
     ("/tasks", "subagents at work and commands in the background"),
     ("/copy", "copy the last reply"),
     ("/export", "write the conversation to a Markdown file"),
+    ("/lang", "the language sqwrt speaks: English or Russian"),
     ("/quit", "exit"),
 ];
 
@@ -629,10 +633,10 @@ impl App {
         app.look_around();
         app.skills = crate::skills::discover(app.store.dir(), &app.cwd);
         app.agents = crate::agents::Agents::load(app.store.dir(), &app.cwd);
-        let held = [(app.hooks.untrusted(), "hooks", "/hooks"), (app.agents.untrusted(), "subagents", "/agents"), (app.mcp.untrusted(), "MCP servers", "/mcp")];
+        let held = [(app.hooks.untrusted(), t!("hooks"), "/hooks"), (app.agents.untrusted(), t!("subagents"), "/agents"), (app.mcp.untrusted(), t!("MCP servers"), "/mcp")];
         let (what, commands): (Vec<_>, Vec<_>) = held.into_iter().filter(|h| h.0).map(|(_, what, command)| (what, command)).unzip();
         if !what.is_empty() {
-            app.toast(format!("this project has {} — {} to review and turn them on", and(&what), and(&commands)), Level::Info);
+            app.toast(t!("this project has {} — {} to review and turn them on", and(&what), and(&commands)), Level::Info);
         }
         let config = app.store.load_config()?;
         app.has_providers = !config.providers.is_empty();
@@ -772,7 +776,7 @@ impl App {
         let show = !super::side::shown(self.side, self.drawn.width);
         self.side = Some(show);
         if show && !super::side::shown(self.side, self.drawn.width) {
-            self.toast("too narrow for the side panel", Level::Info);
+            self.toast(t!("too narrow for the side panel"), Level::Info);
         }
     }
 
@@ -832,6 +836,7 @@ fn and(items: &[&str]) -> String {
     match items {
         [] => String::new(),
         [one] => (*one).to_owned(),
-        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+        // Not a template: "{} and {}" would match any text with an "and" in it.
+        [rest @ .., last] => format!("{}{}{last}", rest.join(", "), t!(" and ")),
     }
 }

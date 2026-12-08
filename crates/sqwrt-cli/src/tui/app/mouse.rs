@@ -99,7 +99,7 @@ impl App {
                         if !cfg!(test) {
                             copy(&text);
                         }
-                        self.toast("copied selection to clipboard", Level::Info);
+                        self.toast(t!("copied selection to clipboard"), Level::Info);
                         self.pointer.copied = Some(text);
                     }
                 }
