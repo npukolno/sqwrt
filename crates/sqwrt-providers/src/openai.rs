@@ -16,7 +16,7 @@ pub(crate) fn body(req: &Request) -> Value {
         messages.push(json!({ "role": "system", "content": system }));
     }
 
-    for m in &req.messages {
+    for m in req.messages.iter() {
         let mut text = String::new();
         let mut reasoning = String::new();
         let mut calls = Vec::new();
@@ -226,7 +226,7 @@ mod tests {
                         is_error: false,
                     }],
                 },
-            ],
+            ].into(),
             tools: vec![ToolSpec { name: "bash".into(), description: "d".into(), input_schema: json!({}) }],
             max_tokens: 100,
             effort: Some(sqwrt_llm::Effort::Low),
@@ -267,7 +267,7 @@ mod tests {
                     role: Role::Assistant,
                     content: vec![thought("other"), ContentBlock::Text { text: "ok".into() }],
                 },
-            ],
+            ].into(),
             tools: vec![],
             max_tokens: 100,
             effort: None,
@@ -333,7 +333,7 @@ mod tests {
         let req = Request {
             model: "m".into(),
             system: None,
-            messages: vec![Message::user("look", vec![sqwrt_llm::Image { media_type: "image/png".into(), data: "AAAA".into() }]), Message::user_text("plain")],
+            messages: vec![Message::user("look", vec![sqwrt_llm::Image { media_type: "image/png".into(), data: "AAAA".into() }]), Message::user_text("plain")].into(),
             tools: vec![],
             max_tokens: 10,
             effort: None,

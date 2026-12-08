@@ -251,7 +251,7 @@ async fn provider(provider: &dyn Provider, model: &str, query: &str) -> Result<F
     let request = Request {
         model: model.to_owned(),
         system: Some(SEARCH_PROMPT.into()),
-        messages: vec![Message::user_text(query)],
+        messages: vec![Message::user_text(query)].into(),
         tools: Vec::new(),
         max_tokens: 4096,
         effort: None,

@@ -93,7 +93,7 @@ fn request(messages: Vec<Message>) -> Request {
     Request {
         model: "claude-opus-5-5-medium".into(),
         system: Some("You are sqwrt.".into()),
-        messages,
+        messages: messages.into(),
         tools: vec![ToolSpec { name: "bash".into(), description: "run a command".into(), input_schema: json!({ "type": "object" }) }],
         max_tokens: 1000,
         effort: None,

@@ -239,7 +239,7 @@ mod tests {
         Request {
             model: "claude-x".into(),
             system: None,
-            messages,
+            messages: messages.into(),
             tools: vec![],
             max_tokens: 10,
             effort: None,
@@ -395,7 +395,7 @@ mod tests {
         let req = Request {
             model: "m".into(),
             system: None,
-            messages: vec![Message::user("look", vec![sqwrt_llm::Image { media_type: "image/png".into(), data: "AAAA".into() }])],
+            messages: vec![Message::user("look", vec![sqwrt_llm::Image { media_type: "image/png".into(), data: "AAAA".into() }])].into(),
             tools: vec![],
             max_tokens: 10,
             effort: None,

@@ -108,7 +108,7 @@ fn request() -> Request {
     Request {
         model: "gpt".into(),
         system: Some("sys".into()),
-        messages: vec![Message::user_text("list files")],
+        messages: vec![Message::user_text("list files")].into(),
         tools: vec![ToolSpec { name: "bash".into(), description: "run".into(), input_schema: json!({ "type": "object" }) }],
         max_tokens: 100,
         effort: None,
@@ -154,7 +154,7 @@ async fn plan_accounts_renew_save_and_stop_at_the_limit() {
     let (pool, _) = setup(&base, &[("limited", token("a@x", "limited", "r1", far)), ("spare", token("b@x", "fresh", "r2", far))]);
     // The spare account is not sent what the limited one issued.
     let mut req = request();
-    req.messages.push(Message {
+    Arc::make_mut(&mut req.messages).push(Message {
         role: Role::Assistant,
         content: vec![
             ContentBlock::Reasoning(Reasoning { data: Some("from-limited".into()), ..thought("chatgpt/limited") }),
@@ -162,7 +162,7 @@ async fn plan_accounts_renew_save_and_stop_at_the_limit() {
             ContentBlock::Text { text: "done".into() },
         ],
     });
-    req.messages.push(Message::user_text("again"));
+    Arc::make_mut(&mut req.messages).push(Message::user_text("again"));
     let first = pool.stream(req).next().await.unwrap();
     assert!(first.is_ok(), "the spare account answers: {first:?}");
     let sent = seen.lock().unwrap().requests.last().unwrap().2.clone();

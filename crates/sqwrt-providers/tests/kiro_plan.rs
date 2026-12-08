@@ -125,7 +125,7 @@ fn request() -> Request {
     Request {
         model: "claude-sonnet-5.5".into(),
         system: Some("be brief".into()),
-        messages: vec![Message::user_text("list src")],
+        messages: vec![Message::user_text("list src")].into(),
         tools: vec![ToolSpec { name: "bash".into(), description: "run".into(), input_schema: json!({ "type": "object" }) }],
         max_tokens: 4096,
         effort: Some(sqwrt_llm::Effort::High),

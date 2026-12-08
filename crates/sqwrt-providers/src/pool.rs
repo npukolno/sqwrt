@@ -604,7 +604,7 @@ fn issued_to<'a>(req: &'a Request, issuer: &str) -> std::borrow::Cow<'a, Request
         return std::borrow::Cow::Borrowed(req);
     }
     let mut req = req.clone();
-    for m in &mut req.messages {
+    for m in Arc::make_mut(&mut req.messages) {
         m.content.retain(|b| !foreign(b));
     }
     std::borrow::Cow::Owned(req)

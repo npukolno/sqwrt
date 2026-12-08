@@ -23,7 +23,7 @@ const NAMESPACE: &str = "sqwrt";
 
 pub(crate) fn body(req: &Request, plan: bool) -> Value {
     let mut input = Vec::new();
-    for m in &req.messages {
+    for m in req.messages.iter() {
         let mut images = Vec::new();
         let mut text = String::new();
         let flush = |text: &mut String, input: &mut Vec<Value>| {
@@ -298,6 +298,8 @@ pub(crate) fn parse(resp: reqwest::Response, model: String) -> BoxStream<'static
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use sqwrt_llm::{Message, ToolSpec};
 
     use super::*;
@@ -319,7 +321,7 @@ mod tests {
                     role: Role::User,
                     content: vec![ContentBlock::ToolResult { tool_use_id: "c1".into(), content: "a.txt".into(), is_error: true }],
                 },
-            ],
+            ].into(),
             tools: vec![ToolSpec { name: "bash".into(), description: "run".into(), input_schema: json!({ "type": "object" }) }],
             max_tokens: 100,
             effort: None,
@@ -375,7 +377,7 @@ mod tests {
             })
         };
         let mut req = request();
-        req.messages[1].content.insert(0, thought("gpt", Some("enc")));
+        Arc::make_mut(&mut req.messages)[1].content.insert(0, thought("gpt", Some("enc")));
         for plan in [false, true] {
             let b = body(&req, plan);
             assert_eq!(b["include"], json!(["reasoning.encrypted_content"]));
@@ -389,8 +391,8 @@ mod tests {
         }
 
         // Another model's reasoning, or one with nothing to decrypt, stays out.
-        req.messages[1].content[0] = thought("other", Some("enc"));
-        req.messages[1].content.insert(0, thought("gpt", None));
+        Arc::make_mut(&mut req.messages)[1].content[0] = thought("other", Some("enc"));
+        Arc::make_mut(&mut req.messages)[1].content.insert(0, thought("gpt", None));
         let b = body(&req, false);
         assert!(b["input"].as_array().unwrap().iter().all(|i| i["type"] != "reasoning"));
     }
@@ -432,7 +434,7 @@ mod tests {
 
     #[test]
     fn images_join_their_user_message() {
-        let req = Request { messages: vec![Message::user("look", vec![sqwrt_llm::Image { media_type: "image/png".into(), data: "AAAA".into() }])], ..request() };
+        let req = Request { messages: vec![Message::user("look", vec![sqwrt_llm::Image { media_type: "image/png".into(), data: "AAAA".into() }])].into(), ..request() };
         let b = body(&req, true);
         let content = &b["input"][0]["content"];
         assert_eq!((content[0]["type"].as_str(), content[1]["type"].as_str()), (Some("input_text"), Some("input_image")));

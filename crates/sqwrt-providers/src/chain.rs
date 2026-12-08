@@ -133,7 +133,7 @@ mod tests {
     }
 
     fn request() -> Request {
-        Request { model: "chain".into(), system: None, messages: vec![], tools: vec![], max_tokens: 10, effort: None, cache_key: None, web_search: false }
+        Request { model: "chain".into(), system: None, messages: vec![].into(), tools: vec![], max_tokens: 10, effort: None, cache_key: None, web_search: false }
     }
 
     async fn run(chain: &Chain) -> Vec<Result<StreamEvent, String>> {
