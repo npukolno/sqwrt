@@ -1119,11 +1119,9 @@ fn merge_user(into: &mut Value, extra: Value) {
     let (a, b) = (&mut into["userInputMessage"], &extra["userInputMessage"]);
     let joined = format!("{}\n{}", a["content"].as_str().unwrap_or_default(), b["content"].as_str().unwrap_or_default());
     a["content"] = joined.trim().into();
-    for (from, to) in [("images", "images")] {
-        if let Some(more) = b[from].as_array() {
-            let list = a[to].as_array().cloned().unwrap_or_default();
-            a[to] = [list, more.clone()].concat().into();
-        }
+    if let Some(more) = b["images"].as_array() {
+        let list = a["images"].as_array().cloned().unwrap_or_default();
+        a["images"] = [list, more.clone()].concat().into();
     }
     if let Some(more) = b["userInputMessageContext"]["toolResults"].as_array() {
         let list = a["userInputMessageContext"]["toolResults"].as_array().cloned().unwrap_or_default();
