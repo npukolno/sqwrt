@@ -271,17 +271,18 @@ fn subagent(
     model: String,
     cwd: &std::path::Path,
 ) -> Result<Agent, String> {
-    let (provider, model, window, effort) = match &def.model {
+    let (provider, model, window, effort, vision) = match &def.model {
         Some(m) => {
             let (p, id) = resolver.resolve(m)?;
-            (p, id, resolver.context_window(m), resolver.effort(m))
+            (p, id, resolver.context_window(m), resolver.effort(m), resolver.vision(m))
         }
-        // The task tool hands over the parent's effort.
-        None => (provider, model, None, None),
+        // The task tool hands over the parent's effort, window and eyes.
+        None => (provider, model, None, None, None),
     };
     let mut agent = assemble(resolver, shared, provider, model, cwd, Some(def));
     agent.context_window = window;
     agent.effort = effort;
+    agent.vision = vision;
     // Only what it spends is kept, under the session it works for.
     agent.journal = Some(Arc::new(sessions(&resolver.store, cwd)));
     Ok(agent)
