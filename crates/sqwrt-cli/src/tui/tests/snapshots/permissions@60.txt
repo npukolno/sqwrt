@@ -1,0 +1,24 @@
+
+  ╭ permissions ──────────────────────────────────── esc ╮
+  │                                                      │
+  │  Rules   Sandbox                                     │
+  │                                                      │
+  │                                                      │
+  │  this project · 3                                    │
+  │  › allow  bash(npm test *)                           │
+  │    allow  edit(src/**)                               │
+  │    ask    bash(git push *)                           │
+  │                                                      │
+  │  all projects · 3                                    │
+  │    allow  web_fetch(domain:docs.rs)                  │
+  │    allow  mcp__github__*                             │
+  │    ↓ 2 more                                          │
+  │  commands that start with npm test                   │
+  │  runs without asking · plan mode still runs only     │
+  │  what reads                                          │
+  │                                                      │
+  │  deny wins over ask, ask over allow · kept in sett…  │
+ ╭│  d delete · m allow · ask · deny                     │╮
+ ││                                                      ││
+ ╰╰──────────────────────────────────────────────────────╯╯
+  /help · shift+tab mode                         or/claude

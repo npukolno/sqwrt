@@ -12,6 +12,7 @@ mod lang;
 mod mention;
 mod mouse;
 mod overlays;
+mod permissions;
 mod providers;
 mod screens;
 mod session;
@@ -70,7 +71,7 @@ pub enum Choice {
 }
 
 /// The commands and what each does, in English: shown through `tr_static`.
-pub const COMMANDS: [(&str, &str); 24] = [
+pub const COMMANDS: [(&str, &str); 25] = [
     ("/model", "switch model"),
     ("/effort", "how hard the model thinks (ctrl+t)"),
     ("/providers", "add and manage providers"),
@@ -86,6 +87,7 @@ pub const COMMANDS: [(&str, &str); 24] = [
     ("/mcp", "MCP servers and their tools"),
     ("/hooks", "commands run at points of the agent loop"),
     ("/discover", "find skills and MCP servers, and install them"),
+    ("/permissions", "what calls may do without asking, and the sandbox"),
     ("/rewind", "go back to before a prompt: conversation, files or both"),
     ("/usage", "what your signed-in plans have used of their limits"),
     ("/stats", "prompts by day across every folder's sessions"),

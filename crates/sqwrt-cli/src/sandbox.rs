@@ -76,6 +76,9 @@ pub fn lsp(home: &Path) -> bool {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Off {
     Disabled,
+    /// This system has no sandbox sqwrt can use (only Linux has one yet).
+    System,
+    /// It has one, but it cannot start here: why.
     Unsupported(String),
 }
 
@@ -125,7 +128,7 @@ pub fn setup(home: &Path, cwd: &Path) -> Result<Sandbox, Off> {
         return Err(Off::Disabled);
     }
     if cfg!(not(target_os = "linux")) {
-        return Err(Off::Unsupported(format!("there is no sandbox on {} yet", std::env::consts::OS)));
+        return Err(Off::System);
     }
     let program = std::env::current_exe().map_err(|e| Off::Unsupported(e.to_string()))?;
     let root = cwd.ancestors().find(|d| d.join(".git").exists()).unwrap_or(cwd);

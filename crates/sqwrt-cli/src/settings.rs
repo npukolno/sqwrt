@@ -149,6 +149,12 @@ pub fn load(home: &Path) -> Result<Settings, Broken> {
     }
 }
 
+/// The file as it is now, or why it cannot be used: no earlier version
+/// stands in. What a screen that changes it shows.
+pub fn read(home: &Path) -> Result<Settings, Broken> {
+    parse(&path(home))
+}
+
 /// Checked once at the start: sqwrt does not run on a file it cannot read.
 pub fn check(home: &Path) -> Result<Settings, Broken> {
     let settings = parse(&path(home))?;
@@ -226,7 +232,6 @@ pub fn add_rules(home: &Path, project: Option<&Path>, list: List, rules: &[Strin
 }
 
 /// Take `rule` out of a list; whether it was there.
-#[allow(dead_code, reason = "the /permissions screen removes rules with it")]
 pub fn remove_rule(home: &Path, project: Option<&Path>, list: List, rule: &str) -> anyhow::Result<bool> {
     let mut found = false;
     update(home, |root| {
@@ -236,6 +241,59 @@ pub fn remove_rule(home: &Path, project: Option<&Path>, list: List, rule: &str) 
         found = listed.len() != before;
     })?;
     Ok(found)
+}
+
+/// Move `rule` from one list to another, the project's (by its root) or
+/// every project's, in one change: it is never in neither.
+pub fn move_rule(home: &Path, rule: &str, from: (Option<&Path>, List), to: (Option<&Path>, List)) -> anyhow::Result<()> {
+    update(home, |root| {
+        list_at(root, from.0, from.1).retain(|r| r.as_str() != Some(rule));
+        let listed = list_at(root, to.0, to.1);
+        if !listed.iter().any(|r| r.as_str() == Some(rule)) {
+            listed.push(rule.into());
+        }
+    })
+}
+
+/// Add `value` to the array at `keys`, such as `["sandbox", "writable"]`,
+/// unless it is there.
+pub fn add_to(home: &Path, keys: &[&str], value: &str) -> anyhow::Result<()> {
+    update(home, |root| {
+        let listed = array_at(root, keys);
+        if !listed.iter().any(|v| v.as_str() == Some(value)) {
+            listed.push(value.into());
+        }
+    })
+}
+
+/// Take `value` out of the array at `keys`; whether it was there.
+pub fn remove_from(home: &Path, keys: &[&str], value: &str) -> anyhow::Result<bool> {
+    let mut found = false;
+    update(home, |root| {
+        let listed = array_at(root, keys);
+        let before = listed.len();
+        listed.retain(|v| v.as_str() != Some(value));
+        found = listed.len() != before;
+    })?;
+    Ok(found)
+}
+
+/// Set the switch at `keys`, such as `["sandbox", "network"]`.
+pub fn set(home: &Path, keys: &[&str], on: bool) -> anyhow::Result<()> {
+    let (last, at) = keys.split_last().expect("a setting has a name");
+    update(home, |root| {
+        object(root, at).insert(last.to_string(), on.into());
+    })
+}
+
+/// The array at `keys` under `root`, made when it is not there.
+fn array_at<'a>(root: &'a mut Map<String, Value>, keys: &[&str]) -> &'a mut Vec<Value> {
+    let (last, at) = keys.split_last().expect("an array has a name");
+    let slot = object(root, at).entry(last.to_string()).or_insert_with(|| Value::Array(Vec::new()));
+    if !slot.is_array() {
+        *slot = Value::Array(Vec::new());
+    }
+    slot.as_array_mut().expect("made an array above")
 }
 
 /// The array of a list's rules in the file, made when it is not there.
@@ -290,7 +348,6 @@ pub fn update(home: &Path, change: impl FnOnce(&mut Map<String, Value>)) -> anyh
 
 /// The object at `keys` under `root`, made when it is not there (or is
 /// not an object).
-#[cfg_attr(not(test), allow(dead_code))] // for settings below the top level; only `/lang` writes one so far, at the top
 pub fn object<'a>(root: &'a mut Map<String, Value>, keys: &[&str]) -> &'a mut Map<String, Value> {
     let mut at = root;
     for key in keys {
@@ -383,6 +440,32 @@ mod tests {
         // Writing a bad rule by hand into the file is refused by the next change too.
         std::fs::write(path(&home), r#"{ "permissions": { "allow": ["bash("] } }"#).unwrap();
         assert!(add_rules(&home, None, List::Allow, &["bash".into()]).is_err());
+    }
+
+    #[test]
+    fn rules_move_between_lists_and_places_and_switches_and_lists_change() {
+        let home = home("move");
+        let app = Path::new("/work/app");
+        add_rules(&home, Some(app), List::Allow, &["bash(make *)".into()]).unwrap();
+        move_rule(&home, "bash(make *)", (Some(app), List::Allow), (Some(app), List::Ask)).unwrap();
+        move_rule(&home, "bash(make *)", (Some(app), List::Ask), (None, List::Ask)).unwrap();
+        let p = load(&home).unwrap().permissions;
+        assert_eq!((p.ask, p.projects["/work/app"].allow.len(), p.projects["/work/app"].ask.len()), (vec!["bash(make *)".to_owned()], 0, 0));
+
+        set(&home, &["sandbox", "network"], false).unwrap();
+        set(&home, &["lsp", "enabled"], false).unwrap();
+        add_to(&home, &["sandbox", "writable"], "~/notes").unwrap();
+        add_to(&home, &["sandbox", "writable"], "~/notes").unwrap();
+        add_to(&home, &["sandbox", "mcp", "unconfined"], "browser").unwrap();
+        let s = load(&home).unwrap();
+        assert_eq!((s.sandbox.network, s.lsp.enabled, s.sandbox.writable.as_slice()), (false, false, &["~/notes".to_owned()][..]), "once");
+        assert_eq!(s.sandbox.mcp.unconfined, ["browser"]);
+        assert!(remove_from(&home, &["sandbox", "mcp", "unconfined"], "browser").unwrap());
+        assert!(!remove_from(&home, &["sandbox", "mcp", "unconfined"], "browser").unwrap());
+        assert!(read(&home).unwrap().sandbox.mcp.unconfined.is_empty());
+        std::fs::write(path(&home), "{ oops").unwrap();
+        assert!(read(&home).is_err() && load(&home).is_ok(), "read has no older version to fall back on");
+        assert!(set(&home, &["sandbox", "enabled"], false).is_err());
     }
 
     fn texts_after(home: &Path, root: &Path) -> Vec<String> {

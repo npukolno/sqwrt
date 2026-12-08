@@ -1,0 +1,40 @@
+                                                                                                           ╭──────────────────────────────╮
+      ▄██▄       ▄█▀▀▀▀ ▄█▀▀█▄ ██   ██ ██▀▀█▄ ▀▀██▀▀                                                       │ new session                  │
+    ▄██████▄      ▀▀▀█▄ ██  ██ ██ █ ██ ██▀██    ██                                                         │ started just now             │
+    ▀██████▀     ▄▄▄▄█▀ ▀█▄▀█▄ ▀██▀██▀ ██  ██   ██    vX.Y.Z                                               │                              │
+                                                                                                           │ Context                      │
+  or/claude · /tmp/sqwrt-snapshots/permissions-empty/project                                               │ nothing sent yet             │
+  /help for commands · ctrl+k goes anywhere                                                                │                              │
+                                  ╭ permissions ──────────────────────────────────────────────────── esc ╮ │                              │
+                                  │                                                                      │ │                              │
+                                  │  Rules   Sandbox                                                     │ │                              │
+                                  │                                                                      │ │                              │
+                                  │                                                                      │ │                              │
+                                  │  this project                                                        │ │                              │
+                                  │    none yet — a adds one, and “always” on a question keeps its       │ │                              │
+                                  │    rules here                                                        │ │                              │
+                                  │                                                                      │ │                              │
+                                  │  all projects                                                        │ │                              │
+                                  │    none — p moves a rule of this project here                        │ │                              │
+                                  │                                                                      │ │                              │
+                                  │  this session                                                        │ │                              │
+                                  │    none — “this session only” on a question adds them; they end      │ │                              │
+                                  │    with the session                                                  │ │                              │
+                                  │                                                                      │ │                              │
+                                  │                                                                      │ │                              │
+                                  │                                                                      │ │                              │
+                                  │                                                                      │ │                              │
+                                  │                                                                      │ │                              │
+                                  │                                                                      │ │                              │
+                                  │                                                                      │ │                              │
+                                  │  deny wins over ask, ask over allow · kept in settings.json, out o…  │ │                              │
+                                  │  a add a rule · f filter · ← → tabs · esc close                      │ │                              │
+                                  │                                                                      │ │                              │
+                                  ╰──────────────────────────────────────────────────────────────────────╯ │                              │
+                                                                                                           │                              │
+                                                                                                           │                              │
+                                                                                                           │                              │
+ ╭───────────────────────────────────────────────────────────────────────────────────────────────────────╮ │                              │
+ │ › ask anything  ·  / for commands                                                                     │ │                              │
+ ╰───────────────────────────────────────────────────────────────────────────────────────────────────────╯ ╰──────────────────────────────╯
+  /help · shift+tab mode                                                                                                         or/claude

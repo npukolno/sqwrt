@@ -18,6 +18,7 @@ use super::memo::Memo;
 use super::popup::{Body, cut, dim, item, marker};
 use super::theme::{self, *};
 use crate::context::Scope;
+use sqwrt_core::List as Rules;
 use crate::i18n::{t, tr_static};
 use crate::market;
 use crate::sessions::{Activity, Summary};
@@ -38,6 +39,9 @@ pub enum Kind {
     Tasks,
     /// What the plans have used, and what was done: `/usage`, `/stats`.
     Usage,
+    /// What calls may do without asking, and where commands run:
+    /// `/permissions`, `/sandbox`.
+    Permissions,
     Help,
 }
 
@@ -54,6 +58,8 @@ pub enum Tab {
     Shells,
     Limits,
     Activity,
+    Rules,
+    Sandbox,
     Commands,
     Keys,
 }
@@ -66,6 +72,7 @@ impl Kind {
             Kind::Past => "resume",
             Kind::Tasks => "tasks",
             Kind::Usage => "usage",
+            Kind::Permissions => "permissions",
             Kind::Help => "help",
         })
     }
@@ -76,6 +83,7 @@ impl Kind {
             Kind::Past => &[Tab::History, Tab::Memory],
             Kind::Tasks => &[Tab::Subagents, Tab::Shells],
             Kind::Usage => &[Tab::Limits, Tab::Activity],
+            Kind::Permissions => &[Tab::Rules, Tab::Sandbox],
             Kind::Help => &[Tab::Commands, Tab::Keys],
         }
     }
@@ -96,6 +104,8 @@ impl Tab {
             Tab::Shells => "Shells",
             Tab::Limits => "Limits",
             Tab::Activity => "Activity",
+            Tab::Rules => "Rules",
+            Tab::Sandbox => "Sandbox",
             Tab::Commands => "Commands",
             Tab::Keys => "Keys",
         })
@@ -137,6 +147,77 @@ pub enum Target {
     Folder(usize),
     /// A model the sessions spent on, by index in `Activity::models`.
     Spend(usize),
+    /// A permission rule: where it holds, its list, as it is written.
+    Rule(Reach, Rules, String),
+    /// A setting of the sandbox's that is on or off.
+    Toggle(Toggle),
+    /// One of a sandbox list's entries, as it is written.
+    Entry(Paths, String),
+    /// The row that adds to a sandbox list.
+    AddTo(Paths),
+}
+
+/// Where a rule holds.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Reach {
+    /// The project's own, under `permissions.projects`.
+    Project,
+    /// Every project's.
+    All,
+    /// What "this session only" allowed: gone with the session.
+    Session,
+}
+
+/// The sandbox's switches.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Toggle {
+    /// `sandbox.enabled`: commands run confined.
+    Sandbox,
+    /// `sandbox.network`: they may connect out.
+    Network,
+    /// `sandbox.mcp.enabled`: MCP servers run confined.
+    Mcp,
+    /// `lsp.enabled`: language servers check what is written.
+    Lsp,
+}
+
+/// The sandbox's lists.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Paths {
+    /// `sandbox.writable`: more places commands may write.
+    Writable,
+    /// `sandbox.mcp.unconfined`: servers, by name, left out of the sandbox.
+    Unconfined,
+    /// `sandbox.mcp.hidden`: more places MCP servers may not read.
+    Hidden,
+}
+
+impl Paths {
+    /// Where it is in settings.json.
+    pub fn keys(self) -> &'static [&'static str] {
+        match self {
+            Paths::Writable => &["sandbox", "writable"],
+            Paths::Unconfined => &["sandbox", "mcp", "unconfined"],
+            Paths::Hidden => &["sandbox", "mcp", "hidden"],
+        }
+    }
+}
+
+/// A line being written on a screen, and what it is for.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Edit {
+    /// A rule, for the list and the place it goes to.
+    Rule { list: Rules, reach: Reach },
+    /// An entry of a sandbox list.
+    Entry(Paths),
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct Editing {
+    pub edit: Edit,
+    pub text: String,
+    /// Why what is written cannot be kept, said under it.
+    pub error: Option<String>,
 }
 
 impl Target {
@@ -156,6 +237,11 @@ impl Target {
             Target::Task(_) => Place::Task,
             Target::Shell(_) => Place::Shell,
             Target::Limit(..) => Place::Limit,
+            Target::Rule(Reach::Session, ..) => return None,
+            Target::Rule(..) => Place::Rule,
+            Target::Toggle(_) => Place::Toggle,
+            Target::Entry(..) => Place::Entry,
+            Target::AddTo(_) => Place::AddTo,
             Target::Instructions | Target::Key | Target::Folder(_) | Target::Spend(_) => return None,
         })
     }
@@ -340,6 +426,8 @@ pub struct Screen {
     /// The width the popup last drew the page at, so that keys ask for the
     /// page that is on screen.
     pub width: Scroll<usize>,
+    /// A line being written in place of the filter: a rule, a folder.
+    pub editing: Option<Box<Editing>>,
 }
 
 /// All that a page is made from beside what the app holds, which
@@ -402,6 +490,7 @@ impl Screen {
             activity: None,
             page: Memo::default(),
             width: Scroll::default(),
+            editing: None,
         }
         .arrived()
     }
@@ -446,13 +535,19 @@ impl Screen {
 
     /// The places the next key is looked up in, the row's own first.
     pub fn places(&self, target: Option<&Target>) -> Vec<Place> {
+        match self.editing.as_ref().map(|e| &e.edit) {
+            Some(Edit::Rule { .. }) => return vec![Place::EditRule, Place::Edit],
+            Some(Edit::Entry(_)) => return vec![Place::Edit],
+            None => {}
+        }
         if self.current() == Tab::Discover && self.discover.looking.is_some() {
             return vec![Place::Offer];
         }
         if self.list().filtering {
             return if self.current() == Tab::Discover { vec![Place::Search, Place::Filter] } else { vec![Place::Filter] };
         }
-        target.and_then(Target::place).into_iter().chain([Place::List]).collect()
+        let tab = (self.current() == Tab::Rules).then_some(Place::Rules);
+        target.and_then(Target::place).into_iter().chain(tab).chain([Place::List]).collect()
     }
 }
 
@@ -483,7 +578,19 @@ pub fn body(s: &Screen, page: &Page, counts: &[Option<usize>], width: usize, hei
     }
     b.line(Line::from(bar));
 
-    if list.filtering {
+    if let Some(e) = &s.editing {
+        // What is written takes the filter's line, and why it cannot be
+        // kept the line under it.
+        let label = format!("{} › ", super::permissions::editing_label(&e.edit));
+        let room = width.saturating_sub(label.width() + 1);
+        let text = super::popup::cut_start(&e.text, room);
+        b.cursor = Some(((label.width() + text.width()) as u16, 1));
+        b.line(Line::from(vec![Span::styled(label, theme::fg(ACCENT)), Span::raw(text)]));
+        match &e.error {
+            Some(why) => b.line(Line::from(Span::styled(cut(why, width), theme::fg(ERR)))),
+            None => b.blank(),
+        }
+    } else if list.filtering {
         b.cursor = Some((2 + list.query.width() as u16, 1));
         b.line(Line::from(vec![Span::styled("/ ", theme::fg(ACCENT)), Span::raw(list.query.clone())]));
     } else if list.query.is_empty() {
@@ -491,7 +598,9 @@ pub fn body(s: &Screen, page: &Page, counts: &[Option<usize>], width: usize, hei
     } else {
         b.line(Line::from(vec![dim("/ "), Span::raw(list.query.clone())]));
     }
-    b.blank();
+    if s.editing.is_none() {
+        b.blank();
+    }
 
     if let Some((lines, place)) = &page.cover {
         let room = height.saturating_sub(b.lines.len() + 2);
@@ -530,7 +639,8 @@ pub fn body(s: &Screen, page: &Page, counts: &[Option<usize>], width: usize, hei
     }
     let selected = page.target(list.selected);
     let hint = if list.confirm {
-        Span::styled(t!("press d again to forget it"), theme::fg(ERR))
+        let again = if s.kind == Kind::Permissions { t!("press d again to delete it") } else { t!("press d again to forget it") };
+        Span::styled(again, theme::fg(ERR))
     } else {
         dim(keymap::hint(&s.places(selected), width))
     };

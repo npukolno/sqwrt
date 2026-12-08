@@ -93,6 +93,21 @@ pub struct Rule {
     pattern: Pattern,
 }
 
+/// What a rule picks out of its tool's calls.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Matches<'a> {
+    /// Every call.
+    Every,
+    /// Commands like this glob, its spaces squashed: `npm test *`.
+    Command(&'a str),
+    /// Files whose path matches this glob.
+    Path(&'a str),
+    /// Fetches from this host and its subdomains.
+    Domain(&'a str),
+    /// Fetches of addresses like this glob.
+    Url(&'a str),
+}
+
 #[derive(Debug, Clone)]
 enum Pattern {
     /// Every call of the tool.
@@ -168,6 +183,17 @@ impl Rule {
     /// The tool it is about, by sqwrt's name; may hold a `*`.
     pub fn tool(&self) -> &str {
         &self.tool
+    }
+
+    /// What it picks out of the tool's calls, for saying it in words.
+    pub fn matches(&self) -> Matches<'_> {
+        match &self.pattern {
+            Pattern::Any => Matches::Every,
+            Pattern::Command(p) => Matches::Command(p),
+            Pattern::Path { glob, .. } => Matches::Path(glob.glob().glob()),
+            Pattern::Domain(d) => Matches::Domain(d),
+            Pattern::Url(u) => Matches::Url(u),
+        }
     }
 
     fn names(&self, tool: &str) -> bool {
@@ -581,17 +607,12 @@ mod tests {
             let e = Rule::parse(text).unwrap_err();
             assert!(e.starts_with(&format!("`{text}`: ")) && e.contains(why), "{text}: {e}");
         }
-        assert_eq!(rule("Bash(npm test:*)").pattern_text(), Some("npm test *"));
+        assert_eq!(rule("Bash(npm test:*)").matches(), Matches::Command("npm test *"));
+        assert_eq!(rule("mcp__github__*").matches(), Matches::Every);
+        assert_eq!(rule("edit(./src/**)").matches(), Matches::Path("src/**"));
+        assert_eq!(rule("WebFetch(domain:*.Docs.rs)").matches(), Matches::Domain("docs.rs"));
+        assert_eq!(rule("web_fetch(https://docs.rs/*)").matches(), Matches::Url("https://docs.rs/*"));
         assert!(Rules::parse(&["bash".into()], &[], &["bash(".into()]).unwrap_err().contains("`bash(`"));
-    }
-
-    impl Rule {
-        fn pattern_text(&self) -> Option<&str> {
-            match &self.pattern {
-                Pattern::Command(p) => Some(p),
-                _ => None,
-            }
-        }
     }
 
     #[test]

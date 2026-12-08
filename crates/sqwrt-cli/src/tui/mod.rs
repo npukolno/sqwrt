@@ -8,6 +8,7 @@ mod keymap;
 mod markdown;
 mod mascot;
 mod memo;
+mod permissions;
 mod pictures;
 mod popup;
 mod screen;

@@ -5,23 +5,23 @@
          │  Commands   Keys                                                     │
   or/clau│                                                                      │
   /help f│                                                                      │
-         │  › /model      switch model                                          │
-         │    /effort     how hard the model thinks (ctrl+t)                    │
-         │    /providers  add and manage providers                              │
-         │    /resume     pick up a past session from this folder               │
-         │    /new        start a fresh session                                 │
-         │    /compact    summarize the conversation to free context            │
-         │    /expand     show full tool output (ctrl+o)                        │
-         │    /help       keys and commands                                     │
-         │    /memory     instructions and remembered facts                     │
-         │    /trail      files the agent worked with and what failed           │
-         │    /skills     skills this folder can use                            │
-         │    /agents     subagents the model can hand work to                  │
-         │    /mcp        MCP servers and their tools                           │
-         │    /hooks      commands run at points of the agent loop              │
-         │    /discover   find skills and MCP servers, and install them         │
-         │    /rewind     go back to before a prompt: conversation, files or …  │
-         │    ↓ 8 more                                                          │
+         │  › /model        switch model                                        │
+         │    /effort       how hard the model thinks (ctrl+t)                  │
+         │    /providers    add and manage providers                            │
+         │    /resume       pick up a past session from this folder             │
+         │    /new          start a fresh session                               │
+         │    /compact      summarize the conversation to free context          │
+         │    /expand       show full tool output (ctrl+o)                      │
+         │    /help         keys and commands                                   │
+         │    /memory       instructions and remembered facts                   │
+         │    /trail        files the agent worked with and what failed         │
+         │    /skills       skills this folder can use                          │
+         │    /agents       subagents the model can hand work to                │
+         │    /mcp          MCP servers and their tools                         │
+         │    /hooks        commands run at points of the agent loop            │
+         │    /discover     find skills and MCP servers, and install them       │
+         │    /permissions  what calls may do without asking, and the sandbox   │
+         │    ↓ 9 more                                                          │
          │  a unique beginning is enough: /mo is /model                         │
          │  enter run · f filter · ← → tabs · esc close                         │
  ╭───────│                                                                      │───────╮

@@ -1,0 +1,40 @@
+                                                                                                           ╭──────────────────────────────╮
+      ▄██▄       ▄█▀▀▀▀ ▄█▀▀█▄ ██   ██ ██▀▀█▄ ▀▀██▀▀                                                       │ new session                  │
+    ▄██████▄      ▀▀▀█▄ ██  ██ ██ █ ██ ██▀██    ██                                                         │ started just now             │
+    ▀██████▀     ▄▄▄▄█▀ ▀█▄▀█▄ ▀██▀██▀ ██  ██   ██    vX.Y.Z                                               │                              │
+                                                                                                           │ Context                      │
+  or/claude · /tmp/sqwrt-snapshots/permissions/project                                                     │ nothing sent yet             │
+  /help for commands · ctrl+k goes anywhere                                                                │                              │
+                                  ╭ permissions ──────────────────────────────────────────────────── esc ╮ │                              │
+                                  │                                                                      │ │                              │
+                                  │  Rules   Sandbox                                                     │ │                              │
+                                  │  ask · this project › bash(cargo                                     │ │                              │
+                                  │  `bash(cargo`: the pattern must end with `)`                         │ │                              │
+                                  │  this project · 3                                                    │ │                              │
+                                  │    allow  bash(npm test *)                                           │ │                              │
+                                  │    allow  edit(src/**)                                               │ │                              │
+                                  │  › ask    bash(git push *)                                           │ │                              │
+                                  │                                                                      │ │                              │
+                                  │  all projects · 3                                                    │ │                              │
+                                  │    allow  web_fetch(domain:docs.rs)                                  │ │                              │
+                                  │    allow  mcp__github__*                                             │ │                              │
+                                  │    deny   bash(rm -rf *)                                             │ │                              │
+                                  │                                                                      │ │                              │
+                                  │  this session · 1                                                    │ │                              │
+                                  │    allow  web_search                                                 │ │                              │
+                                  │                                                                      │ │                              │
+                                  │                                                                      │ │                              │
+                                  │  commands that start with git push                                   │ │                              │
+                                  │  asks every time, in auto mode too                                   │ │                              │
+                                  │                                                                      │ │                              │
+                                  │  deny wins over ask, ask over allow · kept in settings.json, out o…  │ │                              │
+                                  │  tab allow · ask · deny · shift+tab this project · all projects      │ │                              │
+                                  │                                                                      │ │                              │
+                                  ╰──────────────────────────────────────────────────────────────────────╯ │                              │
+                                                                                                           │                              │
+                                                                                                           │                              │
+                                                                                                           │                              │
+ ╭───────────────────────────────────────────────────────────────────────────────────────────────────────╮ │                              │
+ │ › ask anything  ·  / for commands                                                                     │ │                              │
+ ╰───────────────────────────────────────────────────────────────────────────────────────────────────────╯ ╰──────────────────────────────╯
+  /help · shift+tab mode                                                                                                         or/claude

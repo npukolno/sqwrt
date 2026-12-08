@@ -426,7 +426,7 @@ fn entry_lines(
             let sandbox = match &app.sandbox {
                 Ok(_) => t!(" · sandboxed"),
                 Err(crate::sandbox::Off::Disabled) => "",
-                Err(crate::sandbox::Off::Unsupported(_)) => t!(" · no sandbox on this system"),
+                Err(crate::sandbox::Off::System | crate::sandbox::Off::Unsupported(_)) => t!(" · no sandbox on this system"),
             };
             add(Line::from(Span::styled(format!(" {model} · {}{sandbox}", popup::home_relative(&app.cwd)), theme::fg(MUTED))), 1);
             // Until something is asked: where the folder stands, what is

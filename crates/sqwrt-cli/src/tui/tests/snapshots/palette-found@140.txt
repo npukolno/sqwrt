@@ -11,13 +11,13 @@
                                                                                                            │                              │
                                                                                                            │                              │
                                                                                                            │                              │
-                                                                                                           │                              │
                                   ╭ go to ────────────────────────────────────────────────────────── esc ╮ │                              │
                                   │                                                                      │ │                              │
                                   │  mo                                                                  │ │                              │
                                   │                                                                      │ │                              │
                                   │  › /model  switch model                                     command  │ │                              │
                                   │    /memory  instructions and remembered facts               command  │ │                              │
+                                  │    /permissions  what calls may do without asking, and th…  command  │ │                              │
                                   │    /effort  how hard the model thinks (ctrl+t)              command  │ │                              │
                                   │    /agents  subagents the model can hand work to            command  │ │                              │
                                   │                                                                      │ │                              │

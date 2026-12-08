@@ -45,6 +45,9 @@ impl App {
                         (find.at, find.jump) = (0, true);
                     }
                 }
+                Some(Overlay::Screen(s)) if s.editing.is_some() => {
+                    self.paste_into_edit(&text);
+                }
                 Some(Overlay::Screen(s)) => {
                     let list = s.list_mut();
                     if list.filtering {
@@ -313,6 +316,10 @@ impl App {
         let (cmd, arg) = line.split_once(' ').map_or((line, ""), |(c, a)| (c, a.trim()));
         // What it was called before, for fingers that remember.
         let cmd = if cmd == "/clear" { "/new" } else { cmd };
+        // The sandbox is a tab of /permissions.
+        if cmd == "/sandbox" {
+            return self.open_screen(Tab::Sandbox, |_| true);
+        }
         // Built-ins and skills, by full name or a unique prefix: `/mo` → `/model`.
         let names: Vec<String> =
             COMMANDS.iter().map(|(c, _)| c.to_string()).chain(self.skills.iter().map(|s| format!("/{}", s.name))).collect();
@@ -354,6 +361,7 @@ impl App {
             "/agents" => self.open_screen(Tab::Agents, |_| true),
             "/hooks" => self.open_screen(Tab::Hooks, |_| true),
             "/discover" => self.open_screen(Tab::Discover, |_| true),
+            "/permissions" => self.open_screen(Tab::Rules, |_| true),
             "/quit" => self.quit = true,
             _ => {}
         }

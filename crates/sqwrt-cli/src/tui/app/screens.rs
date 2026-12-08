@@ -34,7 +34,8 @@ impl App {
 
     /// Open the screen that has `tab`, on the first row `first` picks.
     pub(super) fn open_screen(&mut self, tab: Tab, first: impl Fn(&Target) -> bool) {
-        let kind = [ScreenKind::Extensions, ScreenKind::Past, ScreenKind::Tasks, ScreenKind::Usage, ScreenKind::Help].into_iter().find(|k| k.tabs().contains(&tab)).expect("every tab is on a screen");
+        let kind = [ScreenKind::Extensions, ScreenKind::Past, ScreenKind::Tasks, ScreenKind::Usage, ScreenKind::Permissions, ScreenKind::Help]
+            .into_iter().find(|k| k.tabs().contains(&tab)).expect("every tab is on a screen");
         let mut screen = Screen::new(kind, tab);
         match kind {
             ScreenKind::Extensions => {
@@ -49,7 +50,7 @@ impl App {
                 self.ask_usage(false);
                 self.count_activity();
             }
-            ScreenKind::Tasks | ScreenKind::Help => {}
+            ScreenKind::Tasks | ScreenKind::Permissions | ScreenKind::Help => {}
         }
         if let Some(i) = tabs::page(self, &screen, 0).rows().position(|r| first(&r.target)) {
             screen.list_mut().selected = i;
@@ -65,6 +66,9 @@ impl App {
     }
 
     pub(super) fn on_screen_key(&mut self, key: KeyEvent) {
+        if matches!(&self.overlay, Some(Overlay::Screen(s)) if s.editing.is_some()) {
+            return self.on_edit_key(key);
+        }
         let (count, target) = self.screen_rows();
         let Some(Overlay::Screen(s)) = &mut self.overlay else { return };
         let action = keymap::action(&s.places(target.as_ref()), key);
@@ -109,6 +113,8 @@ impl App {
                 list.refilter();
             }
             Some(Action::Back) => self.overlay = None,
+            // Adding needs no row: the list may be empty.
+            Some(Action::Add) => self.start_adding(target.as_ref()),
             Some(action) => {
                 if let Some(target) = target {
                     self.act(action, target);
@@ -159,7 +165,9 @@ impl App {
             Target::Skill(_) | Target::Session(_) | Target::Mark(_) | Target::Command(_) | Target::Found(_) | Target::Task(_) | Target::Limit(..) => {
                 Action::Open
             }
-            Target::Fact(..) | Target::File(_) | Target::DeadEnd(..) if was == row => Action::Forget,
+            Target::Fact(..) | Target::File(_) | Target::DeadEnd(..) | Target::Rule(..) | Target::Entry(..) if was == row => Action::Forget,
+            Target::Toggle(_) => Action::Switch,
+            Target::AddTo(_) => return self.start_adding(Some(&target)),
             _ => return,
         };
         self.act(action, target);
@@ -198,6 +206,10 @@ impl App {
             (Action::Kill, Target::Shell(id)) => self.kill_shell(id),
             (Action::Open, Target::Limit(account, _)) => self.open_usage_page(account),
             (Action::Refresh, Target::Limit(..)) => self.ask_usage(true),
+            (Action::Forget, target @ (Target::Rule(..) | Target::Entry(..))) => self.delete_setting(target),
+            (Action::MoveList, target @ Target::Rule(..)) => self.move_setting(target, true),
+            (Action::MoveScope, target @ Target::Rule(..)) => self.move_setting(target, false),
+            (Action::Switch, Target::Toggle(toggle)) => self.toggle_setting(toggle),
             (Action::Forget, target) => self.forget(target),
             _ => {}
         }

@@ -539,6 +539,52 @@ async fn usage() {
     check("stats", &mut app);
 }
 
+/// An app whose settings have rules in every place and a sandbox changed
+/// from the defaults, and a rule of the session's own.
+fn with_permissions(name: &str) -> App {
+    use sqwrt_core::List;
+    let (mut app, _) = scene(name);
+    let (home, root) = (app.store.dir().to_owned(), app.rules.root().to_owned());
+    crate::settings::add_rules(&home, Some(&root), List::Allow, &["bash(npm test *)".into(), "edit(src/**)".into()]).unwrap();
+    crate::settings::add_rules(&home, Some(&root), List::Ask, &["bash(git push *)".into()]).unwrap();
+    crate::settings::add_rules(&home, None, List::Allow, &["web_fetch(domain:docs.rs)".into(), "mcp__github__*".into()]).unwrap();
+    crate::settings::add_rules(&home, None, List::Deny, &["bash(rm -rf *)".into()]).unwrap();
+    crate::settings::set(&home, &["sandbox", "network"], false).unwrap();
+    crate::settings::add_to(&home, &["sandbox", "writable"], "~/notes").unwrap();
+    crate::settings::add_to(&home, &["sandbox", "mcp", "unconfined"], "browser").unwrap();
+    app.rules.reload().unwrap();
+    app.session_rules.push("web_search".into());
+    app
+}
+
+#[tokio::test]
+async fn permissions() {
+    let (mut app, _) = scene("permissions-empty");
+    command(&mut app, "/permissions");
+    check("permissions-empty", &mut app);
+
+    let mut app = with_permissions("permissions");
+    command(&mut app, "/permissions");
+    check("permissions", &mut app);
+    key(&mut app, KeyCode::Down);
+    key(&mut app, KeyCode::Down);
+    check("permissions-ask", &mut app);
+    key(&mut app, KeyCode::Char('a'));
+    typed(&mut app, "bash(cargo");
+    key(&mut app, KeyCode::Enter);
+    check("permissions-adding", &mut app);
+    key(&mut app, KeyCode::Esc);
+    key(&mut app, KeyCode::Right);
+    check("sandbox", &mut app);
+    key(&mut app, KeyCode::Down);
+    check("sandbox-network", &mut app);
+
+    let mut app = with_permissions("sandbox-unsupported");
+    app.sandbox = Err(crate::sandbox::Off::System);
+    command(&mut app, "/sandbox");
+    check("sandbox-unsupported", &mut app);
+}
+
 /// The main screens in Russian: everything drawn here follows the language.
 #[tokio::test]
 async fn russian() {
@@ -572,6 +618,13 @@ async fn russian() {
     app.on_terminal(Event::Key(KeyEvent::new(KeyCode::Char('t'), KeyModifiers::CONTROL)));
     check("ru-effort", &mut app);
 
+    let mut app = with_permissions("ru-permissions");
+    command(&mut app, "/permissions");
+    check("ru-permissions", &mut app);
+    let mut app = with_permissions("ru-sandbox-unsupported");
+    app.sandbox = Err(crate::sandbox::Off::System);
+    command(&mut app, "/sandbox");
+    check("ru-sandbox-unsupported", &mut app);
     let (mut app, _) = scene("ru-lang");
     command(&mut app, "/lang");
     check("ru-lang", &mut app);
@@ -594,6 +647,7 @@ fn every_literal_drawn_has_russian() {
         include_str!("../screen.rs"),
         include_str!("../side.rs"),
         include_str!("../usage.rs"),
+        include_str!("../permissions.rs"),
         include_str!("../mod.rs"),
     ];
     let (mut untold, mut seen) = (Vec::new(), 0);

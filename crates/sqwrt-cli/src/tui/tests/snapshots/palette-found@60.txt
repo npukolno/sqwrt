@@ -3,13 +3,13 @@
     ▄██████▄      ▀▀▀█▄ ██  ██ ██ █ ██ ██▀██    ██
     ▀██████▀     ▄▄▄▄█▀ ▀█▄▀█▄ ▀██▀██▀ ██  ██   ██
 
-  or/claude · /tmp/sqwrt-snapshots/palette/project
   ╭ go to ────────────────────────────────────────── esc ╮
   │                                                      │
   │  mo                                                  │
   │                                                      │
   │  › /model  switch model                     command  │
   │    /memory  instructions and remembered f…  command  │
+  │    /permissions  what calls may do withou…  command  │
   │    /effort  how hard the model thinks (ct…  command  │
   │    /agents  subagents the model can hand …  command  │
   │                                                      │

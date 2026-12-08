@@ -1,0 +1,24 @@
+
+  ╭ permissions ──────────────────────────────────── esc ╮
+  │                                                      │
+  │  Rules   Sandbox                                     │
+  │                                                      │
+  │                                                      │
+  │  this project · 3                                    │
+  │    allow  bash(npm test *)                           │
+  │    allow  edit(src/**)                               │
+  │  › ask    bash(git push *)                           │
+  │                                                      │
+  │  all projects · 3                                    │
+  │    allow  web_fetch(domain:docs.rs)                  │
+  │    allow  mcp__github__*                             │
+  │    deny   bash(rm -rf *)                             │
+  │    ↓ 1 more                                          │
+  │  commands that start with git push                   │
+  │  asks every time, in auto mode too                   │
+  │                                                      │
+  │  deny wins over ask, ask over allow · kept in sett…  │
+ ╭│  d delete · m allow · ask · deny                     │╮
+ ││                                                      ││
+ ╰╰──────────────────────────────────────────────────────╯╯
+  /help · shift+tab mode                         or/claude

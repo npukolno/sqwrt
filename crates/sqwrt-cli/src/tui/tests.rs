@@ -848,6 +848,12 @@ async fn mcp_popup_says_which_servers_are_sandboxed() {
     key(&mut app, KeyCode::Down);
     let s = screen(&mut app);
     assert!(s.contains("sleep 30") && !s.contains("sandboxed"), "one left out of it:\n{s}");
+
+    // Out of the sandbox: only the one that was in it starts again.
+    assert_eq!(app.mcp.reconfine(None), 1);
+    let servers = app.mcp.servers();
+    assert!(!servers[0].confined && servers[0].status == sqwrt_mcp::Status::Connecting);
+    assert_eq!(app.mcp.reconfine(None), 0, "nothing changed, nothing starts again");
 }
 
 #[tokio::test]
@@ -2532,4 +2538,168 @@ async fn always_saves_the_suggested_rules_for_the_project() {
     let settings = crate::settings::load(app.store.dir()).unwrap();
     let root = crate::settings::project_key(app.rules.root());
     assert_eq!(settings.permissions.projects[&root].allow, ["bash(cargo build *)"]);
+}
+
+// ── /permissions ────────────────────────────────────────────────────────
+
+/// What the settings hold now.
+fn saved(app: &App) -> crate::settings::Settings {
+    crate::settings::read(app.store.dir()).unwrap()
+}
+
+/// The verdict a session's policy gives a command in default mode.
+fn verdict(app: &App, command: &str) -> sqwrt_core::Verdict {
+    let tools = sqwrt_tools::ToolRegistry::builtins();
+    let bash = tools.get("bash").unwrap();
+    let policy = sqwrt_core::Policy::with_rules(app.rules.shared());
+    let input = serde_json::json!({ "command": command });
+    let decision = policy.decide(bash.as_ref(), &input, sqwrt_protocol::Mode::Default, &app.cwd, &Default::default(), &Default::default());
+    decision.verdict
+}
+
+#[tokio::test]
+async fn rules_are_added_moved_and_deleted_and_the_next_call_finds_them() {
+    use sqwrt_core::Verdict;
+    let mut app = app(store(&[]));
+    let root = crate::settings::project_key(app.rules.root());
+    assert_eq!(verdict(&app, "npm test -w"), Verdict::Ask);
+    run(&mut app, "/permissions");
+    assert_eq!(on_screen(&app).map(|(t, _)| t), Some(Tab::Rules));
+    let s = screen(&mut app);
+    assert!(s.contains("this project") && s.contains("all projects") && s.contains("a adds one"), "{s}");
+
+    // Written, read, refused while it does not read, then kept.
+    key(&mut app, KeyCode::Char('a'));
+    typed(&mut app, "bash(npm test");
+    key(&mut app, KeyCode::Enter);
+    let s = screen(&mut app);
+    println!("{s}");
+    assert!(s.contains("allow · this project › bash(npm test") && s.contains("the pattern must end with `)`"), "{s}");
+    typed(&mut app, " *)");
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(saved(&app).permissions.projects[&root].allow, ["bash(npm test *)"]);
+    assert_eq!(verdict(&app, "npm test -w"), Verdict::Allow, "the next call runs without asking");
+    let s = screen(&mut app);
+    println!("{s}");
+    assert!(s.contains("› allow  bash(npm test *)") && s.contains("commands that start with npm test"), "selected, and said in words:\n{s}");
+
+    // m moves it to the next list, p to every project.
+    key(&mut app, KeyCode::Char('m'));
+    let p = saved(&app).permissions;
+    assert_eq!((p.projects[&root].allow.len(), p.projects[&root].ask.as_slice()), (0, &["bash(npm test *)".to_owned()][..]));
+    assert_eq!(verdict(&app, "npm test -w"), Verdict::Ask);
+    key(&mut app, KeyCode::Char('p'));
+    let p = saved(&app).permissions;
+    assert_eq!((p.ask.as_slice(), p.projects[&root].ask.len()), (&["bash(npm test *)".to_owned()][..], 0));
+    assert!(screen(&mut app).contains("› ask  bash(npm test *)"), "the selection follows it");
+
+    // d asks once, the second d deletes.
+    key(&mut app, KeyCode::Char('d'));
+    assert!(screen(&mut app).contains("press d again to delete it"));
+    assert!(!saved(&app).permissions.ask.is_empty());
+    key(&mut app, KeyCode::Char('d'));
+    assert!(saved(&app).permissions.ask.is_empty() && app.rules.shared().read().unwrap().is_empty());
+
+    // In the box tab picks the list and shift+tab the place.
+    key(&mut app, KeyCode::Char('a'));
+    key(&mut app, KeyCode::Tab);
+    key(&mut app, KeyCode::Tab);
+    app.on_terminal(Event::Key(KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT)));
+    assert!(screen(&mut app).contains("deny · all projects ›"));
+    app.on_terminal(Event::Paste("bash(rm -rf *)".into()));
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(saved(&app).permissions.deny, ["bash(rm -rf *)"]);
+    assert_eq!(verdict(&app, "rm -rf /tmp/x"), Verdict::Deny);
+    // Esc lets the box go without keeping anything, and then the screen.
+    key(&mut app, KeyCode::Char('a'));
+    typed(&mut app, "web_search");
+    key(&mut app, KeyCode::Esc);
+    assert!(saved(&app).permissions.projects[&root].allow.is_empty() && app.overlay.is_some());
+    key(&mut app, KeyCode::Esc);
+    assert!(app.overlay.is_none());
+}
+
+#[tokio::test]
+async fn this_sessions_rules_show_with_the_saved_ones() {
+    let (mut app, _) = app_with_model();
+    asked(&mut app, "c1", "cargo test", &["bash(cargo test *)"], false);
+    key(&mut app, KeyCode::Char('s'));
+    run(&mut app, "/permissions");
+    let s = screen(&mut app);
+    println!("{s}");
+    assert!(s.contains("this session · 1") && s.contains("bash(cargo test *)"), "{s}");
+    // They are not the settings': d leaves them, a click twice says why.
+    key(&mut app, KeyCode::Char('d'));
+    key(&mut app, KeyCode::Char('d'));
+    let (x, y) = hit_spot(&app, Hit::Row(0));
+    click(&mut app, x, y);
+    click(&mut app, x, y);
+    assert!(app.toast.as_ref().is_some_and(|t| t.text.contains("end with it")));
+    assert_eq!(app.session_rules, ["bash(cargo test *)"]);
+}
+
+#[tokio::test]
+async fn sandbox_switches_and_lists_write_the_settings() {
+    let mut app = app(store(&[]));
+    run(&mut app, "/sandbox");
+    assert_eq!(on_screen(&app), Some((Tab::Sandbox, 0)), "the sandbox is a tab of /permissions");
+    let s = screen(&mut app);
+    println!("{s}");
+    assert!(s.contains("● sandbox for commands") && s.contains("● network for commands"), "{s}");
+    assert!(s.contains("Linux, with Landlock"), "what it is, under it:\n{s}");
+
+    key(&mut app, KeyCode::Down);
+    assert!(screen(&mut app).contains("localhost included"));
+    key(&mut app, KeyCode::Char(' '));
+    assert!(!saved(&app).sandbox.network);
+    assert!(app.toast.as_ref().is_some_and(|t| t.text.starts_with("saved · ")));
+    assert!(screen(&mut app).contains("○ network for commands"));
+    // A click switches too.
+    let (x, y) = hit_spot(&app, Hit::Row(3));
+    click(&mut app, x, y);
+    assert!(!saved(&app).lsp.enabled);
+
+    // The row under a list adds to it.
+    key(&mut app, KeyCode::Down);
+    assert!(screen(&mut app).contains("› + add a folder"));
+    key(&mut app, KeyCode::Enter);
+    key(&mut app, KeyCode::Enter);
+    assert!(screen(&mut app).contains("write it first"));
+    typed(&mut app, "~/notes");
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(saved(&app).sandbox.writable, ["~/notes"]);
+    assert!(screen(&mut app).contains("› ~/notes"));
+    key(&mut app, KeyCode::Delete);
+    key(&mut app, KeyCode::Delete);
+    assert!(saved(&app).sandbox.writable.is_empty());
+}
+
+#[tokio::test]
+async fn a_system_without_a_sandbox_says_so_and_still_keeps_the_settings() {
+    let mut app = app(store(&[]));
+    app.sandbox = Err(crate::sandbox::Off::System);
+    run(&mut app, "/sandbox");
+    let s = screen(&mut app);
+    println!("{s}");
+    assert!(s.contains("⚠ there is no sandbox on this system — the settings are kept and") && s.contains("take effect on Linux"), "{s}");
+    key(&mut app, KeyCode::Enter);
+    assert!(!saved(&app).sandbox.enabled);
+    assert_eq!(app.toast.as_ref().map(|t| t.text.as_str()), Some("saved · there is no sandbox on this system: it takes effect on Linux"));
+}
+
+#[tokio::test]
+async fn broken_settings_are_shown_and_nothing_is_changed() {
+    let mut app = app(store(&[]));
+    std::fs::create_dir_all(app.store.dir()).unwrap();
+    std::fs::write(app.store.dir().join("settings.json"), "{ \"sandbox\": { \"netwrk\": false } }").unwrap();
+    run(&mut app, "/permissions");
+    let s = screen(&mut app);
+    println!("{s}");
+    assert!(s.contains("settings.json is broken, so nothing here can be changed"), "{s}");
+    key(&mut app, KeyCode::Char('a'));
+    let editing = matches!(&app.overlay, Some(Overlay::Screen(s)) if s.editing.is_some());
+    assert!(!editing && app.toast.as_ref().is_some_and(|t| t.level == super::app::Level::Error));
+    key(&mut app, KeyCode::Right);
+    key(&mut app, KeyCode::Char(' '));
+    assert_eq!(settings_of(&app), "{ \"sandbox\": { \"netwrk\": false } }", "left as it was");
 }

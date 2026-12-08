@@ -51,6 +51,17 @@ pub enum Place {
     Limit,
     /// A line being written: a rule, a folder.
     Edit,
+    /// A rule being written, which goes to a list and a place.
+    EditRule,
+    /// The rules' tab, whatever row is selected.
+    Rules,
+    /// A saved permission rule.
+    Rule,
+    /// A switch of the sandbox's.
+    Toggle,
+    /// An entry of one of the sandbox's lists, and the row that adds one.
+    Entry,
+    AddTo,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -112,6 +123,12 @@ pub enum Action {
     Switch,
     /// Ask again for what is shown.
     Refresh,
+    /// Write a new one: a rule, a folder.
+    Add,
+    /// A rule to the next list: allow, ask, deny.
+    MoveList,
+    /// A rule from this project to all, or back.
+    MoveScope,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -345,8 +362,19 @@ pub const BINDINGS: &[Binding] = &[
     bind(P::Offer, &[key(K::Enter), ch('y')], A::Open, "enter", "install"),
     bind(P::Offer, &[key(K::Esc), ch('n')], A::Back, "esc", "back"),
 
+    bind(P::EditRule, &[key(K::Tab)], A::MoveList, "tab", "allow · ask · deny"),
+    bind(P::EditRule, &[key(K::BackTab)], A::MoveScope, "shift+tab", "this project · all projects"),
     bind(P::Edit, &[key(K::Enter)], A::Open, "enter", "save"),
     also(P::Edit, &[ctrl('u')], A::ClearFilter),
+    // Arrows, tabs and the filter are the list's; letters the row's.
+    bind(P::Rule, &[ch('d'), key(K::Delete)], A::Forget, "d", "delete"),
+    bind(P::Rule, &[ch('m')], A::MoveList, "m", "allow · ask · deny"),
+    bind(P::Rule, &[ch('p')], A::MoveScope, "p", "this project · all projects"),
+    bind(P::Rules, &[ch('a')], A::Add, "a", "add a rule"),
+    bind(P::Toggle, &[key(K::Enter), ch(' ')], A::Switch, "space", "off · on"),
+    bind(P::Entry, &[ch('d'), key(K::Delete)], A::Forget, "d", "delete"),
+    bind(P::Entry, &[ch('a')], A::Add, "a", "add"),
+    bind(P::AddTo, &[key(K::Enter), ch('a')], A::Add, "enter", "add"),
     bind(P::Edit, &[key(K::Esc)], A::Back, "esc", "cancel"),
 ];
 

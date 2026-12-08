@@ -17,7 +17,7 @@
   │    ctrl+b       side panel                           │
   │    ctrl+v       paste an image                       │
   │    ↑ ↓          history                              │
-  │    ↓ 21 more                                         │
+  │    ↓ 28 more                                         │
  ╭│  f filter · ← → tabs · esc close                     │╮
  ││                                                      ││
  ╰╰──────────────────────────────────────────────────────╯╯

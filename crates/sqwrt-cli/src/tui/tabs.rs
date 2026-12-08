@@ -13,6 +13,7 @@ use super::mascot::spinner;
 use super::popup::{cut, dim, home_relative};
 use super::screen::{Cell, DETAIL_LINES, Found, Looking, Offer, Page, PageKey, Row, Screen, Section, Tab, Target};
 use super::theme::{self, *};
+use super::permissions;
 use super::usage;
 use super::wrap::wrap;
 use crate::hooks::Scope as HookScope;
@@ -55,6 +56,8 @@ fn build(app: &App, s: &Screen, width: usize) -> Page {
         Tab::Shells => shells(app),
         Tab::Limits => usage::limits(app, width),
         Tab::Activity => usage::activity(s, width),
+        Tab::Rules => permissions::rules(app),
+        Tab::Sandbox => permissions::sandbox(app, width),
         Tab::Commands => commands(),
         Tab::Keys => keys(),
     };
@@ -81,7 +84,7 @@ pub fn counts(app: &App, s: &Screen) -> Vec<Option<usize>> {
             Tab::Subagents => Some(tasks(app).count()),
             Tab::Shells => Some(app.shells().len()),
             Tab::Limits => Some(app.plans.accounts.len()),
-            Tab::Discover | Tab::History | Tab::Memory | Tab::Activity | Tab::Commands | Tab::Keys => None,
+            Tab::Discover | Tab::History | Tab::Memory | Tab::Activity | Tab::Rules | Tab::Sandbox | Tab::Commands | Tab::Keys => None,
         })
         .collect()
 }
@@ -394,6 +397,7 @@ fn keys() -> Page {
             section(t!("typing a command"), &[Place::Commands]),
             section(t!("when a tool asks"), &[Place::Approval]),
             section(t!("in lists"), &[Place::List, Place::Filter]),
+            section(t!("in /permissions"), &[Place::Rules, Place::Rule, Place::Toggle, Place::EditRule]),
         ],
         ..Default::default()
     }
@@ -452,6 +456,7 @@ fn detail(app: &App, s: &Screen, target: &Target, width: usize) -> Vec<Line<'sta
         }
         Target::Session(_) | Target::Instructions | Target::Command(_) | Target::Key | Target::Folder(_) | Target::Spend(_) => Vec::new(),
         Target::Limit(account, limit) => usage::limit_detail(app, *account, *limit, width),
+        Target::Rule(..) | Target::Toggle(_) | Target::Entry(..) | Target::AddTo(_) => permissions::detail(app, target, width),
         // What it reported, or what it is doing now.
         Target::Task(i) => match app.entries.get(*i).map(|e| &e.kind) {
             Some(EntryKind::Tool { output, state: ToolState::Done { .. }, .. }) => wrapped(output.clone(), theme::fg(MUTED), DETAIL_LINES),

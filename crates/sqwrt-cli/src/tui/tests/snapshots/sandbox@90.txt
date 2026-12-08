@@ -1,0 +1,30 @@
+
+      ▄██▄       ▄█▀▀▀▀ ▄█▀▀█▄ ██   ██ ██▀▀█▄ ▀▀██▀▀
+    ▄████╭ permissions ──────────────────────────────────────────────────── esc ╮
+    ▀████│                                                                      │
+         │  Rules   Sandbox                                                     │
+  or/clau│                                                                      │
+  /help f│                                                                      │
+         │  › ● sandbox for commands     switched on                            │
+         │    ○ network for commands     off                                    │
+         │    ● sandbox for MCP servers  switched on                            │
+         │    ● language servers         switched on                            │
+         │                                                                      │
+         │  also writable for commands                                          │
+         │    ~/notes                                                           │
+         │    + add a folder                                                    │
+         │                                                                      │
+         │  MCP servers outside the sandbox                                     │
+         │    browser                                                           │
+         │    + add a server                                                    │
+         │                                                                      │
+         │    ↓ 1 more                                                          │
+         │  commands write only to the project, temp folders and the tools'     │
+         │  own folders · Linux, with Landlock                                  │
+         │                                                                      │
+         │  kept in settings.json, out of a repository's reach · applied at o…  │
+         │  space off · on · f filter · ← → tabs · esc close                    │
+ ╭───────│                                                                      │───────╮
+ │ › ask ╰──────────────────────────────────────────────────────────────────────╯       │
+ ╰──────────────────────────────────────────────────────────────────────────────────────╯
+  /help · shift+tab mode                                                       or/claude
