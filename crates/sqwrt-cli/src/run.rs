@@ -59,11 +59,11 @@ pub async fn run(store: &Store, model: Option<String>, prompt: Option<String>, y
     let (tx, mut events) = unbounded_channel();
     let session = agent.spawn(tx, None);
     let mut stdin = BufReader::new(tokio::io::stdin()).lines();
-    let mut family = Family::default();
+    let mut heard = Heard::default();
 
     if let Some(prompt) = prompt {
         session.ops.send(Op::UserInput { text: prompt, images: vec![] })?;
-        return drive(&session, &mut family, &mut events, &mut stdin).await;
+        return drive(&session, &mut heard, &mut events, &mut stdin).await;
     }
 
     eprintln!("sqwrt · {model_ref} · ctrl-c interrupts, ctrl-d exits");
@@ -75,15 +75,24 @@ pub async fn run(store: &Store, model: Option<String>, prompt: Option<String>, y
             continue;
         }
         session.ops.send(Op::UserInput { text: line, images: vec![] })?;
-        drive(&session, &mut family, &mut events, &mut stdin).await?;
+        drive(&session, &mut heard, &mut events, &mut stdin).await?;
     }
     Ok(())
 }
 
-/// Render events until the current turn ends.
+/// What earlier events told, for the turns after them.
+#[derive(Default)]
+struct Heard {
+    family: Family,
+    /// The account that answered last.
+    account: Option<String>,
+}
+
+/// Render events until the current turn ends: the answer on stdout, the
+/// rest on stderr.
 async fn drive(
     session: &SessionHandle,
-    family: &mut Family,
+    heard: &mut Heard,
     events: &mut UnboundedReceiver<Event>,
     stdin: &mut Lines<BufReader<Stdin>>,
 ) -> Result<()> {
@@ -102,7 +111,7 @@ async fn drive(
         };
         // A subagent's events: its calls show indented; its text and turn
         // end are its report's business.
-        let child = family.whose(Some(session.id), &event) != Whose::Main;
+        let child = heard.family.whose(Some(session.id), &event) != Whose::Main;
         match event.kind {
             EventKind::TextDelta { .. } | EventKind::TurnComplete | EventKind::TurnAborted { .. } if child => {}
             EventKind::ToolCallBegin { tool, input, .. } if child => eprintln!("  ↳ {}", title(&tool, &input)),
@@ -158,6 +167,20 @@ async fn drive(
             EventKind::Compacting => eprintln!("\n● compacting the context"),
             EventKind::Compacted { .. } => eprintln!("  ⎿ the summary now stands in for the conversation"),
             EventKind::Retrying { attempt, of, reason } => eprintln!("\n[retrying {attempt}/{of}: {reason}]"),
+            // A subagent's model, mode, account and checkpoints are its own.
+            EventKind::ModelChanged { model } if !child => eprintln!("\n[model: {model}]"),
+            EventKind::ModeChanged { mode } if !child => eprintln!("\n[mode: {}]", mode.name()),
+            EventKind::EffortChanged { effort } if !child => {
+                eprintln!("\n[effort: {}]", effort.map_or("the model's default", |e| e.name()))
+            }
+            EventKind::AccountUsed { account } if !child => {
+                // The first account is no news; another taking over is.
+                if heard.account.as_ref().is_some_and(|a| *a != account) {
+                    eprintln!("\n[account {account} answers now]");
+                }
+                heard.account = Some(account);
+            }
+            EventKind::Checkpoint { note: Some(why), .. } if !child => eprintln!("\n[files not saved for /rewind: {why}]"),
             EventKind::SessionStarted { .. }
             | EventKind::ModelChanged { .. }
             | EventKind::ModeChanged { .. }
