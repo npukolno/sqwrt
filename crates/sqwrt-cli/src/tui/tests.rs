@@ -45,6 +45,16 @@ fn store_at(dir: std::path::PathBuf, providers: &[(&str, &[&str], &[&str])]) -> 
     store
 }
 
+/// A store with `providers` whose default model is `model`, so a session
+/// starts with the app.
+fn store_using(providers: &[(&str, &[&str], &[&str])], model: &str) -> Store {
+    let store = store(providers);
+    let mut config = store.load_config().unwrap();
+    config.default_model = Some(model.into());
+    store.save_config(&config).unwrap();
+    store
+}
+
 fn rand_suffix() -> u64 {
     use std::sync::atomic::{AtomicU64, Ordering};
     static N: AtomicU64 = AtomicU64::new(0);
@@ -102,6 +112,12 @@ fn on_screen(app: &App) -> Option<(Tab, usize)> {
         Some(Overlay::Screen(s)) => Some((s.current(), s.list().selected)),
         _ => None,
     }
+}
+
+/// A bash call that waits for the user's answer.
+fn asks(app: &mut App, command: &str) {
+    let kind = EntryKind::card("c1", "bash", serde_json::json!({ "command": command }), ToolState::AwaitingApproval, None);
+    app.entries.push(Entry { kind, rev: 0 });
 }
 
 fn hit_spot(app: &App, want: Hit) -> (u16, u16) {
@@ -189,19 +205,7 @@ async fn add_provider_form_and_model_popup() {
 #[tokio::test]
 async fn approval_buttons_by_keys_and_mouse() {
     let mut app = app(store(&[]));
-    app.entries.push(Entry {
-        kind: EntryKind::Tool {
-            call_id: "c1".into(),
-            tool: "bash".into(),
-            input: serde_json::json!({ "command": "pwd && ls -la" }),
-            state: ToolState::AwaitingApproval,
-            output: String::new(),
-            open: false,
-            images: Vec::new(),
-            owner: None,
-        },
-        rev: 0,
-    });
+    asks(&mut app, "pwd && ls -la");
     let s = screen(&mut app);
     println!("{s}");
     assert!(s.contains(" Allow    Always allow bash    Deny "));
@@ -272,10 +276,7 @@ async fn clicking_sqwrtik_squishes_him() {
 async fn usage_meters_each_signed_in_plan_and_asks_again_on_r() {
     use sqwrt_providers::{Limit, Usage};
 
-    let store = store(&[("openrouter", &["default"], &["claude"])]);
-    let mut config = store.load_config().unwrap();
-    config.default_model = Some("openrouter/claude".into());
-    store.save_config(&config).unwrap();
+    let store = store_using(&[("openrouter", &["default"], &["claude"])], "openrouter/claude");
     let mut app = app(store);
     typed(&mut app, "/usage");
     key(&mut app, KeyCode::Enter);
@@ -355,10 +356,7 @@ async fn resume_lists_this_folders_sessions_and_replays_one() {
     use sqwrt_core::Journal;
     use sqwrt_llm::{ContentBlock, Message, Role};
 
-    let store = store(&[("openrouter", &["default"], &["claude"])]);
-    let mut config = store.load_config().unwrap();
-    config.default_model = Some("openrouter/claude".into());
-    store.save_config(&config).unwrap();
+    let store = store_using(&[("openrouter", &["default"], &["claude"])], "openrouter/claude");
 
     let cwd = std::env::current_dir().unwrap();
     let saved = crate::agent::sessions(&store, &cwd);
@@ -430,19 +428,7 @@ async fn shift_tab_cycles_permission_modes() {
     assert_eq!(yolo.mode, Mode::Default);
 
     // Auto mode's reason shows in the approval panel.
-    app.entries.push(Entry {
-        kind: EntryKind::Tool {
-            call_id: "c1".into(),
-            tool: "bash".into(),
-            input: serde_json::json!({ "command": "rm -rf build" }),
-            state: ToolState::AwaitingApproval,
-            output: String::new(),
-            open: false,
-            images: Vec::new(),
-            owner: None,
-        },
-        rev: 0,
-    });
+    asks(&mut app, "rm -rf build");
     app.approval_reason = Some("rm -r".into());
     let s = screen(&mut app);
     println!("{s}");
@@ -555,10 +541,7 @@ async fn skills_show_up_as_commands_and_run_with_their_instructions() {
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("SKILL.md"), "---\nname: review\ndescription: Review the current diff\n---\nRun git diff and look for bugs.\n").unwrap();
 
-    let store = store(&[("openrouter", &["default"], &["claude"])]);
-    let mut config = store.load_config().unwrap();
-    config.default_model = Some("openrouter/claude".into());
-    store.save_config(&config).unwrap();
+    let store = store_using(&[("openrouter", &["default"], &["claude"])], "openrouter/claude");
     let mut app = app(store);
     app.skills = vec![Skill { name: "review".into(), description: "Review the current diff".into(), dir: dir.clone(), source: "project" }];
 
@@ -818,10 +801,7 @@ async fn mcp_popup_holds_a_projects_servers_until_trusted() {
 async fn rewind_goes_back_to_before_a_prompt_and_can_be_undone() {
     use sqwrt_protocol::{Event as CoreEvent, EventKind};
 
-    let store = store(&[("or", &["default"], &["claude"])]);
-    let mut config = store.load_config().unwrap();
-    config.default_model = Some("or/claude".into());
-    store.save_config(&config).unwrap();
+    let store = store_using(&[("or", &["default"], &["claude"])], "or/claude");
     let mut app = app(store);
     let session = app.session_id().unwrap();
     let ev = |app: &mut App, kind| app.on_event(CoreEvent { session, kind });
@@ -900,10 +880,7 @@ async fn switching_models_mid_conversation_says_what_it_costs() {
 async fn compaction_shows_as_a_card_and_context_fills_the_status() {
     use sqwrt_protocol::{Event, EventKind};
 
-    let store = store(&[("openrouter", &["default"], &["claude"])]);
-    let mut config = store.load_config().unwrap();
-    config.default_model = Some("openrouter/claude".into());
-    store.save_config(&config).unwrap();
+    let store = store_using(&[("openrouter", &["default"], &["claude"])], "openrouter/claude");
     let mut app = app(store);
     let session = app.session_id().expect("a session");
     let ev = |app: &mut App, kind| app.on_event(Event { session, kind });
@@ -963,10 +940,7 @@ async fn subagent_calls_hang_under_their_task_and_fold_when_done() {
     use serde_json::json;
     use sqwrt_protocol::{Event, EventKind, SessionId};
 
-    let store = store(&[("openrouter", &["default"], &["claude"])]);
-    let mut config = store.load_config().unwrap();
-    config.default_model = Some("openrouter/claude".into());
-    store.save_config(&config).unwrap();
+    let store = store_using(&[("openrouter", &["default"], &["claude"])], "openrouter/claude");
     let mut app = app(store);
     let main = app.session_id().unwrap();
     let child = SessionId::new();
@@ -1011,10 +985,7 @@ async fn a_subagents_calls_fold_when_a_cancel_ends_its_task() {
     use serde_json::json;
     use sqwrt_protocol::{Event, EventKind, SessionId};
 
-    let store = store(&[("openrouter", &["default"], &["claude"])]);
-    let mut config = store.load_config().unwrap();
-    config.default_model = Some("openrouter/claude".into());
-    store.save_config(&config).unwrap();
+    let store = store_using(&[("openrouter", &["default"], &["claude"])], "openrouter/claude");
     let mut app = app(store);
     let main = app.session_id().unwrap();
     let child = SessionId::new();
@@ -1261,10 +1232,7 @@ async fn effort_slider_sets_and_keeps_the_effort_per_model() {
 async fn running_tools_say_esc_cancels_and_ended_turns_say_why() {
     use sqwrt_protocol::{Event, EventKind};
 
-    let store = store(&[("antigravity", &["me@gmail.com"], &["gemini-4"])]);
-    let mut config = store.load_config().unwrap();
-    config.default_model = Some("antigravity/gemini-4".into());
-    store.save_config(&config).unwrap();
+    let store = store_using(&[("antigravity", &["me@gmail.com"], &["gemini-4"])], "antigravity/gemini-4");
     let mut app = app(store);
     let session = app.session_id().expect("a session");
     let ev = |app: &mut App, kind| app.on_event(Event { session, kind });
@@ -1300,10 +1268,7 @@ async fn running_tools_say_esc_cancels_and_ended_turns_say_why() {
 async fn dragging_over_the_transcript_selects_and_copies() {
     use sqwrt_protocol::{Event as CoreEvent, EventKind};
 
-    let store = store(&[("or", &["default"], &["claude"])]);
-    let mut config = store.load_config().unwrap();
-    config.default_model = Some("or/claude".into());
-    store.save_config(&config).unwrap();
+    let store = store_using(&[("or", &["default"], &["claude"])], "or/claude");
     let mut app = app(store);
     let session = app.session_id().unwrap();
     typed(&mut app, "hi");
@@ -1374,10 +1339,7 @@ async fn the_status_line_names_the_plan_and_the_account_that_pays() {
 async fn a_retry_drops_the_broken_text_and_tokens_add_up() {
     use sqwrt_protocol::{Event as CoreEvent, EventKind, SessionId, Tokens};
 
-    let store = store(&[("or", &["default"], &["claude"])]);
-    let mut config = store.load_config().unwrap();
-    config.default_model = Some("or/claude".into());
-    store.save_config(&config).unwrap();
+    let store = store_using(&[("or", &["default"], &["claude"])], "or/claude");
     let mut app = app(store);
     let main = app.session_id().unwrap();
     let ev = |app: &mut App, session, kind| app.on_event(CoreEvent { session, kind });
@@ -1458,10 +1420,7 @@ async fn a_todo_list_draws_as_a_checklist_and_the_latest_one_counts() {
     use serde_json::json;
     use sqwrt_protocol::{Event, EventKind, SessionId};
 
-    let store = store(&[("openrouter", &["default"], &["claude"])]);
-    let mut config = store.load_config().unwrap();
-    config.default_model = Some("openrouter/claude".into());
-    store.save_config(&config).unwrap();
+    let store = store_using(&[("openrouter", &["default"], &["claude"])], "openrouter/claude");
     let mut app = app(store);
     let main = app.session_id().unwrap();
     let ev = |app: &mut App, session, kind| app.on_event(Event { session, kind });
@@ -1503,10 +1462,7 @@ async fn a_todo_list_draws_as_a_checklist_and_the_latest_one_counts() {
 
 /// An app with a model chosen, so it has a session to send events from.
 fn app_with_model() -> (App, sqwrt_protocol::SessionId) {
-    let store = store(&[("or", &["default"], &["claude"])]);
-    let mut config = store.load_config().unwrap();
-    config.default_model = Some("or/claude".into());
-    store.save_config(&config).unwrap();
+    let store = store_using(&[("or", &["default"], &["claude"])], "or/claude");
     let app = app(store);
     let session = app.session_id().unwrap();
     (app, session)
@@ -1755,10 +1711,7 @@ async fn the_side_panel_keeps_the_todo_list_and_what_was_spent_in_view() {
 async fn the_palette_goes_to_commands_models_and_sessions_by_a_few_letters() {
     use sqwrt_core::Journal;
 
-    let store = store(&[("or", &["default"], &["claude", "gpt"])]);
-    let mut config = store.load_config().unwrap();
-    config.default_model = Some("or/claude".into());
-    store.save_config(&config).unwrap();
+    let store = store_using(&[("or", &["default"], &["claude", "gpt"])], "or/claude");
     let cwd = std::env::current_dir().unwrap();
     crate::agent::sessions(&store, &cwd).record(sqwrt_protocol::SessionId::new(), &sqwrt_llm::Message::user_text("why is the build red?"));
     let mut app = app(store);
@@ -1828,7 +1781,6 @@ async fn the_transcript_is_walked_by_prompts_and_searched() {
     app.on_terminal(Event::Key(KeyEvent::new(KeyCode::Char('f'), KeyModifiers::CONTROL)));
     typed(&mut app, "ALPHA LINE 1");
     let s = screen(&mut app);
-    println!("{s}");
     assert!(s.contains("search the transcript") && s.contains("/ ALPHA LINE 1") && s.contains("1/11"), "line 1 and lines 10 to 19:\n{s}");
     assert!(s.contains("› first question") && s.contains("alpha line 1"), "the first find is in view:\n{s}");
     assert!(app.input.is_empty(), "what is typed goes to the search");
@@ -1918,10 +1870,7 @@ async fn the_last_reply_is_copied_and_the_conversation_exported() {
 async fn a_new_session_starts_with_where_things_stand() {
     use sqwrt_core::Journal;
 
-    let store = store(&[("or", &["default"], &["claude"])]);
-    let mut config = store.load_config().unwrap();
-    config.default_model = Some("or/claude".into());
-    store.save_config(&config).unwrap();
+    let store = store_using(&[("or", &["default"], &["claude"])], "or/claude");
     let cwd = std::env::current_dir().unwrap();
     crate::agent::sessions(&store, &cwd).record(sqwrt_protocol::SessionId::new(), &sqwrt_llm::Message::user_text("why is the build red?"));
     let mut app = app(store);
@@ -1944,10 +1893,7 @@ async fn the_name_the_model_gives_a_session_stands_for_its_first_prompt() {
     use sqwrt_core::Journal;
     use sqwrt_protocol::{Event as CoreEvent, EventKind, SessionId};
 
-    let store = store(&[("or", &["default"], &["claude"])]);
-    let mut config = store.load_config().unwrap();
-    config.default_model = Some("or/claude".into());
-    store.save_config(&config).unwrap();
+    let store = store_using(&[("or", &["default"], &["claude"])], "or/claude");
     let saved = crate::agent::sessions(&store, &std::env::current_dir().unwrap());
     let old = SessionId::new();
     saved.record(old, &sqwrt_llm::Message::user_text("why is the build red?"));
@@ -1991,10 +1937,7 @@ async fn an_at_names_a_file_and_a_bang_runs_a_command() {
     std::fs::write(dir.join("src/market.rs"), "").unwrap();
     std::fs::write(dir.join("README.md"), "").unwrap();
 
-    let store = store(&[("or", &["default"], &["claude"])]);
-    let mut config = store.load_config().unwrap();
-    config.default_model = Some("or/claude".into());
-    store.save_config(&config).unwrap();
+    let store = store_using(&[("or", &["default"], &["claude"])], "or/claude");
     let (tx, _rx) = unbounded_channel();
     let (bg, mut done) = unbounded_channel();
     std::mem::forget(_rx);
@@ -2009,7 +1952,6 @@ async fn an_at_names_a_file_and_a_bang_runs_a_command() {
     assert!(matches!(listed, Bg::Files(_)));
     app.on_bg(listed);
     let s = screen(&mut app);
-    println!("{s}");
     assert!(s.contains(" files ") && s.contains("› src/main.rs") && !s.contains("README.md"), "{s}");
     key(&mut app, KeyCode::Enter);
     assert_eq!(app.input.text(), "what does @src/main.rs ", "enter names the file; the prompt is not sent yet");
@@ -2047,10 +1989,7 @@ async fn diff_shows_what_changed_in_the_files_since_a_prompt() {
     assert!(std::process::Command::new("git").args(["init", "--quiet"]).arg(&repo).status().unwrap().success());
     std::fs::write(repo.join("src/a.rs"), "one\n").unwrap();
 
-    let store = store(&[("or", &["default"], &["claude"])]);
-    let mut config = store.load_config().unwrap();
-    config.default_model = Some("or/claude".into());
-    store.save_config(&config).unwrap();
+    let store = store_using(&[("or", &["default"], &["claude"])], "or/claude");
     let (tx, _rx) = unbounded_channel();
     let (bg, mut done) = unbounded_channel();
     std::mem::forget(_rx);
@@ -2166,7 +2105,6 @@ async fn tasks_lists_subagents_and_background_commands() {
     // Enter goes to its card in the conversation, opened.
     key(&mut app, KeyCode::Enter);
     let s = screen(&mut app);
-    println!("{s}");
     assert!(app.overlay.is_none() && s.contains("✓ task  explore · find auth") && s.contains("⎿ ✓ grep  login"), "{s}");
 
     // The other tab: commands the model left running. None here.
@@ -2190,7 +2128,6 @@ async fn thinking_shows_in_the_feed_and_opens_to_what_was_thought() {
 
     // While it thinks: a line in the feed, closed, that a click opens.
     let s = screen(&mut app);
-    println!("{s}");
     assert!(s.contains("Thinking  0s") && !s.contains("Rayleigh"), "{s}");
     let (x, y) = hit_spot(&app, Hit::Tool(2));
     click(&mut app, x, y);
@@ -2293,10 +2230,7 @@ async fn pictures_show_in_tool_cards_over_the_prompt_and_big_on_a_click() {
 
 #[tokio::test]
 async fn a_dropped_screenshot_is_attached_and_goes_with_the_prompt() {
-    let store = store(&[("or", &["default"], &["claude"])]);
-    let mut config = store.load_config().unwrap();
-    config.default_model = Some("or/claude".into());
-    store.save_config(&config).unwrap();
+    let store = store_using(&[("or", &["default"], &["claude"])], "or/claude");
     let mut app = app(store.clone());
 
     // A file manager drops a file:// URL with an escaped space.

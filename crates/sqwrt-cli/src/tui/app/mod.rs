@@ -225,6 +225,31 @@ pub enum EntryKind {
     Notice { text: String, level: Level, times: u32 },
 }
 
+impl EntryKind {
+    /// A tool's card as a call starts it: nothing it printed yet, closed,
+    /// no pictures; `owner` is the task of the subagent that made it.
+    pub fn card(call_id: impl Into<String>, tool: impl Into<String>, input: Value, state: ToolState, owner: Option<String>) -> Self {
+        let (call_id, tool) = (call_id.into(), tool.into());
+        EntryKind::Tool { call_id, tool, input, state, output: String::new(), open: false, images: Vec::new(), owner }
+    }
+
+    /// The card with what the tool printed.
+    pub fn printed(mut self, text: impl Into<String>) -> Self {
+        if let EntryKind::Tool { output, .. } = &mut self {
+            *output = text.into();
+        }
+        self
+    }
+
+    /// The card opened, its output in full.
+    pub fn opened(mut self) -> Self {
+        if let EntryKind::Tool { open, .. } = &mut self {
+            *open = true;
+        }
+        self
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ToolState {
     AwaitingApproval,
