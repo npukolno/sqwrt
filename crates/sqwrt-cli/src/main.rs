@@ -6,6 +6,7 @@ mod context;
 mod front;
 mod hooks;
 mod i18n;
+mod logs;
 mod market;
 mod permissions;
 mod providers;
@@ -52,6 +53,22 @@ struct Cli {
     /// anywhere.
     #[arg(long, global = true)]
     computer: bool,
+
+    /// Line mode with JSON Lines on stdout: every event, then a result object for each turn. Never opens the TUI.
+    #[arg(long)]
+    json: bool,
+
+    /// Line mode: carry on the saved session of this folder with this id (or the start of it).
+    #[arg(long, value_name = "ID")]
+    resume: Option<String>,
+
+    /// Line mode: carry on the latest session of this folder.
+    #[arg(short = 'c', long = "continue", conflicts_with = "resume")]
+    continue_last: bool,
+
+    /// Write a debug log to `logs/` in sqwrt's home and say where it is. `SQWRT_LOG` (`info`, `debug`, `trace`) picks the level instead.
+    #[arg(long, global = true)]
+    debug: bool,
 }
 
 #[derive(Subcommand)]
@@ -338,6 +355,7 @@ fn main() -> ExitCode {
 
 /// An error and what caused it, in the user's language.
 fn failed(e: &anyhow::Error) -> ExitCode {
+    log::error!("{e:#}");
     eprintln!("{} {}", i18n::t!("Error:"), i18n::tr(&e.to_string()));
     for cause in e.chain().skip(1) {
         eprintln!("  {} {}", i18n::t!("caused by:"), i18n::tr(&cause.to_string()));
@@ -371,7 +389,12 @@ async fn cli() -> anyhow::Result<ExitCode> {
     let settings = settings::check(store.dir());
     i18n::init(settings.as_ref().ok().and_then(|s| s.lang));
     let cli = args(std::env::args_os().collect());
+    let log = logs::start(store.dir(), cli.debug);
+    if let Some(path) = log.filter(|_| cli.debug) {
+        eprintln!("{}", i18n::t!("debug log: {}", sqwrt_tools::platform::shown(&path)));
+    }
     if let Err(e) = settings {
+        log::warn!("settings: {e:#}");
         eprintln!("sqwrt: {}", i18n::tr(&e.to_string()));
         eprintln!("{}", i18n::t!("sqwrt does not start while its settings are broken: fix the file, or move it away to start with the defaults."));
         return Ok(ExitCode::from(2));
@@ -383,16 +406,27 @@ async fn cli() -> anyhow::Result<ExitCode> {
         Err(_) => {}
     }
 
+    let resume = match (cli.resume, cli.continue_last) {
+        (Some(id), _) => Some(run::Resume::Id(id)),
+        (None, true) => Some(run::Resume::Last),
+        (None, false) => None,
+    };
     let done: anyhow::Result<()> = match cli.command {
-        None if cli.prompt.is_none() && std::io::stdout().is_terminal() && std::io::stdin().is_terminal() => {
+        None if cli.prompt.is_none() && !cli.json && std::io::stdout().is_terminal() && std::io::stdin().is_terminal() => {
+            if resume.is_some() {
+                anyhow::bail!(i18n::t!(
+                    "--resume and --continue are for line mode: give a prompt, pipe one in, or add --json. In the TUI, /resume picks a session"
+                ));
+            }
             let _running = running::mark(&store);
             tui::run(store, cli.model, cli.yolo).await
         }
         None => {
             let _running = running::mark(&store);
+            let opts = run::Options { model: cli.model, prompt: cli.prompt, yolo: cli.yolo, json: cli.json, resume };
             // A turn that did not finish fails the command, for scripts.
             let finished = tokio::select! {
-                result = run::run(&store, cli.model, cli.prompt, cli.yolo) => result?,
+                result = run::run(&store, opts) => result?,
                 () = asked_to_stop() => anyhow::bail!(i18n::t!("stopped by a signal")),
             };
             return Ok(if finished { ExitCode::SUCCESS } else { ExitCode::FAILURE });

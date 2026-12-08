@@ -15,6 +15,7 @@ mod title;
 
 pub use hooks::{HookEvent, HookOutcome, Hooks, Permission};
 pub use policy::{Decision, Policy, Verdict};
+pub use risk::{secret_spans, secret_text};
 pub use rules::{List, Matches, Rule, Rules, SharedRules};
 pub use session::{Agent, Checkpoints, Journal, ModelResolver, NESTED, Restored, SessionHandle};
 pub use subagent::{AgentDef, AgentFactory, Models, TaskTool};

@@ -34,6 +34,7 @@ ignore = "0.4"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 jsonwebtoken = { version = "10", default-features = false, features = ["use_pem", "rust_crypto"] }
 libc = "0.2"
+log = "0.4"
 mlua = { version = "0.12", features = ["lua54", "vendored", "async", "send", "serde"] }
 ratatui = "0.30"
 ratatui-image = { version = "11.1", default-features = false, features = ["crossterm"] }

@@ -270,9 +270,9 @@ struct Tokens {
 }
 
 async fn token_request(http: &reqwest::Client, form: &[(&str, &str)]) -> Result<Tokens, TokenError> {
-    let resp = http.post(token_url()).form(form).send().await.map_err(|e| TokenError::Temporary(e.to_string()))?;
+    let resp = crate::send(http.post(token_url()).form(form), " · a sign-in's tokens").await.map_err(|e| TokenError::Temporary(e.to_string()))?;
     let status = resp.status();
-    let text = resp.text().await.map_err(|e| TokenError::Temporary(e.to_string()))?;
+    let text = crate::text(resp).await.map_err(|e| TokenError::Temporary(e.to_string()))?;
     if status.is_success() {
         return serde_json::from_str(&text).map_err(|e| TokenError::Temporary(format!("unexpected token answer: {e}")));
     }
@@ -308,15 +308,14 @@ pub async fn refresh(http: &reqwest::Client, t: &GoogleToken) -> Result<GoogleTo
 
 /// End the session on Google's side.
 pub async fn revoke(http: &reqwest::Client, t: &GoogleToken) -> Result<()> {
-    http.post("https://oauth2.googleapis.com/revoke").form(&[("token", t.refresh_token.as_str())]).send().await?.error_for_status()?;
+    crate::send(http.post("https://oauth2.googleapis.com/revoke").form(&[("token", t.refresh_token.as_str())]), "").await?.error_for_status()?;
     Ok(())
 }
 
 async fn userinfo(http: &reqwest::Client, access: &str) -> Result<String> {
-    let v: Value = http
+    let v: Value = crate::send(http
         .get("https://www.googleapis.com/oauth2/v3/userinfo")
-        .bearer_auth(access)
-        .send()
+        .bearer_auth(access), "")
         .await?
         .error_for_status()?
         .json()
@@ -339,8 +338,7 @@ pub(crate) fn fingerprint(rb: reqwest::RequestBuilder) -> reqwest::RequestBuilde
 
 /// A call to the Cloud Code Assist backend.
 async fn call(http: &reqwest::Client, base: &str, access: &str, method: &str, body: Value) -> Result<Value> {
-    let resp = fingerprint(http.post(format!("{}/{method}", base.trim_end_matches('/'))).bearer_auth(access).json(&body))
-        .send()
+    let resp = crate::send(fingerprint(http.post(format!("{}/{method}", base.trim_end_matches('/'))).bearer_auth(access).json(&body)), "")
         .await?;
     let status = resp.status();
     let text = resp.text().await?;
@@ -352,7 +350,7 @@ async fn call(http: &reqwest::Client, base: &str, access: &str, method: &str, bo
 
 /// A long-running operation is fetched by the name it came back with.
 async fn get(http: &reqwest::Client, base: &str, access: &str, name: &str) -> Result<Value> {
-    let resp = fingerprint(http.get(format!("{}/{name}", base.trim_end_matches('/'))).bearer_auth(access)).send().await?;
+    let resp = crate::send(fingerprint(http.get(format!("{}/{name}", base.trim_end_matches('/'))).bearer_auth(access)), "").await?;
     let status = resp.status();
     let text = resp.text().await?;
     if !status.is_success() {
@@ -424,8 +422,7 @@ pub(crate) async fn project_at(http: &reqwest::Client, base: &str, t: &GoogleTok
 /// know it: it answers the free tier even for an account on Google AI Pro, so
 /// the licence is asked for separately and wins when it names a plan.
 pub async fn license(http: &reqwest::Client, t: &GoogleToken) -> Option<String> {
-    let resp = fingerprint(http.get(format!("{}/v1alpha:fetchLicenses", licenses_url())).bearer_auth(&t.access_token))
-        .send()
+    let resp = crate::send(fingerprint(http.get(format!("{}/v1alpha:fetchLicenses", licenses_url())).bearer_auth(&t.access_token)), "")
         .await
         .ok()?
         .error_for_status()

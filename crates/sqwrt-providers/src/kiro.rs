@@ -385,10 +385,9 @@ impl Login {
         if !issuer.starts_with("https://") {
             bail!("the OIDC issuer `{issuer}` is not https");
         }
-        let discovery: Value = self
+        let discovery: Value = crate::send(self
             .http
-            .get(format!("{}/.well-known/openid-configuration", issuer.trim_end_matches('/')))
-            .send()
+            .get(format!("{}/.well-known/openid-configuration", issuer.trim_end_matches('/'))), "")
             .await?
             .error_for_status()?
             .json()
@@ -630,9 +629,9 @@ pub async fn refresh(http: &reqwest::Client, t: &KiroToken) -> Result<KiroToken,
 }
 
 async fn send(rb: reqwest::RequestBuilder) -> Result<(String, reqwest::StatusCode), TokenError> {
-    let resp = rb.send().await.map_err(|e| TokenError::Temporary(e.to_string()))?;
+    let resp = crate::send(rb, " · a sign-in's tokens").await.map_err(|e| TokenError::Temporary(e.to_string()))?;
     let status = resp.status();
-    let text = resp.text().await.map_err(|e| TokenError::Temporary(e.to_string()))?;
+    let text = crate::text(resp).await.map_err(|e| TokenError::Temporary(e.to_string()))?;
     Ok((text, status))
 }
 
@@ -642,9 +641,8 @@ async fn send(rb: reqwest::RequestBuilder) -> Result<(String, reqwest::StatusCod
 pub async fn revoke(http: &reqwest::Client, t: &KiroToken) -> Result<()> {
     match &t.auth {
         Auth::Social { .. } => {
-            http.post(format!("{}/logout", auth_base()))
-                .json(&json!({ "refreshToken": t.refresh_token }))
-                .send()
+            crate::send(http.post(format!("{}/logout", auth_base()))
+                .json(&json!({ "refreshToken": t.refresh_token })), "")
                 .await?
                 .error_for_status()?;
             Ok(())
@@ -688,7 +686,7 @@ pub(crate) fn chat_headers(rb: reqwest::RequestBuilder, t: &KiroToken) -> reqwes
 }
 
 async fn post_json(http: &reqwest::Client, url: &str, body: &Value) -> Result<Value> {
-    let resp = http.post(url).json(body).send().await?;
+    let resp = crate::send(http.post(url).json(body), "").await?;
     let status = resp.status();
     let text = resp.text().await?;
     if !status.is_success() {
@@ -698,7 +696,7 @@ async fn post_json(http: &reqwest::Client, url: &str, body: &Value) -> Result<Va
 }
 
 async fn post_form(http: &reqwest::Client, url: &str, form: &[(&str, &str)]) -> Result<Value> {
-    let resp = http.post(url).form(form).header("accept", "application/json").send().await?;
+    let resp = crate::send(http.post(url).form(form).header("accept", "application/json"), "").await?;
     let status = resp.status();
     let text = resp.text().await?;
     if !status.is_success() {
@@ -727,7 +725,7 @@ async fn profile(http: &reqwest::Client, t: &KiroToken) -> Result<String> {
             Some(b) => format!("{b}/List-Available-Profiles"),
             None => format!("https://management.{region}.kiro.dev/List-Available-Profiles"),
         };
-        let resp = authorized(http.post(url), t).json(&json!({})).send().await;
+        let resp = crate::send(authorized(http.post(url), t).json(&json!({})), "").await;
         let found = match resp {
             Ok(r) if r.status().is_success() => r.json::<Value>().await.unwrap_or(Value::Null),
             Ok(r) => {
@@ -759,7 +757,7 @@ async fn whoami(http: &reqwest::Client, t: &KiroToken) -> (Option<String>, Optio
         t.management(),
         encode(&t.profile_arn)
     );
-    let Ok(resp) = authorized(http.get(url), t).send().await else { return (None, None) };
+    let Ok(resp) = crate::send(authorized(http.get(url), t), "").await else { return (None, None) };
     if !resp.status().is_success() {
         return (None, None);
     }

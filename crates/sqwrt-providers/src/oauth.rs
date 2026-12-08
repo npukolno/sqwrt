@@ -922,7 +922,7 @@ impl Login {
             Kind::Copilot => http.post(at(GITHUB_TOKEN)).form(&form(COPILOT_CLIENT)),
             Kind::Muse => with(http.post(at(MUSE_TOKEN)), muse_auth_headers()).form(&form(MUSE_CLIENT)),
             Kind::Kilo | Kind::MegaBrain => {
-                let Ok(resp) = http.get(at(&format!("{}/api/device-auth/codes/{code}", kilo_api(kind)))).send().await else {
+                let Ok(resp) = crate::send(http.get(at(&format!("{}/api/device-auth/codes/{code}", kilo_api(kind)))), "").await else {
                     return Ok(Poll::Pending);
                 };
                 return match resp.status().as_u16() {
@@ -950,7 +950,7 @@ impl Login {
                     ("x-no-enterprise-id", "true".into()),
                     ("x-no-department-info", "true".into()),
                 ]);
-                let Ok(resp) = with(http.get(url), headers).header("accept", "application/json").send().await else {
+                let Ok(resp) = crate::send(with(http.get(url), headers).header("accept", "application/json"), "").await else {
                     return Ok(Poll::Pending);
                 };
                 if !resp.status().is_success() {
@@ -970,7 +970,7 @@ impl Login {
             }
             Kind::Cline | Kind::Claude | Kind::Devin => unreachable!("browser sign-ins are not polled"),
         };
-        let Ok(resp) = rb.header("accept", "application/json").send().await else { return Ok(Poll::Pending) };
+        let Ok(resp) = crate::send(rb.header("accept", "application/json"), "").await else { return Ok(Poll::Pending) };
         let status = resp.status();
         let v: Value = resp.json().await.unwrap_or_default();
         if v["access_token"].as_str().is_some_and(|a| !a.is_empty()) {
@@ -1036,9 +1036,8 @@ impl Login {
                     }
                     Kind::Copilot => {
                         copilot_key(http, &mut t).await.map_err(|e| anyhow::anyhow!("{e}"))?;
-                        let user: Value = with(http.get(at(GITHUB_USER)), copilot_token_headers())
-                            .header("authorization", format!("token {}", t.access_token))
-                            .send()
+                        let user: Value = crate::send(with(http.get(at(GITHUB_USER)), copilot_token_headers())
+                            .header("authorization", format!("token {}", t.access_token)), "")
                             .await?
                             .json()
                             .await
@@ -1110,9 +1109,9 @@ async fn device_code(rb: reqwest::RequestBuilder) -> Result<Step> {
 
 /// The JSON of a successful answer; an error with the body otherwise.
 async fn answer(rb: reqwest::RequestBuilder) -> Result<Value> {
-    let resp = rb.send().await?;
+    let resp = crate::send(rb, "").await?;
     let status = resp.status();
-    let text = resp.text().await?;
+    let text = crate::text(resp).await?;
     if !status.is_success() {
         bail!("HTTP {status}: {}", text.chars().take(300).collect::<String>());
     }
@@ -1199,10 +1198,9 @@ pub(crate) fn unix_time(s: &str) -> Option<u64> {
 
 /// Copilot's own short-lived token, from the GitHub one, and the account's API host.
 async fn copilot_key(http: &reqwest::Client, t: &mut OAuthToken) -> Result<(), TokenError> {
-    let resp = with(http.get(at(COPILOT_TOKEN)), copilot_token_headers())
+    let resp = crate::send(with(http.get(at(COPILOT_TOKEN)), copilot_token_headers())
         .header("authorization", format!("token {}", t.access_token))
-        .header("accept", "application/json")
-        .send()
+        .header("accept", "application/json"), "")
         .await
         .map_err(|e| TokenError::Temporary(e.to_string()))?;
     let status = resp.status();
@@ -1228,10 +1226,9 @@ async fn copilot_key(http: &reqwest::Client, t: &mut OAuthToken) -> Result<(), T
 /// Muse Code's subscription key, minted from the device token.
 async fn mint(http: &reqwest::Client, t: &mut OAuthToken) -> Result<(), TokenError> {
     let dca = t.refresh_token.clone();
-    let resp = with(http.post(at(MUSE_MINT)), muse_auth_headers())
+    let resp = crate::send(with(http.post(at(MUSE_MINT)), muse_auth_headers())
         .bearer_auth(&dca)
-        .json(&json!({ "dca_token": dca }))
-        .send()
+        .json(&json!({ "dca_token": dca })), "")
         .await
         .map_err(|e| TokenError::Temporary(e.to_string()))?;
     let status = resp.status();
@@ -1267,9 +1264,9 @@ async fn mint(http: &reqwest::Client, t: &mut OAuthToken) -> Result<(), TokenErr
 
 /// A token endpoint's answer, or why it refused.
 async fn grant(rb: reqwest::RequestBuilder) -> Result<Value, TokenError> {
-    let resp = rb.header("accept", "application/json").send().await.map_err(|e| TokenError::Temporary(e.to_string()))?;
+    let resp = crate::send(rb.header("accept", "application/json"), " · a sign-in's tokens").await.map_err(|e| TokenError::Temporary(e.to_string()))?;
     let status = resp.status();
-    let text = resp.text().await.map_err(|e| TokenError::Temporary(e.to_string()))?;
+    let text = crate::text(resp).await.map_err(|e| TokenError::Temporary(e.to_string()))?;
     let v: Value = serde_json::from_str(&text).unwrap_or_default();
     if status.is_success() {
         return Ok(v);

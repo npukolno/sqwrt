@@ -251,9 +251,9 @@ struct Tokens {
 }
 
 async fn token_request(http: &reqwest::Client, form: &[(&str, &str)]) -> Result<Tokens, TokenError> {
-    let resp = http.post(token_url()).form(form).send().await.map_err(|e| TokenError::Temporary(e.to_string()))?;
+    let resp = crate::send(http.post(token_url()).form(form), " · a sign-in's tokens").await.map_err(|e| TokenError::Temporary(e.to_string()))?;
     let status = resp.status();
-    let text = resp.text().await.map_err(|e| TokenError::Temporary(e.to_string()))?;
+    let text = crate::text(resp).await.map_err(|e| TokenError::Temporary(e.to_string()))?;
     if status.is_success() {
         return serde_json::from_str(&text).map_err(|e| TokenError::Temporary(format!("unexpected token answer: {e}")));
     }
@@ -300,10 +300,10 @@ pub async fn refresh(http: &reqwest::Client, t: &PlanToken) -> Result<PlanToken,
 
 /// End the renewable session on OpenAI's side.
 pub async fn revoke(http: &reqwest::Client, t: &PlanToken) -> Result<()> {
-    let config: Value = http.get(DISCOVERY).send().await?.error_for_status()?.json().await?;
+    let config: Value = crate::send(http.get(DISCOVERY), "").await?.error_for_status()?.json().await?;
     let endpoint = config["revocation_endpoint"].as_str().context("no revocation endpoint")?;
     let form = [("token", t.refresh_token.as_str()), ("token_type_hint", "refresh_token"), ("client_id", &t.client_id)];
-    http.post(endpoint).form(&form).send().await?.error_for_status()?;
+    crate::send(http.post(endpoint).form(&form), "").await?.error_for_status()?;
     Ok(())
 }
 
@@ -318,9 +318,9 @@ async fn verify_id_token(http: &reqwest::Client, token: &str, client_id: &str, n
     use jsonwebtoken::jwk::JwkSet;
     use jsonwebtoken::{DecodingKey, Validation, decode, decode_header};
 
-    let config: Value = http.get(DISCOVERY).send().await?.error_for_status()?.json().await?;
+    let config: Value = crate::send(http.get(DISCOVERY), "").await?.error_for_status()?.json().await?;
     let jwks_uri = config["jwks_uri"].as_str().context("no jwks_uri in OpenAI's OpenID configuration")?;
-    let keys: JwkSet = http.get(jwks_uri).send().await?.error_for_status()?.json().await?;
+    let keys: JwkSet = crate::send(http.get(jwks_uri), "").await?.error_for_status()?.json().await?;
     let header = decode_header(token).context("reading the ID token")?;
     let kid = header.kid.context("the ID token names no key")?;
     let jwk = keys.find(&kid).context("the ID token's key is not among OpenAI's keys")?;

@@ -57,9 +57,9 @@ pub(crate) async fn fetch(rb: reqwest::RequestBuilder) -> Result<Value, LlmError
 /// The same, with what `explain` makes of a refusal in place of its body
 /// when it knows the error.
 pub(crate) async fn fetch_with(rb: reqwest::RequestBuilder, explain: fn(&str) -> Option<String>) -> Result<Value, LlmError> {
-    let resp = rb.send().await.map_err(|e| LlmError::Transport(e.to_string()))?;
+    let resp = crate::send(rb, "").await.map_err(|e| LlmError::Transport(e.to_string()))?;
     let status = resp.status();
-    let text = resp.text().await.map_err(|e| LlmError::Transport(e.to_string()))?;
+    let text = crate::text(resp).await.map_err(|e| LlmError::Transport(e.to_string()))?;
     if !status.is_success() {
         let body = explain(&text).unwrap_or_else(|| text.chars().take(300).collect());
         return Err(LlmError::Api { status: status.as_u16(), body });

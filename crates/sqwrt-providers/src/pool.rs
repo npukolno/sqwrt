@@ -60,9 +60,20 @@ struct Account {
 enum Health {
     #[default]
     Ok,
-    CoolingUntil(Instant),
+    CoolingUntil(Instant, Cooling),
     /// Bad key, no credit, signed out: no point retrying this session.
     Disabled(String),
+}
+
+/// Why an account rests, which decides whether it is tried before its
+/// time is up and what the pool says when every account rests.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Cooling {
+    /// Rate-limited: waited out, since asking again only extends it.
+    Limited,
+    /// Not reached, or the server failed: the other accounts go first, but
+    /// when none is ready it is tried again rather than said to be limited.
+    Failed,
 }
 
 /// What to do after a failed attempt.
@@ -227,7 +238,17 @@ impl Inner {
 
     /// `current` renewed by its vendor, and saved; or as another sqwrt
     /// process renewed it.
-    async fn refreshed(&self, account: &Account, mut current: Secret) -> Result<Secret, LlmError> {
+    async fn refreshed(&self, account: &Account, current: Secret) -> Result<Secret, LlmError> {
+        log::debug!("`{}`: renewing the sign-in of {}", self.id, account.label);
+        let renewed = self.renewed(account, current).await;
+        match &renewed {
+            Ok(_) => log::debug!("`{}`: {} renewed", self.id, account.label),
+            Err(e) => log::warn!("`{}`: renewing {} failed: {e}", self.id, account.label),
+        }
+        renewed
+    }
+
+    async fn renewed(&self, account: &Account, mut current: Secret) -> Result<Secret, LlmError> {
         // Another sqwrt process may have renewed it already; a rotating
         // refresh token of ours is then spent.
         if let Some(saved) = self.saved(account, &current).filter(|s| !s.needs_renewal()) {
@@ -341,26 +362,42 @@ impl Inner {
         let mut last_err = None;
         let mut soonest: Option<Instant> = None;
         let mut disabled = Vec::new();
+        let (mut ready, mut failed) = (Vec::new(), Vec::new());
 
         for i in self.order() {
             let account = &self.accounts[i];
-            {
-                let mut health = account.health.lock().unwrap();
-                match &*health {
-                    Health::Disabled(why) => {
-                        disabled.push(format!("{} ({why})", account.label));
-                        continue;
-                    }
-                    Health::CoolingUntil(t) if *t > Instant::now() => {
-                        soonest = Some(soonest.map_or(*t, |s| s.min(*t)));
-                        continue;
-                    }
-                    Health::CoolingUntil(_) => *health = Health::Ok,
-                    Health::Ok => {}
+            let mut health = account.health.lock().unwrap();
+            match &*health {
+                Health::Disabled(why) => disabled.push(format!("{} ({why})", account.label)),
+                Health::CoolingUntil(t, Cooling::Limited) if *t > Instant::now() => {
+                    soonest = Some(soonest.map_or(*t, |s| s.min(*t)));
                 }
+                Health::CoolingUntil(t, Cooling::Failed) if *t > Instant::now() => failed.push(i),
+                Health::CoolingUntil(..) => {
+                    *health = Health::Ok;
+                    ready.push(i);
+                }
+                Health::Ok => ready.push(i),
+            }
+        }
+        // An account that just failed is no rate-limited one: with nothing
+        // else to try it is asked again, and says what is wrong itself.
+        if ready.is_empty() {
+            if !failed.is_empty() {
+                log::debug!("`{}`: no account is ready; asking those that failed just now again", self.id);
+            }
+            ready = failed;
+        }
+        for (n, i) in ready.into_iter().enumerate() {
+            let account = &self.accounts[i];
+            if n > 0 {
+                log::debug!("`{}`: failing over to account {}", self.id, account.label);
             }
             match self.attempt(account, req).await {
-                Ok(resp) => return Ok((resp, account.label.clone())),
+                Ok(resp) => {
+                    *account.health.lock().unwrap() = Health::Ok;
+                    return Ok((resp, account.label.clone()));
+                }
                 Err(Next::Stop(e)) => return Err(e),
                 Err(Next::Rotate(e)) => last_err = Some(e),
             }
@@ -381,11 +418,13 @@ impl Inner {
             matches!(*account.secret.lock().unwrap(), Secret::ChatGpt(_) | Secret::Google(_) | Secret::Kiro(_) | Secret::OAuth(_));
         let mut key = self.credential(account).await.map_err(Next::Rotate)?;
         let mut renewed = false;
+        let about = format!(" · model {} · {} · account {}/{}", req.model, self.protocol, self.id, account.label);
         loop {
-            let resp = match self.request(account, &key, req).send().await {
+            let resp = match crate::send(self.request(account, &key, req), &about).await {
                 Ok(resp) => resp,
                 Err(e) => {
-                    account.cool_for(TRANSPORT_COOLDOWN);
+                    log::debug!("`{}`: account {} not reached; it rests {}s", self.id, account.label, TRANSPORT_COOLDOWN.as_secs());
+                    account.cool_for(TRANSPORT_COOLDOWN, Cooling::Failed);
                     return Err(Next::Rotate(LlmError::Transport(format!("[{}] {e}", account.label))));
                 }
             };
@@ -399,10 +438,12 @@ impl Inner {
                 .and_then(|v| v.to_str().ok())
                 .and_then(|v| v.parse::<u64>().ok())
                 .map(Duration::from_secs);
-            let body = resp.text().await.unwrap_or_default();
+            let body = crate::text(resp).await.unwrap_or_default();
+            log::debug!("`{}`: account {} refused with {status}: {}", self.id, account.label, body.chars().take(1000).collect::<String>());
 
             // A refused sign-in gets one renewal before it counts as dead.
             if signed_in && status == StatusCode::UNAUTHORIZED && !renewed {
+                log::debug!("`{}`: renewing the sign-in of {} once before giving up on it", self.id, account.label);
                 renewed = true;
                 key = self.renew(account, true).await.map_err(Next::Rotate)?;
                 continue;
@@ -415,15 +456,18 @@ impl Inner {
             return Err(match status {
                 // A plan's limit is what the next account is for.
                 StatusCode::TOO_MANY_REQUESTS => {
-                    account.cool_for(retry_after.unwrap_or(RATE_LIMIT_COOLDOWN));
+                    log::debug!("`{}`: account {} is rate-limited; it rests {}s", self.id, account.label, retry_after.unwrap_or(RATE_LIMIT_COOLDOWN).as_secs());
+                    account.cool_for(retry_after.unwrap_or(RATE_LIMIT_COOLDOWN), Cooling::Limited);
                     Next::Rotate(err)
                 }
                 StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN | StatusCode::PAYMENT_REQUIRED => {
+                    log::debug!("`{}`: account {} is off for this session ({status})", self.id, account.label);
                     *account.health.lock().unwrap() = Health::Disabled(if signed_in { text } else { format!("HTTP {status}") });
                     Next::Rotate(err)
                 }
                 s if s.is_server_error() || s.as_u16() == 529 => {
-                    account.cool_for(retry_after.unwrap_or(SERVER_ERROR_COOLDOWN));
+                    log::debug!("`{}`: account {} failed with {s}; it rests {}s", self.id, account.label, retry_after.unwrap_or(SERVER_ERROR_COOLDOWN).as_secs());
+                    account.cool_for(retry_after.unwrap_or(SERVER_ERROR_COOLDOWN), Cooling::Failed);
                     Next::Rotate(err)
                 }
                 // 4xx other than the above means the request itself is bad;
@@ -461,8 +505,12 @@ impl Inner {
             };
             let account = &self.accounts[i];
             yield StreamEvent::Account(account.label.clone());
+            log::debug!("`{}`: asking the Devin CLI as {} · model {}", self.id, account.label, request.model);
             let mut events = devin::stream(key, request);
             while let Some(ev) = events.next().await {
+                if let Err(e) = &ev {
+                    log::warn!("`{}`: the Devin CLI's answer broke off: {e}", self.id);
+                }
                 match ev {
                     Ok(ev) => yield ev,
                     Err(LlmError::Api { status: 401, body }) => {
@@ -524,8 +572,8 @@ impl Secret {
 }
 
 impl Account {
-    fn cool_for(&self, d: Duration) {
-        *self.health.lock().unwrap() = Health::CoolingUntil(Instant::now() + d);
+    fn cool_for(&self, d: Duration, why: Cooling) {
+        *self.health.lock().unwrap() = Health::CoolingUntil(Instant::now() + d, why);
     }
 }
 
@@ -580,7 +628,8 @@ impl Provider for Pool {
                 Protocol::Acp => unreachable!("answered above"),
             };
             while let Some(ev) = events.next().await {
-                match ev? {
+                let ev = ev.inspect_err(|e| log::warn!("`{}`: the answer from {issuer} broke off: {e}", inner.id))?;
+                match ev {
                     StreamEvent::Reasoning(mut r) => {
                         r.issuer = Some(issuer.clone());
                         yield StreamEvent::Reasoning(r);

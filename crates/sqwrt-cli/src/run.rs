@@ -1,12 +1,22 @@
 //! Plain line-mode frontend: used for one-shot prompts and when stdout is
 //! not a terminal.
+//!
+//! With `--json` stdout carries JSON Lines instead: every event as the
+//! protocol serializes it, subagents' included, and after each turn of the
+//! main session a `result` object (see [`Json`]). What is for a person
+//! (warnings, the approval question) stays on stderr; what would only
+//! repeat the events there (calls, retries, the banner, the `›` prompt)
+//! is left out.
 
 use std::io::Write;
 use std::sync::Arc;
+use std::time::Instant;
 
 use anyhow::{Context, Result};
+use serde_json::{Value, json};
 use sqwrt_core::SessionHandle;
-use sqwrt_protocol::{ApprovalDecision, Event, EventKind, Mode, Op};
+use sqwrt_llm::Tokens;
+use sqwrt_protocol::{ApprovalDecision, Event, EventKind, Mode, Op, SessionId};
 use sqwrt_providers::Store;
 use tokio::io::{AsyncBufReadExt, BufReader, Lines, Stdin};
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
@@ -20,9 +30,31 @@ use crate::i18n::{plural, t, tr};
 
 const MCP_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 
+/// What line mode was asked for on the command line.
+#[derive(Default)]
+pub struct Options {
+    pub model: Option<String>,
+    /// One prompt, then exit; without it prompts are read from stdin.
+    pub prompt: Option<String>,
+    pub yolo: bool,
+    /// JSON Lines on stdout instead of text.
+    pub json: bool,
+    /// Carry on a saved session of this folder instead of a new one.
+    pub resume: Option<Resume>,
+}
+
+/// Which saved session to carry on.
+pub enum Resume {
+    /// This id, or the start of one.
+    Id(String),
+    /// The one used last in this folder.
+    Last,
+}
+
 /// Whether the last turn finished: one that was cut short fails a one-shot
 /// prompt.
-pub async fn run(store: &Store, model: Option<String>, prompt: Option<String>, yolo: bool) -> Result<bool> {
+pub async fn run(store: &Store, opts: Options) -> Result<bool> {
+    let Options { model, prompt, yolo, json, resume } = opts;
     let config = store.load_config()?;
     let model_ref = model
         .or_else(|| config.default_model.clone())
@@ -59,33 +91,152 @@ pub async fn run(store: &Store, model: Option<String>, prompt: Option<String>, y
             sqwrt_mcp::Status::Ready | sqwrt_mcp::Status::Untrusted | sqwrt_mcp::Status::Off => {}
         }
     }
+    let sessions = agent::sessions(store, &cwd);
+    let resumed = resume.map(|r| pick(&sessions, &r)).transpose()?;
     let mut agent = agent::build(resolver, &shared, &model_ref, cwd)?;
     let rules = &shared.rules;
     if yolo {
         agent.mode = Mode::Bypass;
     }
     let (tx, mut events) = unbounded_channel();
-    let session = agent.spawn(tx, None);
+    let session = match resumed {
+        Some(id) => agent.resume(tx, id, sessions.load(id)?),
+        None => agent.spawn(tx, None),
+    };
+    // Scripts pick the id up here, to `--resume` it later; JSON has it in
+    // every line.
+    if !json {
+        eprintln!("{}", t!("session {}", session.id));
+    }
+    let mut json = json.then(|| Json::new(store.clone(), model_ref.clone()));
     let mut stdin = BufReader::new(tokio::io::stdin()).lines();
     let mut heard = Heard::default();
 
     if let Some(prompt) = prompt {
         session.ops.send(Op::UserInput { text: prompt, images: vec![] })?;
-        return drive(&session, rules, &mut heard, &mut events, &mut stdin).await;
+        return drive(&session, rules, &mut heard, &mut json, &mut events, &mut stdin).await;
     }
 
-    eprintln!("sqwrt · {model_ref} · {}", t!("ctrl-c interrupts, ctrl-d exits"));
+    if json.is_none() {
+        eprintln!("sqwrt · {model_ref} · {}", t!("ctrl-c interrupts, ctrl-d exits"));
+    }
     loop {
-        eprint!("\n› ");
-        std::io::stderr().flush()?;
+        if json.is_none() {
+            eprint!("\n› ");
+            std::io::stderr().flush()?;
+        }
         let Some(line) = stdin.next_line().await? else { break };
         if line.trim().is_empty() {
             continue;
         }
         session.ops.send(Op::UserInput { text: line, images: vec![] })?;
-        drive(&session, rules, &mut heard, &mut events, &mut stdin).await?;
+        drive(&session, rules, &mut heard, &mut json, &mut events, &mut stdin).await?;
     }
     Ok(true)
+}
+
+/// The saved session of this folder `resume` names: a whole id, the
+/// start of one, or the latest.
+fn pick(sessions: &crate::sessions::Sessions, resume: &Resume) -> Result<SessionId> {
+    let saved = sessions.list();
+    match resume {
+        Resume::Last => saved.first().map(|s| s.id).context(t!("no session to continue in this folder")),
+        Resume::Id(id) => {
+            let id = id.trim();
+            let mut like = saved.iter().filter(|s| s.id.to_string().starts_with(id));
+            match (like.next(), like.next()) {
+                _ if id.is_empty() => anyhow::bail!(t!("`{}` is not a session id", id)),
+                (Some(s), None) => Ok(s.id),
+                (Some(_), Some(_)) => anyhow::bail!(t!("`{}` is the start of more than one session id", id)),
+                (None, _) => anyhow::bail!(t!("no session `{}` in this folder", id)),
+            }
+        }
+    }
+}
+
+/// `--json`: every event a line on stdout, as the protocol serializes it,
+/// and when a turn of the main session ends, a line of its own:
+///
+/// `{"type":"result","session":…,"finished":…,"text":…,"usage":{…},"duration_ms":…}`
+///
+/// `text` is what the main session said after its last tool call; `usage`
+/// counts the tokens of every response in the turn, subagents' too, and
+/// `cost_usd` when the model has a price. A turn cut short says why in
+/// `reason`.
+struct Json {
+    store: Store,
+    /// The main session's model, which the cost is priced at.
+    model: String,
+    started: Instant,
+    text: String,
+    tokens: Tokens,
+    cost: Option<f64>,
+}
+
+impl Json {
+    fn new(store: Store, model: String) -> Self {
+        Self { store, model, started: Instant::now(), text: String::new(), tokens: Tokens::default(), cost: None }
+    }
+
+    /// A turn starts: nothing said or spent in it yet.
+    fn begin(&mut self) {
+        self.started = Instant::now();
+        self.text.clear();
+        self.tokens = Tokens::default();
+        self.cost = None;
+    }
+
+    /// Write `event` out and keep what the result needs of it.
+    fn event(&mut self, event: &Event, child: bool) -> Result<()> {
+        match &event.kind {
+            EventKind::TextDelta { text } if !child => self.text.push_str(text),
+            EventKind::ToolCallBegin { .. } if !child => self.text.clear(),
+            EventKind::ModelChanged { model } if !child => self.model.clone_from(model),
+            &EventKind::Tokens { input, output, cache_read, cache_write } => {
+                let tokens = Tokens { input, output, cache_read, cache_write };
+                self.tokens += tokens;
+                if let Some(price) = self.store.load_config().ok().and_then(|c| c.price(&self.model)) {
+                    *self.cost.get_or_insert(0.0) += price.usd(&tokens);
+                }
+            }
+            _ => {}
+        }
+        line(&serde_json::to_value(event)?)
+    }
+
+    /// The turn of `session` ended; `reason` when it was cut short.
+    fn result(&self, session: SessionId, reason: Option<&str>) -> Result<()> {
+        line(&self.summary(session, reason))
+    }
+
+    fn summary(&self, session: SessionId, reason: Option<&str>) -> Value {
+        let t = &self.tokens;
+        let mut usage = json!({ "input": t.input, "output": t.output, "cache_read": t.cache_read, "cache_write": t.cache_write });
+        if let Some(cost) = self.cost {
+            usage["cost_usd"] = cost.into();
+        }
+        let mut result = json!({
+            "type": "result",
+            "session": session,
+            "finished": reason.is_none(),
+            "text": self.text,
+            "usage": usage,
+            "duration_ms": self.started.elapsed().as_millis() as u64,
+        });
+        if let Some(reason) = reason {
+            result["reason"] = reason.into();
+        }
+        result
+    }
+}
+
+/// One JSON line on stdout, flushed: a script reads it as it comes.
+fn line(value: &Value) -> Result<()> {
+    let mut out = std::io::stdout().lock();
+    serde_json::to_writer(&mut out, value)?;
+    out.write_all(b"\n")?;
+    out.flush()?;
+    Ok(())
 }
 
 /// What earlier events told, for the turns after them.
@@ -102,9 +253,13 @@ async fn drive(
     session: &SessionHandle,
     rules: &Saved,
     heard: &mut Heard,
+    json: &mut Option<Json>,
     events: &mut UnboundedReceiver<Event>,
     stdin: &mut Lines<BufReader<Stdin>>,
 ) -> Result<bool> {
+    if let Some(json) = json.as_mut() {
+        json.begin();
+    }
     loop {
         let event = tokio::select! {
             ev = events.recv() => ev.context("session ended")?,
@@ -121,6 +276,22 @@ async fn drive(
         // A subagent's events: its calls show indented; its text and turn
         // end are its report's business.
         let child = heard.family.whose(Some(session.id), &event) != Whose::Main;
+        if let Some(json) = json.as_mut() {
+            json.event(&event, child)?;
+            match &event.kind {
+                // Asked on stderr and answered on stdin, as without --json.
+                EventKind::ApprovalRequest { .. } => {}
+                EventKind::TurnComplete if !child => {
+                    json.result(session.id, None)?;
+                    return Ok(true);
+                }
+                EventKind::TurnAborted { reason } if !child => {
+                    json.result(session.id, Some(reason))?;
+                    return Ok(false);
+                }
+                _ => continue,
+            }
+        }
         match event.kind {
             EventKind::TextDelta { .. } | EventKind::TurnComplete | EventKind::TurnAborted { .. } if child => {}
             EventKind::ToolCallBegin { tool, input, .. } if child => eprintln!("  ↳ {}", title(&tool, &input)),

@@ -66,7 +66,10 @@ impl Provider for Chain {
                 // Only before anything was said: half an answer cannot be
                 // taken back and started over elsewhere.
                 let first = match first {
-                    Some(Err(e)) if i < last && passes_on(&e) => continue,
+                    Some(Err(e)) if i < last && passes_on(&e) => {
+                        log::debug!("chain: {model_ref} failed ({e}); the next model takes the request");
+                        continue;
+                    }
                     first => first,
                 };
                 // Says which model answered when it is not the first.

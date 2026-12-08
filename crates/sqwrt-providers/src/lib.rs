@@ -218,6 +218,54 @@ fn stream_status(err: &Value) -> u16 {
     }
 }
 
+/// The most of a body the trace log keeps.
+const TRACED: usize = 64 * 1024;
+
+/// `body` cut to what the trace log keeps, on a character's edge.
+fn traced(body: &str) -> std::borrow::Cow<'_, str> {
+    if body.len() <= TRACED {
+        return body.into();
+    }
+    let mut end = TRACED;
+    while !body.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}… ({} bytes in all)", &body[..end], body.len()).into()
+}
+
+/// Send `rb`, logging it: the method and URL with `about` (the model, the
+/// account…) before, the status and the time it took after, at `debug`;
+/// the headers and the body sent at `trace`. Every request to a vendor
+/// goes through here, so that the log tells them all; the logger redacts
+/// what is secret in them.
+pub(crate) async fn send(rb: reqwest::RequestBuilder, about: &str) -> reqwest::Result<reqwest::Response> {
+    let (client, request) = rb.build_split();
+    let request = request?;
+    let (method, url) = (request.method().clone(), request.url().clone());
+    log::debug!("{method} {url}{about}");
+    if log::log_enabled!(log::Level::Trace) {
+        let headers: String = request.headers().iter().map(|(k, v)| format!("\n{k}: {}", v.to_str().unwrap_or("…"))).collect();
+        let body = request.body().and_then(|b| b.as_bytes()).map(String::from_utf8_lossy).unwrap_or_default();
+        log::trace!("{method} {url} sends:{headers}\n{}", traced(&body));
+    }
+    let started = std::time::Instant::now();
+    let answered = client.execute(request).await;
+    let ms = started.elapsed().as_millis();
+    match &answered {
+        Ok(resp) => log::debug!("{} from {method} {url} in {ms} ms", resp.status()),
+        Err(e) => log::debug!("{method} {url} failed after {ms} ms: {e}"),
+    }
+    answered
+}
+
+/// The body of `resp` as text, which the trace log keeps.
+pub(crate) async fn text(resp: reqwest::Response) -> reqwest::Result<String> {
+    let url = resp.url().clone();
+    let text = resp.text().await?;
+    log::trace!("{url} answered: {}", traced(&text));
+    Ok(text)
+}
+
 /// One server-sent event of a streamed answer.
 enum Sse {
     /// The event's name (`message` when it has none) and its data.
@@ -234,7 +282,11 @@ fn events(resp: reqwest::Response) -> futures::stream::BoxStream<'static, Result
     use sqwrt_llm::LlmError;
 
     Box::pin(resp.bytes_stream().eventsource().map(|ev| {
-        let ev = ev.map_err(|e| LlmError::Transport(e.to_string()))?;
+        let ev = ev.map_err(|e| {
+            log::debug!("the stream broke: {e}");
+            LlmError::Transport(e.to_string())
+        })?;
+        log::trace!("event {}: {}", ev.event, traced(&ev.data));
         if ev.data == "[DONE]" {
             return Ok(Sse::Done);
         }
