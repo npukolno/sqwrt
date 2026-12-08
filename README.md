@@ -129,8 +129,6 @@ Russian layout on: ctrl+л is ctrl+k, `а` in a list is `f`, `н` answers yes.
 | y · a · n            | approve / always / deny a tool |
 | shift+tab            | cycle the permission mode    |
 
-`sqwrt "prompt"` runs once with plain output, for scripts and pipes.
-
 `sqwrt acp` is the agent of an editor that speaks the [Agent Client
 Protocol](https://agentclientprotocol.com) (Zed and others), on stdin and
 stdout: each of the editor's sessions is a sqwrt session in the folder it
@@ -150,6 +148,51 @@ connected, and the last sessions of the folder, each a click away. The
 terminal's title tells whether sqwrt is at work or waits for you, and when
 the terminal is out of focus a notice goes to the desktop (OSC 9 and the
 bell) once it needs an answer or is done.
+
+### Line mode
+
+`sqwrt "prompt"` runs once with plain output, for scripts and pipes: the
+answer alone on stdout, what happens on the way (calls, retries, an account
+taking over) on stderr. Without a prompt, and with stdin or stdout not a
+terminal, it reads one prompt per line from stdin. It starts by telling
+the session's id on stderr (`session 01a2…`); `--resume <id>` (the whole
+id or its start) carries that session on, `-c`/`--continue` the latest one
+of the folder:
+
+```sh
+sqwrt "find the flaky test"
+sqwrt -c "now fix it"
+```
+
+A call that needs a yes asks on stderr and reads the answer from stdin; with
+stdin closed it is denied (`--yolo` asks nothing).
+
+`--json` makes stdout JSON Lines, also on a terminal: every event as the
+core sends it (subagents' too, each with its own `session`), and when a turn
+of the main session ends a `result`:
+
+```json
+{"session":"01a255ce-…","type":"session_started","parent":null}
+{"session":"01a255ce-…","type":"text_delta","text":"Let me look. "}
+{"session":"01a255ce-…","type":"tool_call_begin","call_id":"c1","tool":"read_file","input":{"path":"a.txt"}}
+{"session":"01a255ce-…","type":"tool_call_end","call_id":"c1","output":"hello","is_error":false}
+{"session":"01a255ce-…","type":"tokens","input":1000,"output":10,"cache_read":0,"cache_write":0}
+{"session":"01a255ce-…","type":"text_delta","text":"done"}
+{"session":"01a255ce-…","type":"turn_complete"}
+{"type":"result","session":"01a255ce-…","finished":true,"text":"done","usage":{"input":2000,"output":20,"cache_read":0,"cache_write":0,"cost_usd":0.00202},"duration_ms":1830}
+```
+
+`text` is what the main session said after its last tool call; `usage`
+counts every response of the turn, subagents' included, and has `cost_usd`
+when the model has a price; a turn cut short has `finished: false` and its
+`reason`. Nothing else goes to stdout. stderr keeps what is for a person
+(broken hooks or servers, the approval question) and leaves out what the
+lines already tell. Reading prompts from stdin, there is a `result` after
+every turn.
+
+The exit status: 0 when the turn finished, 1 when it was cut short (an
+error, an interrupt, a signal) or sqwrt failed, 2 when its settings do not
+parse.
 
 ### Tools
 
