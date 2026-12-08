@@ -11,7 +11,7 @@ use regex::RegexBuilder;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::{Risk, Tool, ToolContext, ToolOutput, truncate};
+use crate::{Risk, Tool, ToolContext, ToolOutput, parse, truncate};
 
 const MAX_BYTES: usize = 40_000;
 const DEFAULT_MATCHES: usize = 200;
@@ -84,12 +84,12 @@ impl Tool for Grep {
 
     fn run<'a>(&'a self, input: Value, ctx: &'a ToolContext) -> BoxFuture<'a, ToolOutput> {
         Box::pin(async move {
-            let input: GrepInput = match serde_json::from_value(input) {
+            let input: GrepInput = match parse(input) {
                 Ok(i) => i,
-                Err(e) => return ToolOutput::err(format!("invalid input: {e}")),
+                Err(e) => return e,
             };
-            let cwd = ctx.cwd.clone();
-            match tokio::task::spawn_blocking(move || grep(&input, &cwd)).await {
+            let (root, cwd) = (ctx.path(input.path.as_deref().unwrap_or(".")), ctx.cwd.clone());
+            match tokio::task::spawn_blocking(move || grep(&input, &root, &cwd)).await {
                 Ok(Ok(out)) => ToolOutput::ok(truncate(out, MAX_BYTES)),
                 Ok(Err(e)) => ToolOutput::err(e),
                 Err(e) => ToolOutput::err(e.to_string()),
@@ -98,14 +98,13 @@ impl Tool for Grep {
     }
 }
 
-fn grep(input: &GrepInput, cwd: &Path) -> Result<String, String> {
+fn grep(input: &GrepInput, root: &Path, cwd: &Path) -> Result<String, String> {
     let re = RegexBuilder::new(&input.pattern)
         .case_insensitive(input.ignore_case)
         .build()
         .map_err(|e| format!("bad pattern: {e}"))?;
-    let root = cwd.join(input.path.as_deref().unwrap_or("."));
     let glob = input.glob.as_deref().map(matcher).transpose()?;
-    let files = if root.is_file() { vec![root.clone()] } else { walk(&root, glob.as_ref()) };
+    let files = if root.is_file() { vec![root.to_owned()] } else { walk(root, glob.as_ref()) };
     let max = input.max_matches.unwrap_or(DEFAULT_MATCHES);
 
     let mut out = Vec::new();
@@ -167,13 +166,12 @@ impl Tool for GlobTool {
 
     fn run<'a>(&'a self, input: Value, ctx: &'a ToolContext) -> BoxFuture<'a, ToolOutput> {
         Box::pin(async move {
-            let input: GlobInput = match serde_json::from_value(input) {
+            let input: GlobInput = match parse(input) {
                 Ok(i) => i,
-                Err(e) => return ToolOutput::err(format!("invalid input: {e}")),
+                Err(e) => return e,
             };
-            let cwd = ctx.cwd.clone();
+            let (root, cwd) = (ctx.path(input.path.as_deref().unwrap_or(".")), ctx.cwd.clone());
             let found = tokio::task::spawn_blocking(move || -> Result<String, String> {
-                let root = cwd.join(input.path.as_deref().unwrap_or("."));
                 let glob = matcher(&input.pattern)?;
                 let mut files: Vec<(SystemTime, PathBuf)> = walk(&root, Some(&glob))
                     .into_iter()

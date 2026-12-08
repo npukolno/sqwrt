@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use sqwrt_llm::{Message, Provider, Request, StreamEvent};
 
 use crate::web::{self, Net};
-use crate::{Risk, Tool, ToolContext, ToolOutput};
+use crate::{Risk, Tool, ToolContext, ToolOutput, parse};
 
 const RESULTS: usize = 8;
 /// The longest snippet kept; a provider may cite whole paragraphs.
@@ -77,9 +77,9 @@ impl Tool for WebSearch {
 
     fn run<'a>(&'a self, input: Value, ctx: &'a ToolContext) -> BoxFuture<'a, ToolOutput> {
         Box::pin(async move {
-            let input: Input = match serde_json::from_value(input) {
+            let input: Input = match parse(input) {
                 Ok(i) => i,
-                Err(e) => return ToolOutput::err(format!("invalid input: {e}")),
+                Err(e) => return e,
             };
             let query = input.query.trim();
             if query.is_empty() {

@@ -53,10 +53,10 @@ pub enum Op {
     /// Summarize the conversation now and continue from the summary;
     /// `focus` says what the summary should keep in particular.
     Compact { focus: Option<String> },
-    /// Go back to how things stood before the prompt of `checkpoint`:
+    /// Go back to how things stood at checkpoint `id`, before its prompt:
     /// forget the conversation from that prompt on, put the project's files
     /// back as they were, or both.
-    Rewind { checkpoint: u32, conversation: bool, files: bool },
+    Rewind { id: u32, conversation: bool, files: bool },
 }
 
 /// How tool calls get permission.

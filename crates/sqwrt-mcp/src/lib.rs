@@ -7,14 +7,14 @@ pub mod config;
 mod rpc;
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
 use futures::future::BoxFuture;
 use serde_json::{Value, json};
-use sqwrt_tools::{Image, Risk, Sandbox, Tool, ToolContext, ToolOutput, ToolSource};
+use sqwrt_tools::{Image, Risk, Sandbox, Tool, ToolContext, ToolOutput, ToolSource, truncate};
 use tokio::sync::mpsc;
 
 pub use config::{ServerConfig, Transport};
@@ -79,6 +79,9 @@ struct Server {
 
 pub struct Mcp {
     cwd: PathBuf,
+    /// Connections find their server by its index here and its generation:
+    /// a server is never removed or moved, only turned off, so an index
+    /// names the same server for as long as this lives.
     servers: Mutex<Vec<Server>>,
     errors: Vec<String>,
     /// The project's `.mcp.json` as it was read: its path and text.
@@ -86,6 +89,8 @@ pub struct Mcp {
     confine: Option<Confine>,
     /// The user trusted the project's file, so its servers may start.
     trusted: AtomicBool,
+    /// Bumped after the servers' tools change, for [`ToolSource::revision`].
+    revision: AtomicU64,
 }
 
 impl Mcp {
@@ -145,7 +150,7 @@ impl Mcp {
             })
             .collect();
         let start: Vec<usize> = (0..servers.len()).filter(|i| servers[*i].status == Status::Connecting).collect();
-        let mcp = Arc::new(Self { cwd: cwd.to_owned(), servers: Mutex::new(servers), errors, project, confine, trusted: AtomicBool::new(false) });
+        let mcp = Arc::new(Self { cwd: cwd.to_owned(), servers: Mutex::new(servers), errors, project, confine, trusted: AtomicBool::new(false), revision: AtomicU64::new(0) });
         for i in start {
             Self::connect(&mcp, i, 0);
         }
@@ -229,6 +234,7 @@ impl Mcp {
         s.tools.clear();
         let generation = s.generation;
         drop(servers);
+        self.revision.fetch_add(1, Ordering::Relaxed);
         Self::connect(self, i, generation);
     }
 
@@ -246,6 +252,7 @@ impl Mcp {
         s.generation += 1;
         s.conn = None;
         s.tools.clear();
+        self.revision.fetch_add(1, Ordering::Relaxed);
         if !on {
             s.status = Status::Off;
             return;
@@ -340,6 +347,10 @@ impl ToolSource for Mcp {
         let servers = self.servers.lock().unwrap();
         servers.iter().flat_map(|s| s.tools.iter().map(|t| t.clone() as Arc<dyn Tool>)).collect()
     }
+
+    fn revision(&self) -> Option<u64> {
+        Some(self.revision.load(Ordering::Relaxed))
+    }
 }
 
 /// Apply `f` to the server unless it was reconnected or the manager is gone.
@@ -349,6 +360,7 @@ fn update(weak: &Weak<Mcp>, index: usize, generation: u64, f: impl FnOnce(&mut S
     match servers.get_mut(index) {
         Some(s) if s.generation == generation => {
             f(s);
+            mcp.revision.fetch_add(1, Ordering::Relaxed);
             true
         }
         _ => false,
@@ -501,16 +513,7 @@ fn render(result: &Value) -> ToolOutput {
     {
         parts.push(structured.to_string());
     }
-    let mut text = parts.join("\n");
-    if text.len() > MAX_OUTPUT {
-        let mut cut = MAX_OUTPUT;
-        while !text.is_char_boundary(cut) {
-            cut -= 1;
-        }
-        let dropped = text.len() - cut;
-        text.truncate(cut);
-        text.push_str(&format!("\n… [truncated {dropped} bytes]"));
-    }
+    let text = truncate(parts.join("\n"), MAX_OUTPUT);
     let mut out = if result.get("isError").and_then(Value::as_bool) == Some(true) { ToolOutput::err(text) } else { ToolOutput::ok(text) };
     out.images = images;
     out

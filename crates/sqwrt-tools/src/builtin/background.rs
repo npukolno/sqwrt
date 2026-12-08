@@ -7,7 +7,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::shells::Exit;
-use crate::{Risk, Tool, ToolContext, ToolOutput};
+use crate::{Risk, Tool, ToolContext, ToolOutput, parse};
 
 const MAX_WAIT_SECS: u64 = 60;
 
@@ -15,10 +15,6 @@ const MAX_WAIT_SECS: u64 = 60;
 struct Input {
     id: String,
     wait_secs: Option<u64>,
-}
-
-fn parse(input: Value) -> Result<Input, ToolOutput> {
-    serde_json::from_value(input).map_err(|e| ToolOutput::err(format!("invalid input: {e}")))
 }
 
 fn unknown(id: &str, ctx: &ToolContext) -> ToolOutput {
@@ -56,7 +52,7 @@ impl Tool for BashOutput {
 
     fn run<'a>(&'a self, input: Value, ctx: &'a ToolContext) -> BoxFuture<'a, ToolOutput> {
         Box::pin(async move {
-            let input = match parse(input) {
+            let input: Input = match parse(input) {
                 Ok(i) => i,
                 Err(e) => return e,
             };
@@ -113,7 +109,7 @@ impl Tool for KillShell {
 
     fn run<'a>(&'a self, input: Value, ctx: &'a ToolContext) -> BoxFuture<'a, ToolOutput> {
         Box::pin(async move {
-            let input = match parse(input) {
+            let input: Input = match parse(input) {
                 Ok(i) => i,
                 Err(e) => return e,
             };

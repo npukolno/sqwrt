@@ -78,6 +78,11 @@ impl ToolContext {
         Self { cwd: cwd.into(), session: None, sandbox: None, shells: Arc::default(), lsp: None, footprint: Arc::default() }
     }
 
+    /// `path` as the model gave it: relative to the working directory.
+    pub fn path(&self, path: &str) -> PathBuf {
+        self.cwd.join(path)
+    }
+
     /// What a language server finds wrong in `path` now that it holds
     /// `text`, to go after a tool's result; empty for nothing.
     pub async fn diagnostics(&self, path: &std::path::Path, text: &str, shown_as: &str) -> String {
@@ -86,6 +91,11 @@ impl ToolContext {
             None => String::new(),
         }
     }
+}
+
+/// A tool's input as the type it reads, or the error to answer with.
+pub fn parse<T: serde::de::DeserializeOwned>(input: Value) -> Result<T, ToolOutput> {
+    serde_json::from_value(input).map_err(|e| ToolOutput::err(format!("invalid input: {e}")))
 }
 
 /// Op channels of a session's running subagents, so approvals, mode
@@ -105,8 +115,12 @@ pub struct SessionLink {
     pub model: String,
     /// The session's effort, for subagents on the same model.
     pub effort: Option<sqwrt_llm::Effort>,
+    /// What the session knows of its model's window and whether it takes
+    /// pictures, for subagents on the same model.
+    pub context_window: Option<u64>,
+    pub vision: Option<bool>,
     /// Tools the user allowed for the whole session.
-    pub approved: Vec<String>,
+    pub approved: Arc<HashSet<String>>,
     pub children: Children,
     /// Where the tool asks the session to run another tool for it; None
     /// for a call that was itself made this way.
@@ -186,6 +200,13 @@ pub trait Tool: Send + Sync {
 /// connect after the session started. Asked on every request.
 pub trait ToolSource: Send + Sync {
     fn tools(&self) -> Vec<Arc<dyn Tool>>;
+
+    /// A number that grows whenever [`Self::tools`] would answer
+    /// differently, so what was worked out from them can be kept until
+    /// then. None, the default, for a source that cannot tell.
+    fn revision(&self) -> Option<u64> {
+        None
+    }
 }
 
 #[derive(Clone, Default)]
@@ -197,6 +218,8 @@ pub struct ToolRegistry {
     only: Option<HashSet<String>>,
     /// The tools of the sources that were held back and then loaded.
     loaded: held::Loaded,
+    /// Changes made to the registry itself, for [`Self::revision`].
+    edits: u64,
 }
 
 impl ToolRegistry {
@@ -224,19 +247,26 @@ impl ToolRegistry {
 
     pub fn register(&mut self, tool: Arc<dyn Tool>) {
         self.tools.insert(tool.name().to_owned(), tool);
+        self.edits += 1;
     }
 
     pub fn add_source(&mut self, source: Arc<dyn ToolSource>) {
         self.sources.push(source);
-    }
-
-    pub fn unregister(&mut self, name: &str) {
-        self.tools.remove(name);
+        self.edits += 1;
     }
 
     /// Offer only the named tools from now on.
     pub fn restrict(&mut self, names: impl IntoIterator<Item = String>) {
         self.only = Some(names.into_iter().collect());
+        self.edits += 1;
+    }
+
+    /// A number that grows whenever what [`Self::offer`] gives may change:
+    /// the registry, a source's tools, a held-back tool loaded (they are
+    /// never unloaded). None when a source cannot tell.
+    pub fn revision(&self) -> Option<u64> {
+        let own = self.edits + self.loaded.lock().unwrap().len() as u64;
+        self.sources.iter().try_fold(own, |sum, s| Some(sum + s.revision()?))
     }
 
     fn allowed(&self, name: &str) -> bool {
@@ -267,10 +297,6 @@ impl ToolRegistry {
     fn sourced(&self) -> Vec<Arc<dyn Tool>> {
         let out = self.sources.iter().flat_map(|s| s.tools());
         out.filter(|t| !self.tools.contains_key(t.name()) && self.allowed(t.name())).collect()
-    }
-
-    pub fn specs(&self) -> Vec<ToolSpec> {
-        self.all().iter().map(|t| spec(t.as_ref())).collect()
     }
 
     /// The tools for a request that may give their definitions `budget`
@@ -304,7 +330,7 @@ fn spec(t: &dyn Tool) -> ToolSpec {
 }
 
 /// Cut `s` to at most `max` bytes on a char boundary, noting how much was dropped.
-pub(crate) fn truncate(s: String, max: usize) -> String {
+pub fn truncate(s: String, max: usize) -> String {
     truncate_counting(s, max, 0)
 }
 

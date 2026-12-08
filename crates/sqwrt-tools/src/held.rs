@@ -182,4 +182,36 @@ mod tests {
         reg.load(["mcp__unity__create_scene"]);
         assert!(!reg.offer(10).iter().any(|t| t.name == TOOL_SEARCH), "nothing left to hold back");
     }
+
+    /// A source that tells when its tools change.
+    struct Counted(std::sync::atomic::AtomicU64);
+
+    impl ToolSource for Counted {
+        fn tools(&self) -> Vec<Arc<dyn Tool>> {
+            Vec::new()
+        }
+        fn revision(&self) -> Option<u64> {
+            Some(self.0.load(std::sync::atomic::Ordering::Relaxed))
+        }
+    }
+
+    #[test]
+    fn the_revision_grows_with_whatever_changes_the_offer() {
+        let mut reg = ToolRegistry::new();
+        let mut last = reg.revision().unwrap();
+        let mut grew = |reg: &ToolRegistry, what: &str| {
+            let now = reg.revision().unwrap();
+            assert!(now > last, "{what}");
+            last = now;
+        };
+        let source = Arc::new(Counted(Default::default()));
+        reg.add_source(source.clone());
+        grew(&reg, "a source added");
+        source.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        grew(&reg, "the source's tools changed");
+        reg.load(["mcp__unity__render"]);
+        grew(&reg, "a tool loaded");
+        reg.add_source(Arc::new(Source));
+        assert_eq!(reg.revision(), None, "a source that cannot tell");
+    }
 }

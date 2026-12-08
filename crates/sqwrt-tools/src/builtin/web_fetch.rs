@@ -7,7 +7,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::web::{self, Net};
-use crate::{Risk, Tool, ToolContext, ToolOutput};
+use crate::{Risk, Tool, ToolContext, ToolOutput, parse};
 
 const DEFAULT_CHARS: usize = 20_000;
 const MAX_CHARS: usize = 100_000;
@@ -53,9 +53,9 @@ impl Tool for WebFetch {
 
     fn run<'a>(&'a self, input: Value, _ctx: &'a ToolContext) -> BoxFuture<'a, ToolOutput> {
         Box::pin(async move {
-            let input: Input = match serde_json::from_value(input) {
+            let input: Input = match parse(input) {
                 Ok(i) => i,
-                Err(e) => return ToolOutput::err(format!("invalid input: {e}")),
+                Err(e) => return e,
             };
             fetch(Net::public(), &input.url, input.max_chars.unwrap_or(DEFAULT_CHARS).clamp(1, MAX_CHARS)).await
         })

@@ -113,7 +113,6 @@ const SYSTEM: &[&str] = &[
     "iptables", "nft", "useradd", "userdel", "usermod", "passwd", "visudo", "scp", "rsync", "ssh", "sftp", "ftp",
     "eval", "pacman", "paru", "yay", "apt", "apt-get", "dnf", "yum", "zypper", "brew", "snap", "flatpak",
 ];
-const SHELLS: &[&str] = &["sh", "bash", "zsh", "fish", "dash", "ksh"];
 /// Prefixes that run the next word as the real program.
 const WRAPPERS: &[&str] = &["env", "nohup", "time", "nice", "ionice", "command", "exec", "xargs", "timeout"];
 
@@ -196,9 +195,6 @@ fn simple(s: &Simple, at: &At, depth: usize) -> Option<String> {
     s.redirects.iter().find(|t| at.outside(t)).map(|t| format!("writes outside the project: {t}"))
 }
 
-/// Programs that run the file named by their first argument that is not an option.
-const RUNNERS: &[&str] = &["node", "nodejs", "ruby", "perl", "php", "lua", "luajit", "pwsh", "powershell", "tsx", "ts-node"];
-
 /// The rules for running `first` (a program's name or path) with `args`.
 fn run(first: &str, args: &[&str], s: &Simple, via_xargs: bool, at: &At, depth: usize) -> Option<String> {
     let name = program(first);
@@ -208,34 +204,32 @@ fn run(first: &str, args: &[&str], s: &Simple, via_xargs: bool, at: &At, depth: 
 
     // A file the agent wrote this session, run directly or by an
     // interpreter: its code was never shown to anyone for a yes.
-    let runner = SHELLS.contains(&name) || RUNNERS.contains(&name) || name.starts_with("python") || name.starts_with("pypy");
-    let script_arg = || args.iter().find(|a| !a.starts_with('-')).copied();
+    let known = Program::of(name);
     let wrote = if first.contains('/') && at.written(first) {
         Some(first)
-    } else if runner {
-        script_arg().filter(|a| at.written(a))
-    } else if matches!(name, "deno" | "bun") && args.first() == Some(&"run") {
-        args[1..].iter().find(|a| !a.starts_with('-')).copied().filter(|a| at.written(a))
     } else {
-        None
+        let rest = match known.map(|p| p.script) {
+            Some(Script::First) => args,
+            Some(Script::After(command)) if args.first() == Some(&command) => &args[1..],
+            _ => &[],
+        };
+        rest.iter().find(|a| !a.starts_with('-')).copied().filter(|a| at.written(a))
     };
     if let Some(file) = wrote {
         return Some(format!("runs {file}, which the agent wrote in this session"));
     }
 
-    if SHELLS.contains(&name) {
+    if known.is_some_and(|p| p.shell) {
         if s.piped {
             return Some("pipes into a shell".into());
         }
         // A script given with `-c` or on stdin is judged like the command itself.
-        let inline = args.iter().position(|a| a.starts_with('-') && !a.starts_with("--") && a.contains('c'));
-        let inline = inline.and_then(|i| args.get(i + 1)).copied();
-        if let Some(why) = inline.into_iter().chain(s.stdin.as_deref()).find_map(|text| script(text, at, depth + 1)) {
+        if let Some(why) = shell_script(args).into_iter().chain(s.stdin.as_deref()).find_map(|text| script(text, at, depth + 1)) {
             return Some(why);
         }
     }
     // Code for an interpreter is as free as a shell command and harder to read.
-    if let Some(inline) = Inline::of(name) {
+    if let Some(inline) = known.and_then(|p| p.inline.as_ref()) {
         if inline.among(args) {
             return Some(format!("inline {name} code"));
         }
@@ -305,13 +299,13 @@ fn sends_at(cmd: &str, depth: usize) -> bool {
         let Ok((words, _)) = head(s) else { return true };
         let Some(first) = words.first() else { return false };
         let (name, args) = (program(first), &words[1..]);
-        let inline = args.iter().position(|a| a.starts_with('-') && !a.starts_with("--") && a.contains('c'));
+        let known = Program::of(name);
         NET.contains(&name)
             || words.iter().any(|w| w.contains("://"))
             || (name == "git" && args.iter().any(|a| matches!(*a, "push" | "send-email" | "request-pull")))
-            || Inline::of(name).is_some_and(|i| i.among(args) || s.piped || s.stdin.is_some())
-            || (SHELLS.contains(&name)
-                && (s.piped || inline.and_then(|i| args.get(i + 1)).copied().into_iter().chain(s.stdin.as_deref()).any(|t| sends_at(t, depth + 1))))
+            || known.and_then(|p| p.inline.as_ref()).is_some_and(|i| i.among(args) || s.piped || s.stdin.is_some())
+            || (known.is_some_and(|p| p.shell)
+                && (s.piped || shell_script(args).into_iter().chain(s.stdin.as_deref()).any(|t| sends_at(t, depth + 1))))
     })
 }
 
@@ -476,6 +470,68 @@ fn uploads(args: &[&str]) -> bool {
     false
 }
 
+/// What the rules know of a program that runs code.
+struct Program {
+    /// Its name, or with a `*` at the end what its names start with.
+    name: &'static str,
+    /// It is a shell: `-c` hands it a script, which is judged like the command.
+    shell: bool,
+    /// Where it is told the file to run.
+    script: Script,
+    /// How it is handed code on its command line, other than a shell's `-c`.
+    inline: Option<Inline>,
+}
+
+#[derive(Clone, Copy)]
+enum Script {
+    /// The file is its first argument that is not an option.
+    First,
+    /// The file comes after this command: `deno run x.ts`.
+    After(&'static str),
+}
+
+const PYTHON: Option<Inline> = Some(Inline { short: &['c'], long: &[], valued: &["-W", "-X"] });
+const NODE: Option<Inline> = Some(Inline { short: &['e', 'p'], long: &["--eval", "--print"], valued: &["-r", "--require", "--import"] });
+const DASH_E: Option<Inline> = Some(Inline { short: &['e'], long: &[], valued: &[] });
+
+/// Every shell and interpreter the rules know.
+const PROGRAMS: &[Program] = &[
+    Program::shell("sh"), Program::shell("bash"), Program::shell("zsh"),
+    Program::shell("fish"), Program::shell("dash"), Program::shell("ksh"),
+    Program::runs("python*", PYTHON), Program::runs("pypy*", PYTHON),
+    Program::runs("node", NODE), Program::runs("nodejs", NODE),
+    Program::runs("ruby", DASH_E), Program::runs("lua", DASH_E), Program::runs("luajit", DASH_E),
+    Program::runs("perl", Some(Inline { short: &['e', 'E'], long: &[], valued: &[] })),
+    Program::runs("php", Some(Inline { short: &['r'], long: &[], valued: &[] })),
+    Program::runs("pwsh", None), Program::runs("powershell", None), Program::runs("tsx", None), Program::runs("ts-node", None),
+    Program { name: "bun", shell: false, script: Script::After("run"), inline: NODE },
+    Program { name: "deno", shell: false, script: Script::After("run"), inline: Some(Inline { short: &[], long: &["eval"], valued: &[] }) },
+];
+
+impl Program {
+    const fn shell(name: &'static str) -> Self {
+        Self { name, shell: true, script: Script::First, inline: None }
+    }
+
+    /// An interpreter that runs the file it is given first.
+    const fn runs(name: &'static str, inline: Option<Inline>) -> Self {
+        Self { name, shell: false, script: Script::First, inline }
+    }
+
+    fn of(name: &str) -> Option<&'static Self> {
+        PROGRAMS.iter().find(|p| match p.name.strip_suffix('*') {
+            Some(start) => name.starts_with(start),
+            None => p.name == name,
+        })
+    }
+}
+
+/// The script a shell is handed with `-c`.
+fn shell_script<'a>(args: &[&'a str]) -> Option<&'a str> {
+    let at = args.iter().position(|a| a.starts_with('-') && !a.starts_with("--") && a.contains('c'))?;
+    args.get(at + 1).copied()
+}
+
 /// How an interpreter is handed code on its command line.
 struct Inline {
     /// Letters that do it in a cluster of short options: `-c`, `-pe`.
@@ -486,19 +542,6 @@ struct Inline {
 }
 
 impl Inline {
-    fn of(name: &str) -> Option<Self> {
-        let (short, long, valued): (&[char], &[&str], &[&str]) = match name {
-            n if n.starts_with("python") || n.starts_with("pypy") => (&['c'], &[], &["-W", "-X"]),
-            "perl" => (&['e', 'E'], &[], &[]),
-            "ruby" | "lua" | "luajit" => (&['e'], &[], &[]),
-            "node" | "nodejs" | "bun" => (&['e', 'p'], &["--eval", "--print"], &["-r", "--require", "--import"]),
-            "deno" => (&[], &["eval"], &[]),
-            "php" => (&['r'], &[], &[]),
-            _ => return None,
-        };
-        Some(Self { short, long, valued })
-    }
-
     /// Is there code among `args`? Options come before the script; past it
     /// they are the script's own.
     fn among(&self, args: &[&str]) -> bool {

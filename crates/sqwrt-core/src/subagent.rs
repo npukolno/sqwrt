@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use sqwrt_llm::{Message, Provider, Tokens};
 use sqwrt_protocol::{EventKind, Op, SessionId};
 use sqwrt_tools::worktree::Worktree;
-use sqwrt_tools::{Children, Risk, Tool, ToolContext, ToolOutput};
+use sqwrt_tools::{Children, Risk, Tool, ToolContext, ToolOutput, parse};
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 
 use crate::{Agent, Journal};
@@ -176,9 +176,9 @@ impl Tool for TaskTool {
 
     fn run<'a>(&'a self, input: Value, ctx: &'a ToolContext) -> BoxFuture<'a, ToolOutput> {
         Box::pin(async move {
-            let input: Input = match serde_json::from_value(input) {
+            let input: Input = match parse(input) {
                 Ok(i) => i,
-                Err(e) => return ToolOutput::err(format!("invalid input: {e}")),
+                Err(e) => return e,
             };
             let Some(link) = ctx.session.clone() else {
                 return ToolOutput::err("subagents need a running session");
@@ -210,12 +210,14 @@ impl Tool for TaskTool {
                 Err(e) => return ToolOutput::err(format!("could not start `{}`: {e}", def.name)),
             };
             agent.mode = link.mode;
-            // On the parent's model the parent's effort fits; a model of
-            // its own brings its own (set by the factory).
+            // On the parent's model the parent's effort, window and eyes
+            // fit; a model of its own brings its own (set by the factory).
             if def.model.is_none() {
                 agent.effort = link.effort;
+                agent.context_window = link.context_window;
+                agent.vision = link.vision;
             }
-            agent.approved = link.approved.iter().cloned().collect();
+            agent.approved = (*link.approved).clone();
             // What it reads is in the parent's context once it reports, and
             // what the parent read may be in its prompt: one footprint for both.
             agent.ctx.footprint = ctx.footprint.clone();

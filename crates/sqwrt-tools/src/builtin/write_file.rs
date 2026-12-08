@@ -2,7 +2,7 @@ use futures::future::BoxFuture;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::{Risk, Tool, ToolContext, ToolOutput};
+use crate::{Risk, Tool, ToolContext, ToolOutput, parse};
 
 pub struct WriteFile;
 
@@ -39,11 +39,11 @@ impl Tool for WriteFile {
 
     fn run<'a>(&'a self, input: Value, ctx: &'a ToolContext) -> BoxFuture<'a, ToolOutput> {
         Box::pin(async move {
-            let input: Input = match serde_json::from_value(input) {
+            let input: Input = match parse(input) {
                 Ok(i) => i,
-                Err(e) => return ToolOutput::err(format!("invalid input: {e}")),
+                Err(e) => return e,
             };
-            let path = ctx.cwd.join(&input.path);
+            let path = ctx.path(&input.path);
             if let Some(dir) = path.parent()
                 && let Err(e) = tokio::fs::create_dir_all(dir).await
             {

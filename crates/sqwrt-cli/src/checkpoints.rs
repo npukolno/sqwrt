@@ -297,7 +297,7 @@ mod tests {
         assert_eq!(std::fs::read_to_string(repo.join("a.txt")).unwrap(), "two\n");
         assert!(repo.join("b.txt").exists());
 
-        session.ops.send(Op::Rewind { checkpoint: 0, conversation: true, files: true }).unwrap();
+        session.ops.send(Op::Rewind { id: 0, conversation: true, files: true }).unwrap();
         let EventKind::Rewound { files: Some(mut files), .. } = until(|e| matches!(e, EventKind::Rewound { .. } | EventKind::Error { .. })).await
         else {
             panic!("the rewind failed")

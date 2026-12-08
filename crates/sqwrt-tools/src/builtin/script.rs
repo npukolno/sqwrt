@@ -13,7 +13,7 @@ use mlua::{HookTriggers, Lua, LuaOptions, LuaSerdeExt, MultiValue, StdLib, Value
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::{Risk, Tool, ToolContext, ToolOutput, truncate};
+use crate::{Risk, Tool, ToolContext, ToolOutput, parse, truncate};
 
 /// A script that is not done by then is stopped, calls and all.
 const TIME_LIMIT: Duration = Duration::from_secs(600);
@@ -65,9 +65,9 @@ impl Tool for Script {
 
     fn run<'a>(&'a self, input: Value, ctx: &'a ToolContext) -> BoxFuture<'a, ToolOutput> {
         Box::pin(async move {
-            let input: Input = match serde_json::from_value(input) {
+            let input: Input = match parse(input) {
                 Ok(i) => i,
-                Err(e) => return ToolOutput::err(format!("invalid input: {e}")),
+                Err(e) => return e,
             };
             let Some(link) = ctx.session.clone() else {
                 return ToolOutput::err("scripts need a running session");

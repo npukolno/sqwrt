@@ -64,13 +64,38 @@ fn start(
     (agent.spawn(tx, None), rx, requests)
 }
 
-/// Keeps what a session journals.
+/// Keeps what a session's journal is told, each kind apart.
 #[derive(Default)]
-struct Memory(Mutex<Vec<(SessionId, Message)>>);
+struct Heard {
+    messages: Mutex<Vec<(SessionId, Message)>>,
+    /// The reasons of turns that ended early.
+    aborts: Mutex<Vec<String>>,
+    /// The lengths the conversation was rewound to.
+    rewinds: Mutex<Vec<usize>>,
+    names: Mutex<Vec<(SessionId, String)>>,
+    /// Who spent, on which model, how many input tokens.
+    spends: Mutex<Vec<(SessionId, String, u64)>>,
+}
 
-impl Journal for Memory {
+impl Journal for Heard {
     fn record(&self, session: SessionId, message: &Message) {
-        self.0.lock().unwrap().push((session, message.clone()));
+        self.messages.lock().unwrap().push((session, message.clone()));
+    }
+
+    fn aborted(&self, _: SessionId, reason: &str) {
+        self.aborts.lock().unwrap().push(reason.into());
+    }
+
+    fn rewound(&self, _: SessionId, len: usize) {
+        self.rewinds.lock().unwrap().push(len);
+    }
+
+    fn titled(&self, session: SessionId, title: &str) {
+        self.names.lock().unwrap().push((session, title.to_owned()));
+    }
+
+    fn spent(&self, session: SessionId, model: &str, tokens: Tokens) {
+        self.spends.lock().unwrap().push((session, model.to_owned(), tokens.input));
     }
 }
 
@@ -106,7 +131,7 @@ fn agent(
 
 #[tokio::test]
 async fn journal_records_the_conversation_and_resume_continues_it() {
-    let memory = Arc::new(Memory::default());
+    let memory = Arc::new(Heard::default());
     let (a, _) = agent(vec![vec![text("hi there"), done(StopReason::EndTurn)]], Some(memory.clone()));
     let (tx, mut rx) = unbounded_channel();
     let s = a.spawn(tx, None);
@@ -114,7 +139,7 @@ async fn journal_records_the_conversation_and_resume_continues_it() {
     s.ops.send(Op::UserInput { text: "hello".into(), images: vec![] }).unwrap();
     until_turn_end(&mut rx).await;
 
-    let saved: Vec<_> = memory.0.lock().unwrap().clone();
+    let saved: Vec<_> = memory.messages.lock().unwrap().clone();
     assert_eq!(saved.len(), 2);
     assert!(saved.iter().all(|(id, _)| *id == s.id));
     assert_eq!(saved[0].1, Message::user_text("hello"));
@@ -129,7 +154,7 @@ async fn journal_records_the_conversation_and_resume_continues_it() {
     r.ops.send(Op::UserInput { text: "more".into(), images: vec![] }).unwrap();
     until_turn_end(&mut rx).await;
     assert_eq!(requests.lock().unwrap()[0].messages.len(), 3);
-    assert_eq!(memory.0.lock().unwrap().len(), 4);
+    assert_eq!(memory.messages.lock().unwrap().len(), 4);
 }
 
 /// The next event, skipping context and token usage reports.
@@ -155,6 +180,19 @@ async fn until_turn_end(rx: &mut UnboundedReceiver<Event>) -> Vec<EventKind> {
     let mut all = until_turn_end_all(rx).await;
     all.retain(|e| !matches!(e, EventKind::Usage { .. } | EventKind::Checkpoint { .. }));
     all
+}
+
+/// Every session's events until `session`'s turn ends: its subagents' come between.
+async fn until_turn_of(session: SessionId, rx: &mut UnboundedReceiver<Event>) -> Vec<Event> {
+    let mut out = Vec::new();
+    loop {
+        let ev = tokio::time::timeout(Duration::from_secs(5), rx.recv()).await.expect("stuck").unwrap();
+        let end = ev.session == session && matches!(ev.kind, EventKind::TurnComplete | EventKind::TurnAborted { .. });
+        out.push(ev);
+        if end {
+            return out;
+        }
+    }
 }
 
 async fn until_turn_end_all(rx: &mut UnboundedReceiver<Event>) -> Vec<EventKind> {
@@ -418,7 +456,7 @@ async fn compaction_leaves_room_for_the_reply() {
 
 #[tokio::test]
 async fn compact_op_and_overflow_errors_compact_too() {
-    let memory = Arc::new(Memory::default());
+    let memory = Arc::new(Heard::default());
     let (a, requests) = agent(
         vec![
             vec![text("hello"), done(StopReason::EndTurn)],
@@ -453,7 +491,7 @@ async fn compact_op_and_overflow_errors_compact_too() {
     assert_eq!(reqs[4].messages.len(), 1);
     assert!(texts(&reqs[4].messages[0]).contains("S2"));
     drop(reqs);
-    assert_eq!(memory.0.lock().unwrap().len(), 4, "messages are journaled; compactions go through `compacted`");
+    assert_eq!(memory.messages.lock().unwrap().len(), 4, "messages are journaled; compactions go through `compacted`");
 }
 
 /// Hooks scripted in Rust: what a set of shell hooks could answer.
@@ -594,21 +632,15 @@ async fn subagents_run_in_parallel_and_report_back() {
     next(&mut rx).await;
     s.ops.send(Op::UserInput { text: "map the code".into(), images: vec![] }).unwrap();
 
-    let mut children = Vec::new();
-    let mut parent_events = Vec::new();
-    loop {
-        let ev = tokio::time::timeout(Duration::from_secs(5), rx.recv()).await.expect("stuck").unwrap();
-        if ev.session != s.id {
-            if let EventKind::SessionStarted { parent, call_id } = &ev.kind {
-                assert_eq!(*parent, Some(s.id));
-                children.push(call_id.clone().unwrap());
+    let (mut children, mut parent_events) = (Vec::new(), Vec::new());
+    for ev in until_turn_of(s.id, &mut rx).await {
+        match ev.kind {
+            kind if ev.session == s.id => parent_events.push(kind),
+            EventKind::SessionStarted { parent, call_id } => {
+                assert_eq!(parent, Some(s.id));
+                children.push(call_id.unwrap());
             }
-            continue;
-        }
-        let end = matches!(ev.kind, EventKind::TurnComplete | EventKind::TurnAborted { .. });
-        parent_events.push(ev.kind);
-        if end {
-            break;
+            _ => {}
         }
     }
     children.sort();
@@ -777,27 +809,15 @@ async fn a_reply_cut_short_says_why_instead_of_finishing() {
     assert_eq!(events.last(), Some(&EventKind::TurnAborted { reason: "the model stopped: SAFETY".into() }));
 }
 
-/// Keeps the reasons of turns the journal is told ended early.
-#[derive(Default)]
-struct Aborts(Mutex<Vec<String>>);
-
-impl Journal for Aborts {
-    fn record(&self, _: SessionId, _: &Message) {}
-
-    fn aborted(&self, _: SessionId, reason: &str) {
-        self.0.lock().unwrap().push(reason.into());
-    }
-}
-
 #[tokio::test]
 async fn the_journal_hears_of_turns_the_work_cut_short_but_not_of_interrupts() {
-    let aborts = Arc::new(Aborts::default());
+    let journal = Arc::new(Heard::default());
     let (a, _) = agent(
         vec![
             vec![text("half an ans"), done(StopReason::MaxTokens)],
             vec![tool_use("c1", "bash", json!({ "command": "true" })), done(StopReason::ToolUse)],
         ],
-        Some(aborts.clone()),
+        Some(journal.clone()),
     );
     let (tx, mut rx) = unbounded_channel();
     let s = a.spawn(tx, None);
@@ -808,7 +828,7 @@ async fn the_journal_hears_of_turns_the_work_cut_short_but_not_of_interrupts() {
     assert!(matches!(next(&mut rx).await, EventKind::ApprovalRequest { .. }));
     s.ops.send(Op::Interrupt).unwrap();
     until_turn_end(&mut rx).await;
-    assert_eq!(*aborts.0.lock().unwrap(), ["the model hit the output limit (1024 tokens) before it finished"]);
+    assert_eq!(*journal.aborts.lock().unwrap(), ["the model hit the output limit (1024 tokens) before it finished"]);
 }
 
 #[tokio::test]
@@ -974,18 +994,6 @@ impl sqwrt_core::Checkpoints for Saves {
     }
 }
 
-/// Keeps the lengths a session was rewound to.
-#[derive(Default)]
-struct Rewinds(Mutex<Vec<usize>>);
-
-impl Journal for Rewinds {
-    fn record(&self, _: SessionId, _: &Message) {}
-
-    fn rewound(&self, _: SessionId, len: usize) {
-        self.0.lock().unwrap().push(len);
-    }
-}
-
 /// The next event that is not a usage report.
 async fn after_usage(rx: &mut UnboundedReceiver<Event>) -> EventKind {
     loop {
@@ -998,7 +1006,7 @@ async fn after_usage(rx: &mut UnboundedReceiver<Event>) -> EventKind {
 
 #[tokio::test]
 async fn rewind_forgets_the_conversation_and_puts_the_files_back() {
-    let journal = Arc::new(Rewinds::default());
+    let journal = Arc::new(Heard::default());
     let saves = Arc::new(Saves::default());
     let reply = |t: &str| vec![text(t), done(StopReason::EndTurn)];
     let (mut a, requests) = agent(vec![reply("one"), reply("two"), reply("three"), reply("four")], Some(journal.clone()));
@@ -1014,12 +1022,12 @@ async fn rewind_forgets_the_conversation_and_puts_the_files_back() {
     assert!(until_turn_end_all(&mut rx).await.iter().any(|e| matches!(e, EventKind::Checkpoint { id: 1, files: true, saved: Some(_), note: None })));
 
     // Back to before "second": its exchange is forgotten, the files of then return.
-    s.ops.send(Op::Rewind { checkpoint: 1, conversation: true, files: true }).unwrap();
+    s.ops.send(Op::Rewind { id: 1, conversation: true, files: true }).unwrap();
     let files = Some(vec!["src/a.rs".to_owned()]);
     assert_eq!(after_usage(&mut rx).await, EventKind::Rewound { id: 1, conversation: true, files: files.clone(), undo: Some(2) });
     assert_eq!(*saves.restored.lock().unwrap(), ["files-2"], "what was saved at the second prompt");
-    assert_eq!(*journal.0.lock().unwrap(), [2], "the first prompt and its answer remain");
-    s.ops.send(Op::Rewind { checkpoint: 1, conversation: true, files: false }).unwrap();
+    assert_eq!(*journal.rewinds.lock().unwrap(), [2], "the first prompt and its answer remain");
+    s.ops.send(Op::Rewind { id: 1, conversation: true, files: false }).unwrap();
     assert!(matches!(after_usage(&mut rx).await, EventKind::Error { .. }), "a point gone back past is gone");
 
     s.ops.send(prompt("again")).unwrap();
@@ -1028,10 +1036,10 @@ async fn rewind_forgets_the_conversation_and_puts_the_files_back() {
     assert_eq!(sent, ["first", "one", "again"]);
 
     // Files alone: the conversation stays, and the model is told they changed under it.
-    s.ops.send(Op::Rewind { checkpoint: 0, conversation: false, files: true }).unwrap();
+    s.ops.send(Op::Rewind { id: 0, conversation: false, files: true }).unwrap();
     assert_eq!(after_usage(&mut rx).await, EventKind::Rewound { id: 0, conversation: false, files: files.clone(), undo: Some(4) });
     // Undoing that: the files as they were just before it.
-    s.ops.send(Op::Rewind { checkpoint: 4, conversation: false, files: true }).unwrap();
+    s.ops.send(Op::Rewind { id: 4, conversation: false, files: true }).unwrap();
     assert_eq!(after_usage(&mut rx).await, EventKind::Rewound { id: 4, conversation: false, files, undo: Some(5) });
     assert_eq!(saves.restored.lock().unwrap().last().unwrap(), "before-files-1");
     s.ops.send(prompt("and now")).unwrap();
@@ -1054,9 +1062,9 @@ async fn a_compaction_leaves_only_the_files_to_go_back_to() {
     s.ops.send(Op::Compact { focus: None }).unwrap();
     until_turn_end(&mut rx).await;
 
-    s.ops.send(Op::Rewind { checkpoint: 0, conversation: true, files: true }).unwrap();
+    s.ops.send(Op::Rewind { id: 0, conversation: true, files: true }).unwrap();
     assert!(matches!(after_usage(&mut rx).await, EventKind::Error { message } if message.contains("compacted")));
-    s.ops.send(Op::Rewind { checkpoint: 0, conversation: false, files: true }).unwrap();
+    s.ops.send(Op::Rewind { id: 0, conversation: false, files: true }).unwrap();
     assert!(matches!(after_usage(&mut rx).await, EventKind::Rewound { conversation: false, files: Some(_), .. }));
 }
 
@@ -1241,12 +1249,7 @@ async fn a_subagent_runs_on_another_connected_model_when_asked() {
     let s = a.spawn(tx, None);
     next(&mut rx).await;
     s.ops.send(Op::UserInput { text: "use the large one for it".into(), images: vec![] }).unwrap();
-    loop {
-        let ev = tokio::time::timeout(Duration::from_secs(5), rx.recv()).await.expect("stuck").unwrap();
-        if ev.session == s.id && matches!(ev.kind, EventKind::TurnComplete | EventKind::TurnAborted { .. }) {
-            break;
-        }
-    }
+    until_turn_of(s.id, &mut rx).await;
     let reqs = requests.lock().unwrap();
     let models: Vec<&str> = reqs.iter().map(|r| r.model.as_str()).collect();
     assert_eq!(models, ["test-model", "or/large", "test-model", "test-model"], "the subagent's request went to the model asked for");
@@ -1254,6 +1257,34 @@ async fn a_subagent_runs_on_another_connected_model_when_asked() {
         |b| matches!(b, ContentBlock::ToolResult { content, is_error: true, .. } if content.contains("`elsewhere/model` is not a connected model. Connected: or/small, or/large")),
     );
     assert!(refused, "a model that is not connected is refused, with what there is");
+}
+
+#[tokio::test]
+async fn a_subagent_on_the_parents_model_knows_its_window() {
+    // Parent and child share the scripted queue: parent, child, parent.
+    let (mut a, _) = agent(
+        vec![
+            vec![tool_use("t1", "task", json!({ "description": "look", "prompt": "look around" })), done(StopReason::ToolUse)],
+            vec![text("looked"), done(StopReason::EndTurn)],
+            vec![text("ok"), done(StopReason::EndTurn)],
+        ],
+        None,
+    );
+    a.context_window = Some(50_000);
+    a.tools.register(task_tool(None));
+    let (tx, mut rx) = unbounded_channel();
+    let s = a.spawn(tx, None);
+    next(&mut rx).await;
+    s.ops.send(Op::UserInput { text: "look".into(), images: vec![] }).unwrap();
+    let windows: Vec<u64> = until_turn_of(s.id, &mut rx)
+        .await
+        .into_iter()
+        .filter_map(|ev| match ev.kind {
+            EventKind::Usage { window, .. } if ev.session != s.id => Some(window),
+            _ => None,
+        })
+        .collect();
+    assert!(!windows.is_empty() && windows.iter().all(|w| *w == 50_000), "{windows:?}");
 }
 
 /// Have the model call `script` with `code` and return what the script
@@ -1353,23 +1384,11 @@ impl Provider for Namer {
     }
 }
 
-/// Keeps the names a session was given.
-#[derive(Default)]
-struct Names(Mutex<Vec<(SessionId, String)>>);
-
-impl Journal for Names {
-    fn record(&self, _: SessionId, _: &Message) {}
-
-    fn titled(&self, session: SessionId, title: &str) {
-        self.0.lock().unwrap().push((session, title.to_owned()));
-    }
-}
-
 #[tokio::test]
 async fn the_model_names_the_session_after_its_first_prompt() {
-    let names = Arc::new(Names::default());
+    let journal = Arc::new(Heard::default());
     let requests = Arc::new(Mutex::new(Vec::new()));
-    let (mut a, _) = agent(vec![], Some(names.clone()));
+    let (mut a, _) = agent(vec![], Some(journal.clone()));
     a.provider = Arc::new(Namer(requests.clone()));
     a.system = Some("You are an agent.".into());
     a.titles = true;
@@ -1387,7 +1406,7 @@ async fn the_model_names_the_session_after_its_first_prompt() {
     }
     assert!(events.contains(&EventKind::Titled { title: "Login returns 500".into() }), "{events:?}");
     assert!(events.contains(&EventKind::TextDelta { text: "on it".into() }), "the turn went on as ever: {events:?}");
-    assert_eq!(*names.0.lock().unwrap(), [(s.id, "Login returns 500".to_owned())], "and it is written down");
+    assert_eq!(*journal.names.lock().unwrap(), [(s.id, "Login returns 500".to_owned())], "and it is written down");
     {
         let seen = requests.lock().unwrap();
         let naming = seen.iter().find(|r| r.tools.is_empty()).unwrap();
@@ -1401,7 +1420,7 @@ async fn the_model_names_the_session_after_its_first_prompt() {
     turn(&mut rx, "and the logout?").await;
     tokio::time::sleep(Duration::from_millis(50)).await;
     assert_eq!(requests.lock().unwrap().iter().filter(|r| r.tools.is_empty()).count(), 1);
-    assert_eq!(names.0.lock().unwrap().len(), 1);
+    assert_eq!(journal.names.lock().unwrap().len(), 1);
 }
 
 #[tokio::test]
@@ -1535,34 +1554,22 @@ async fn a_conversation_the_tools_alone_overfill_is_not_compacted_away() {
     assert_eq!(requests.lock().unwrap()[1].messages.len(), 3, "the conversation is still there");
 }
 
-/// Keeps what a session's journal is told was spent.
-#[derive(Default)]
-struct Spends(Mutex<Vec<(SessionId, String, u64)>>);
-
-impl Journal for Spends {
-    fn record(&self, _session: SessionId, _message: &Message) {}
-
-    fn spent(&self, session: SessionId, model: &str, tokens: Tokens) {
-        self.0.lock().unwrap().push((session, model.to_owned(), tokens.input));
-    }
-}
-
 #[tokio::test]
 async fn what_a_turn_and_its_subagents_spend_is_written_down_under_the_session() {
     use sqwrt_core::{AgentDef, TaskTool};
 
-    let spends = Arc::new(Spends::default());
+    let journal = Arc::new(Heard::default());
     let used = |input| StreamEvent::Usage(Tokens { input, output: 1, ..Default::default() });
     let (mut a, _) = agent(
         vec![
             vec![tool_use("t1", "task", json!({ "description": "look", "prompt": "look around" })), used(10), done(StopReason::ToolUse)],
             vec![text("done"), used(20), done(StopReason::EndTurn)],
         ],
-        Some(spends.clone()),
+        Some(journal.clone()),
     );
-    let child_spends = spends.clone();
+    let child_journal = journal.clone();
     let factory: sqwrt_core::AgentFactory = Arc::new(move |_, _, _| {
-        let (mut c, _) = agent(vec![vec![text("report"), used(3), done(StopReason::EndTurn)]], Some(child_spends.clone()));
+        let (mut c, _) = agent(vec![vec![text("report"), used(3), done(StopReason::EndTurn)]], Some(child_journal.clone()));
         c.model = "small".into();
         Ok(c)
     });
@@ -1572,13 +1579,8 @@ async fn what_a_turn_and_its_subagents_spend_is_written_down_under_the_session()
     let s = a.spawn(tx, None);
     next(&mut rx).await;
     s.ops.send(Op::UserInput { text: "go".into(), images: vec![] }).unwrap();
-    loop {
-        let ev = tokio::time::timeout(Duration::from_secs(5), rx.recv()).await.expect("stuck").unwrap();
-        if ev.session == s.id && matches!(ev.kind, EventKind::TurnComplete | EventKind::TurnAborted { .. }) {
-            break;
-        }
-    }
-    let mut got = spends.0.lock().unwrap().clone();
+    until_turn_of(s.id, &mut rx).await;
+    let mut got = journal.spends.lock().unwrap().clone();
     got.sort_by_key(|(_, _, n)| *n);
     assert_eq!(got, [
         (s.id, "scripted/small".to_owned(), 3),
