@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
 use futures::StreamExt;
@@ -13,6 +13,7 @@ use tokio::task::JoinHandle;
 use crate::compact;
 use crate::hooks::{HookEvent, HookOutcome, Hooks, Permission};
 use crate::policy::{Policy, Verdict};
+use crate::rules::{List, Rule, Rules};
 use crate::risk;
 use crate::title;
 
@@ -104,9 +105,9 @@ pub struct Agent {
     pub context_window: Option<u64>,
     /// User commands run at the loop's hook points.
     pub hooks: Option<Arc<dyn Hooks>>,
-    /// Tools already allowed for the whole session (a subagent inherits
-    /// its parent's).
-    pub approved: HashSet<String>,
+    /// Rules allowed for the whole session, as written (a subagent
+    /// inherits its parent's); a tool's name allows all of it.
+    pub approved: Vec<String>,
     /// Saves the project's files at each prompt; without it only the
     /// conversation can be rewound.
     pub checkpoints: Option<Arc<dyn Checkpoints>>,
@@ -175,7 +176,11 @@ impl Agent {
         history: Vec<Message>,
     ) -> SessionHandle {
         let (ops_tx, ops_rx) = unbounded_channel();
-        let approved_tools = Arc::new(std::mem::take(&mut self.approved));
+        let approved = std::mem::take(&mut self.approved);
+        let mut rules = Rules::default();
+        for rule in approved.iter().filter_map(|r| Rule::parse(r).ok()) {
+            rules.add(List::Allow, rule);
+        }
         // What the conversation called before stays loaded.
         self.tools.load(history.iter().flat_map(|m| &m.content).filter_map(|b| match b {
             ContentBlock::ToolUse { name, .. } => Some(name.as_str()),
@@ -186,7 +191,8 @@ impl Agent {
             agent: self,
             events,
             history: Arc::new(history),
-            approved_tools,
+            approved: Arc::new(approved),
+            rules,
             call_id,
             children: Children::default(),
             queued: VecDeque::new(),
@@ -242,9 +248,12 @@ struct Session {
     /// before the reply joins, so the history is ours alone again by then
     /// and grows in place instead of being copied.
     history: Arc<Vec<Message>>,
-    /// Shared with the calls' contexts, and copied only when it changes
-    /// while one still holds it.
-    approved_tools: Arc<HashSet<String>>,
+    /// The rules allowed for this session, as written: shared with the
+    /// calls' contexts, and copied only when it changes while one still
+    /// holds it.
+    approved: Arc<Vec<String>>,
+    /// The same, read.
+    rules: Rules,
     /// Ops that arrived mid-turn and wait for the turn to finish.
     queued: VecDeque<Op>,
     /// Tokens the last request used as the provider counted them, and the
@@ -1067,7 +1076,7 @@ impl Session {
             effort: self.agent.effort,
             context_window: self.agent.context_window,
             vision: self.agent.vision,
-            approved: self.approved_tools.clone(),
+            approved: self.approved.clone(),
             children: self.children.clone(),
             calls,
         });
@@ -1128,13 +1137,10 @@ impl Session {
 
         let (mut decision, leaks) = {
             let seen = self.agent.ctx.footprint.lock().unwrap();
-            let decision = self.agent.policy.decide(tool.as_ref(), &call.input, self.agent.mode, &self.agent.ctx.cwd, &seen);
+            let (mode, cwd) = (self.agent.mode, &self.agent.ctx.cwd);
+            let decision = self.agent.policy.decide(tool.as_ref(), &call.input, mode, cwd, &seen, &self.rules);
             (decision, risk::leak(&seen, &call.name, tool.risk(), &call.input))
         };
-        // "Always allow" from earlier holds, except in plan mode.
-        if self.approved_tools.contains(&call.name) && self.agent.mode != Mode::Plan {
-            decision.verdict = Verdict::Allow;
-        }
         match pre.permission {
             Some(Permission::Deny(why)) => {
                 return Ok(Prepared::Done(self.finish(call.id, format!("denied by a PreToolUse hook: {why}"), true)));
@@ -1166,16 +1172,29 @@ impl Session {
                 return Ok(Prepared::Done(self.finish(call.id, why, true)));
             }
             Verdict::Ask => {
+                let suggested = self.agent.policy.suggest(tool.as_ref(), &call.input, &self.agent.ctx.cwd, &self.rules);
                 self.emit(EventKind::ApprovalRequest {
                     call_id: call.id.clone(),
                     tool: call.name.clone(),
                     input: call.input.clone(),
                     reason: decision.reason,
+                    suggested,
                 });
                 match self.await_approval(&call.id, ops).await? {
                     ApprovalDecision::Approve => {}
-                    ApprovalDecision::ApproveForSession => {
-                        Arc::make_mut(&mut self.approved_tools).insert(call.name.clone());
+                    ApprovalDecision::Always { rules, save } => {
+                        // They hold from the next call on whether or not
+                        // the client saves them; none, unsaved, is the
+                        // whole tool for the session.
+                        let rules = if rules.is_empty() && !save { vec![call.name.clone()] } else { rules };
+                        for text in rules {
+                            if let Ok(rule) = Rule::parse(&text)
+                                && !self.approved.contains(&text)
+                            {
+                                self.rules.add(List::Allow, rule);
+                                Arc::make_mut(&mut self.approved).push(text);
+                            }
+                        }
                         // "Always" for a call that could send out a secret
                         // lets such calls go for the rest of the session.
                         // A subagent's "always" ends with it, as its approvals do.

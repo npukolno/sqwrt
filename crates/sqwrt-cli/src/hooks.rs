@@ -22,6 +22,7 @@ use futures::future::{BoxFuture, join_all};
 use regex::Regex;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
+use sqwrt_core::rules::claude_name;
 use sqwrt_core::{HookEvent, HookOutcome, Hooks, Permission};
 use sqwrt_protocol::SessionId;
 use tokio::io::AsyncWriteExt;
@@ -32,26 +33,6 @@ use crate::trust::{Kind, Trust, project_root};
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(60);
 const EVENTS: [&str; 7] =
     ["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop", "SubagentStop", "PreCompact"];
-
-/// sqwrt's tools under the names Claude Code gives its own, so matchers
-/// and scripts written for it work unchanged.
-fn claude_name(tool: &str) -> Option<&'static str> {
-    Some(match tool {
-        "bash" => "Bash",
-        "edit" => "Edit",
-        "write_file" => "Write",
-        "read_file" => "Read",
-        "grep" => "Grep",
-        "glob" => "Glob",
-        "task" => "Task",
-        "web_fetch" => "WebFetch",
-        "web_search" => "WebSearch",
-        "todo_write" => "TodoWrite",
-        "bash_output" => "BashOutput",
-        "kill_shell" => "KillShell",
-        _ => return None,
-    })
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Scope {

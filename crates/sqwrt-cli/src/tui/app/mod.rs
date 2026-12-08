@@ -29,7 +29,7 @@ use serde_json::Value;
 use sqwrt_core::SessionHandle;
 use sqwrt_llm::{ContentBlock, Effort, Image, Message, Role, Tokens};
 use sqwrt_mcp::{Mcp, Status};
-use sqwrt_protocol::{ApprovalDecision, Event, EventKind, Mode, Op, SessionId};
+use sqwrt_protocol::{Event, EventKind, Mode, Op, SessionId};
 use sqwrt_providers::{Discovered, ModelInfo, Store};
 use tokio::sync::mpsc::UnboundedSender;
 
@@ -56,9 +56,17 @@ use crate::providers::{
     client, fetch_models, id_from_url, remove_provider, save_account, save_new_provider, set_strategy,
 };
 
+/// What the approval panel's buttons answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Choice {
+    Allow,
+    /// Allow it and calls like it from now on.
+    Always,
+    Deny,
+}
+
 /// The approval panel's buttons, left to right.
-pub const APPROVAL_CHOICES: [ApprovalDecision; 3] =
-    [ApprovalDecision::Approve, ApprovalDecision::ApproveForSession, ApprovalDecision::Deny];
+pub const APPROVAL_CHOICES: [Choice; 3] = [Choice::Allow, Choice::Always, Choice::Deny];
 
 /// The commands and what each does, in English: shown through `tr_static`.
 pub const COMMANDS: [(&str, &str); 24] = [
@@ -154,7 +162,7 @@ pub enum Hit {
     Close,
     /// A row of the command suggestions.
     Command(usize),
-    Approve(ApprovalDecision),
+    Approve(Choice),
     /// A tool card in the transcript, by entry index.
     Tool(usize),
     /// The model name in the status line.
@@ -460,6 +468,11 @@ pub struct App {
     pub sandbox: Result<Arc<sqwrt_tools::Sandbox>, crate::sandbox::Off>,
     /// Language servers of this folder, shared by every session.
     lsp: Option<Arc<sqwrt_tools::lsp::Lsp>>,
+    /// The permission rules saved for this project, shared by every session.
+    pub rules: crate::permissions::Saved,
+    /// The rules each call waiting for a yes would be always allowed by,
+    /// by its id.
+    approval_rules: std::collections::HashMap<String, Vec<String>>,
     /// Failed servers already reported, so each failure is told once.
     mcp_failed: Vec<String>,
     /// How tool calls get permission; shift+tab cycles it.
@@ -561,6 +574,7 @@ impl App {
         let sandbox = if cfg!(test) { Err(crate::sandbox::Off::Disabled) } else { agent::sandbox(&store, &cwd) };
         let mcp = agent::mcp(&store, &cwd, sandbox.as_deref().ok());
         let lsp = agent::lsp(&store, sandbox.as_deref().ok());
+        let rules = crate::permissions::Saved::load(store.dir(), &cwd);
         let input = Input::with_history(store.dir().join("history.jsonl"));
         let mut app = Self {
             store,
@@ -591,6 +605,8 @@ impl App {
             hooks,
             sandbox,
             lsp,
+            rules,
+            approval_rules: Default::default(),
             mcp_failed: Vec::new(),
             mode: if yolo { Mode::Bypass } else { Mode::Default },
             yolo,
@@ -652,7 +668,7 @@ impl App {
     }
 
     fn shared(&self) -> agent::Shared {
-        agent::Shared { mcp: self.mcp.clone(), hooks: self.hooks.clone(), sandbox: self.sandbox.clone().ok(), lsp: self.lsp.clone() }
+        agent::Shared { mcp: self.mcp.clone(), hooks: self.hooks.clone(), sandbox: self.sandbox.clone().ok(), lsp: self.lsp.clone(), rules: self.rules.clone() }
     }
 
     #[cfg(test)]

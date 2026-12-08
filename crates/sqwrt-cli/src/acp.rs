@@ -26,6 +26,7 @@ use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 
 use crate::agent::{self, Shared, StoreResolver};
 use crate::front::{self, Family, Whose};
+use crate::i18n::t;
 
 const PROTOCOL: u64 = 1;
 /// What a tool's result is cut to in an update; the model has it whole.
@@ -46,8 +47,9 @@ struct Live {
 #[derive(Default)]
 struct State {
     sessions: HashMap<String, Live>,
-    /// Our `session/request_permission`s, by id: the session and the call.
-    asking: HashMap<i64, (String, String)>,
+    /// Our `session/request_permission`s, by id: the session, the call and
+    /// the rules "always" would save.
+    asking: HashMap<i64, (String, String, Vec<String>)>,
     next: i64,
     /// The folders' MCP servers, hooks, sandbox and language servers.
     folders: HashMap<PathBuf, Shared>,
@@ -301,12 +303,23 @@ impl Server {
     /// The editor answered a permission request.
     fn answered(&self, id: &Value, msg: &Value) {
         let mut state = lock(&self.state);
-        let Some((session, call_id)) = id.as_i64().and_then(|id| state.asking.remove(&id)) else { return };
+        let Some((session, call_id, suggested)) = id.as_i64().and_then(|id| state.asking.remove(&id)) else { return };
         let outcome = &msg["result"]["outcome"];
         // Anything not understood is a no.
         let decision = match (outcome["outcome"].as_str(), outcome["optionId"].as_str()) {
             (Some("selected"), Some("allow")) => ApprovalDecision::Approve,
-            (Some("selected"), Some("allow-always")) => ApprovalDecision::ApproveForSession,
+            (Some("selected"), Some("allow-always")) => {
+                // Kept for the project, and read again by every folder's
+                // sessions: two folders can be one repository.
+                let saved = state.sessions.get(&session).and_then(|l| state.folders.get(&l.cwd)).map(|s| s.rules.allow(&suggested));
+                if let Some(Err(e)) = saved {
+                    self.send(update(&session, json!({ "sessionUpdate": "agent_message_chunk", "content": text(&t!("could not save the rules: {}", format!("{e:#}"))) })));
+                }
+                for shared in state.folders.values() {
+                    let _ = shared.reload_rules();
+                }
+                ApprovalDecision::Always { rules: suggested, save: true }
+            }
             _ => ApprovalDecision::Deny,
         };
         if let Some(live) = state.sessions.get(&session) {
@@ -338,12 +351,16 @@ impl Pump {
             match ev.kind {
                 EventKind::TextDelta { text: t } if !child => self.send(update(session, json!({ "sessionUpdate": "agent_message_chunk", "content": text(&t) }))),
                 EventKind::Thinking { text: t } if !child => self.send(update(session, json!({ "sessionUpdate": "agent_thought_chunk", "content": text(&t) }))),
-                EventKind::ApprovalRequest { call_id, tool, input, reason } => {
+                EventKind::ApprovalRequest { call_id, tool, input, reason, suggested } => {
                     let call = self.announce(&call_id, &tool, &input, "pending", child);
+                    // "Always" is offered when a rule could cover the call.
+                    let always = (!suggested.is_empty()).then(|| {
+                        json!({ "optionId": "allow-always", "name": t!("Always allow {}", suggested.join(", ")), "kind": "allow_always" })
+                    });
                     let mut st = lock(&self.state);
                     st.next += 1;
                     let id = st.next;
-                    st.asking.insert(id, (session.clone(), call_id.clone()));
+                    st.asking.insert(id, (session.clone(), call_id.clone(), suggested));
                     drop(st);
                     let mut tool_call = json!({ "toolCallId": call_id });
                     if let Some(r) = reason {
@@ -354,11 +371,10 @@ impl Pump {
                         "params": {
                             "sessionId": session,
                             "toolCall": tool_call,
-                            "options": [
-                                { "optionId": "allow", "name": "Allow once", "kind": "allow_once" },
-                                { "optionId": "allow-always", "name": format!("Always allow {tool} in this session"), "kind": "allow_always" },
-                                { "optionId": "deny", "name": "Deny", "kind": "reject_once" },
-                            ],
+                            "options": std::iter::once(json!({ "optionId": "allow", "name": "Allow once", "kind": "allow_once" }))
+                                .chain(always)
+                                .chain([json!({ "optionId": "deny", "name": "Deny", "kind": "reject_once" })])
+                                .collect::<Vec<_>>(),
                         },
                     }));
                 }

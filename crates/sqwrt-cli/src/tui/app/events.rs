@@ -161,7 +161,8 @@ impl App {
     /// None) or a subagent.
     pub(super) fn tool_event(&mut self, owner: Option<String>, kind: EventKind) {
         match kind {
-            EventKind::ApprovalRequest { call_id, tool, input, reason } => {
+            EventKind::ApprovalRequest { call_id, tool, input, reason, suggested } => {
+                self.approval_rules.insert(call_id.clone(), suggested);
                 self.tell_desktop(format!("{} {}", crate::front::question(&tool), crate::front::brief(&input)));
                 self.approval_choice = 0;
                 // The rules' reason, said in the user's language.

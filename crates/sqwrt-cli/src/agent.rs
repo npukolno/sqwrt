@@ -15,6 +15,7 @@ use sqwrt_tools::{Sandbox, ToolContext, ToolRegistry};
 use crate::checkpoints::Shadow;
 use crate::context::{Context, Remember};
 use crate::hooks::HookRunner;
+use crate::permissions::Saved;
 use crate::sandbox::Off;
 use crate::sessions::Sessions;
 use crate::trail::{MarkDeadEnd, Trail};
@@ -204,19 +205,27 @@ pub fn sandbox(store: &Store, cwd: &std::path::Path) -> Result<Arc<Sandbox>, Off
 }
 
 /// What sessions of one folder share: MCP connections, hooks, the
-/// sandbox, the language servers.
+/// sandbox, the language servers, the saved permission rules.
 #[derive(Clone)]
 pub struct Shared {
     pub mcp: Arc<Mcp>,
     pub hooks: Arc<HookRunner>,
     pub sandbox: Option<Arc<Sandbox>>,
     pub lsp: Option<Arc<sqwrt_tools::lsp::Lsp>>,
+    pub rules: Saved,
 }
 
 impl Shared {
     pub fn new(store: &Store, cwd: &std::path::Path) -> Self {
         let sandbox = sandbox(store, cwd).ok();
-        Self { mcp: mcp(store, cwd, sandbox.as_deref()), hooks: hooks(store, cwd), lsp: lsp(store, sandbox.as_deref()), sandbox }
+        let (mcp, hooks, lsp) = (mcp(store, cwd, sandbox.as_deref()), hooks(store, cwd), lsp(store, sandbox.as_deref()));
+        Self { mcp, hooks, lsp, sandbox, rules: Saved::load(store.dir(), cwd) }
+    }
+
+    /// Read the saved permission rules again after the settings changed:
+    /// every session built from this applies them from its next call.
+    pub fn reload_rules(&self) -> Result<(), String> {
+        self.rules.reload()
     }
 }
 
@@ -339,7 +348,7 @@ fn assemble(
         model,
         resolver: None,
         tools,
-        policy: Policy::default(),
+        policy: Policy::with_rules(shared.rules.shared()),
         system: Some(system),
         ctx,
         max_tokens: MAX_TOKENS,
@@ -411,6 +420,7 @@ mod tests {
             hooks: Arc::new(HookRunner::load(&dir.join("no-hooks"), &dir.join("no-project"))),
             sandbox: None,
             lsp: None,
+            rules: Saved::none(),
         };
 
         let agent = build(Arc::new(StoreResolver::new(store.clone())), &shared, "p/m", cwd.clone()).unwrap();

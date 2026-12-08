@@ -24,6 +24,8 @@ use std::sync::Mutex;
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
+use sqwrt_core::List;
+
 use crate::i18n::Lang;
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -163,12 +165,91 @@ fn parse(path: &Path) -> Result<Settings, Broken> {
     if text.trim().is_empty() {
         return Ok(Settings::default());
     }
-    serde_json::from_str::<Settings>(&text).map_err(|e| Broken {
+    let settings = serde_json::from_str::<Settings>(&text).map_err(|e| Broken {
         path: path.to_owned(),
         line: e.line(),
         column: e.column(),
         message: message(&e),
+    })?;
+    valid(&settings).map_err(|message| Broken { path: path.to_owned(), line: 0, column: 0, message })?;
+    Ok(settings)
+}
+
+/// Every permission rule reads: a rule sqwrt would skip could leave a
+/// call allowed that the user meant to deny.
+fn valid(settings: &Settings) -> Result<(), String> {
+    let p = &settings.permissions;
+    let places = std::iter::once(("permissions".to_owned(), (&p.allow, &p.ask, &p.deny)))
+        .chain(p.projects.iter().map(|(root, r)| (format!("permissions.projects[{root:?}]"), (&r.allow, &r.ask, &r.deny))));
+    for (place, (allow, ask, deny)) in places {
+        for (list, rules) in [(List::Allow, allow), (List::Ask, ask), (List::Deny, deny)] {
+            for rule in rules {
+                sqwrt_core::Rule::parse(rule).map_err(|e| format!("{place}.{}: {e}", list.name()))?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The rules that hold in the project at `root` (see
+/// `crate::trust::project_root`): the lists for every project, then its own.
+pub fn rules(settings: &Settings, root: &Path) -> Result<sqwrt_core::Rules, String> {
+    let p = &settings.permissions;
+    let own = p.projects.get(&project_key(root));
+    let join = |all: &[String], one: Option<&Vec<String>>| all.iter().chain(one.into_iter().flatten()).cloned().collect::<Vec<_>>();
+    sqwrt_core::Rules::parse(
+        &join(&p.allow, own.map(|r| &r.allow)),
+        &join(&p.ask, own.map(|r| &r.ask)),
+        &join(&p.deny, own.map(|r| &r.deny)),
+    )
+}
+
+/// How a project's root is written under `permissions.projects`.
+pub fn project_key(root: &Path) -> String {
+    sqwrt_tools::platform::shown(root)
+}
+
+/// Add `rules` to a list, for every project or for the one at `project`
+/// (its root); those it has already stay once.
+pub fn add_rules(home: &Path, project: Option<&Path>, list: List, rules: &[String]) -> anyhow::Result<()> {
+    for rule in rules {
+        sqwrt_core::Rule::parse(rule).map_err(anyhow::Error::msg)?;
+    }
+    update(home, |root| {
+        let listed = list_at(root, project, list);
+        for rule in rules {
+            if !listed.iter().any(|r| r.as_str() == Some(rule)) {
+                listed.push(rule.as_str().into());
+            }
+        }
     })
+}
+
+/// Take `rule` out of a list; whether it was there.
+#[allow(dead_code, reason = "the /permissions screen removes rules with it")]
+pub fn remove_rule(home: &Path, project: Option<&Path>, list: List, rule: &str) -> anyhow::Result<bool> {
+    let mut found = false;
+    update(home, |root| {
+        let listed = list_at(root, project, list);
+        let before = listed.len();
+        listed.retain(|r| r.as_str() != Some(rule));
+        found = listed.len() != before;
+    })?;
+    Ok(found)
+}
+
+/// The array of a list's rules in the file, made when it is not there.
+fn list_at<'a>(root: &'a mut Map<String, Value>, project: Option<&Path>, list: List) -> &'a mut Vec<Value> {
+    let key = project.map(project_key);
+    let place = match &key {
+        Some(key) => object(root, &["permissions", "projects", key]),
+        None => object(root, &["permissions"]),
+    };
+    let slot = place.entry(list.name()).or_insert_with(|| Value::Array(Vec::new()));
+    if !slot.is_array() {
+        *slot = Value::Array(Vec::new());
+    }
+    slot.as_array_mut().expect("made an array above")
 }
 
 /// serde's message without the " at line 3 column 5" it ends with: the
@@ -196,12 +277,9 @@ pub fn update(home: &Path, change: impl FnOnce(&mut Map<String, Value>)) -> anyh
     };
     change(&mut root);
     let text = serde_json::to_string_pretty(&Value::Object(root))? + "\n";
-    let settings: Settings = serde_json::from_str(&text).map_err(|e| Broken {
-        path: path.clone(),
-        line: 0,
-        column: 0,
-        message: format!("the change would break it: {}", message(&e)),
-    })?;
+    let broken = |why: String| Broken { path: path.clone(), line: 0, column: 0, message: format!("the change would break it: {why}") };
+    let settings: Settings = serde_json::from_str(&text).map_err(|e| broken(message(&e)))?;
+    valid(&settings).map_err(broken)?;
     std::fs::create_dir_all(home)?;
     let tmp = path.with_extension("json.tmp");
     std::fs::write(&tmp, text)?;
@@ -269,6 +347,46 @@ mod tests {
         std::fs::write(path(&home), r#"{ "sandbox": { "network": false "#).unwrap();
         assert!(!load(&home).unwrap().sandbox.network, "not the looser default");
         assert!(check(&home).is_err());
+    }
+
+    #[test]
+    fn a_bad_rule_is_refused_by_name() {
+        let home = home("rule");
+        std::fs::write(path(&home), r#"{ "permissions": { "allow": ["bash(npm test *)"], "deny": ["bash(git push"] } }"#).unwrap();
+        let e = check(&home).unwrap_err();
+        assert_eq!((e.line, e.message.as_str()), (0, "permissions.deny: `bash(git push`: the pattern must end with `)`"));
+        std::fs::write(path(&home), r#"{ "permissions": { "projects": { "/w": { "ask": ["grep(x)"] } } } }"#).unwrap();
+        assert!(check(&home).unwrap_err().message.starts_with("permissions.projects[\"/w\"].ask: `grep(x)`"));
+    }
+
+    #[test]
+    fn a_project_gets_the_rules_for_all_and_its_own() {
+        let home = home("effective");
+        let (app, other) = (Path::new("/work/app"), Path::new("/work/other"));
+        add_rules(&home, None, List::Deny, &["bash(rm *)".into()]).unwrap();
+        add_rules(&home, Some(app), List::Allow, &["bash(npm test *)".into(), "edit(src/**)".into()]).unwrap();
+        add_rules(&home, Some(app), List::Allow, &["bash(npm test *)".into()]).unwrap();
+        add_rules(&home, None, List::Allow, &["web_fetch(domain:docs.rs)".into()]).unwrap();
+        let settings = load(&home).unwrap();
+        let texts = |root: &Path, list: List| -> Vec<String> {
+            rules(&settings, root).unwrap().list(list).iter().map(|r| r.text().to_owned()).collect()
+        };
+        assert_eq!(texts(app, List::Allow), ["web_fetch(domain:docs.rs)", "bash(npm test *)", "edit(src/**)"], "once each");
+        assert_eq!(texts(other, List::Allow), ["web_fetch(domain:docs.rs)"]);
+        assert_eq!((texts(app, List::Deny), texts(other, List::Ask)), (vec!["bash(rm *)".to_owned()], vec![]));
+
+        assert!(add_rules(&home, None, List::Ask, &["bash(".into()]).unwrap_err().to_string().contains("`bash(`"));
+        assert!(remove_rule(&home, Some(app), List::Allow, "edit(src/**)").unwrap());
+        assert!(!remove_rule(&home, Some(app), List::Allow, "edit(src/**)").unwrap(), "gone already");
+        assert!(!remove_rule(&home, None, List::Allow, "bash(npm test *)").unwrap(), "it is the project's");
+        assert_eq!(texts_after(&home, app), ["web_fetch(domain:docs.rs)", "bash(npm test *)"]);
+        // Writing a bad rule by hand into the file is refused by the next change too.
+        std::fs::write(path(&home), r#"{ "permissions": { "allow": ["bash("] } }"#).unwrap();
+        assert!(add_rules(&home, None, List::Allow, &["bash".into()]).is_err());
+    }
+
+    fn texts_after(home: &Path, root: &Path) -> Vec<String> {
+        rules(&load(home).unwrap(), root).unwrap().allow.iter().map(|r| r.text().to_owned()).collect()
     }
 
     #[test]

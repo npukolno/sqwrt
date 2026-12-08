@@ -7,6 +7,7 @@ mod front;
 mod hooks;
 mod i18n;
 mod market;
+mod permissions;
 mod providers;
 mod running;
 mod run;

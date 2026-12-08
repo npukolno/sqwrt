@@ -601,6 +601,47 @@ before: `web_fetch`, `web_search`, MCP tools, and commands that talk to the
 network, name a URL or hand code to an interpreter. The question says what
 was read; "always" lets such calls go for the rest of the session.
 
+**Rules** say what runs, what asks and what never runs, whatever the mode
+would do. They live in your `$SQWRT_HOME/settings.json` only, for every
+project or for one (by its repository's root), so a repository cannot
+allow its own commands:
+
+```json
+{ "permissions": {
+    "allow": ["bash(npm test *)", "web_fetch(domain:docs.rs)", "mcp__github__*"],
+    "ask":   ["bash(git push *)"],
+    "deny":  ["bash(rm -rf *)", "read_file(.env)"],
+    "projects": { "/home/me/app": { "allow": ["edit(src/**)", "bash(cargo *)"] } } } }
+```
+
+A rule is a tool's name (`*` matches any run of characters:
+`mcp__github__*`), or a tool with a pattern. `bash(…)` is a glob over one
+simple command, where a trailing ` *` also matches the command alone
+(`npm test *` covers `npm test`). `edit(…)`, `write_file(…)` and
+`read_file(…)` take a glob over the path from the project's root
+(`src/**`), or absolute, or from `~/`. `web_fetch(domain:docs.rs)` is the
+host and its subdomains, `web_fetch(https://docs.rs/*)` a glob over the
+URL. Claude Code's spelling works too: `Bash(npm test:*)`, `Edit(src/**)`,
+`WebFetch(domain:docs.rs)`. A rule that does not read stops sqwrt at the
+start, naming it.
+
+A command line is matched one simple command at a time: an allow rule must
+cover every command of `a && b | c`, none of them may write outside the
+project, and nothing may be run to fill in its words (`$(…)`, backticks);
+a deny or an ask rule needs only one, also past `env`, `timeout` or `sudo`
+and inside `sh -c '…'`. Under PowerShell an allow rule covers only a line
+that is a single command. Deny beats ask, ask beats allow, allow beats the
+mode. Deny holds in every mode, bypass too; ask in every mode but bypass;
+allow in default and auto, while plan mode still runs nothing that changes
+anything. Leaving the sandbox and a call that could send out a secret ask
+whatever the rules allow.
+
+"Always" on a question saves the rules that cover the call and calls like
+it for the project, and they apply at once to every session:
+`bash(npm test *)` for `npm test --watch`, the exact command for shells,
+interpreters and programs that can do anything (`rm`, `curl`, `python`),
+the file's folder (`edit(src/tui/**)`), the host of a fetch.
+
 ## Providers
 
 No per-vendor code and no config files to hand-edit. In the TUI, `/providers` →

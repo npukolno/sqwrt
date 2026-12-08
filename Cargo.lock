@@ -3283,6 +3283,7 @@ name = "sqwrt-core"
 version = "0.1.0"
 dependencies = [
  "futures",
+ "globset",
  "serde",
  "serde_json",
  "sqwrt-llm",

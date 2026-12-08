@@ -216,7 +216,7 @@ async fn approval_buttons_by_keys_and_mouse() {
     assert_eq!(app.approval_choice, 2);
 
     screen(&mut app);
-    let (x, y) = hit_spot(&app, Hit::Approve(sqwrt_protocol::ApprovalDecision::Approve));
+    let (x, y) = hit_spot(&app, Hit::Approve(super::app::Choice::Allow));
     click(&mut app, x, y);
     assert!(matches!(app.entries.last().unwrap().kind, EntryKind::Tool { state: ToolState::Running, .. }));
 }
@@ -979,7 +979,7 @@ async fn subagent_calls_hang_under_their_task_and_fold_when_done() {
     // Child ids may repeat the parent's; they stay apart.
     ev(&mut app, child, EventKind::ToolCallBegin { call_id: "x".into(), tool: "grep".into(), input: json!({ "pattern": "login" }) });
     ev(&mut app, child, EventKind::ToolCallEnd { call_id: "x".into(), output: "src/auth.rs:3".into(), is_error: false });
-    ev(&mut app, child, EventKind::ApprovalRequest { call_id: "c2".into(), tool: "bash".into(), input: json!({ "command": "ls src" }), reason: None });
+    ev(&mut app, child, EventKind::ApprovalRequest { call_id: "c2".into(), tool: "bash".into(), input: json!({ "command": "ls src" }), reason: None, suggested: vec![] });
     ev(&mut app, child, EventKind::TextDelta { text: "not shown".into() });
 
     let s = screen(&mut app);
@@ -1833,14 +1833,14 @@ async fn the_title_and_the_desktop_are_told_when_sqwrt_needs_the_user() {
     typed(&mut app, "fix the build");
     key(&mut app, KeyCode::Enter);
     assert_eq!(app.window_title(), "◌ fix the build · sqwrt");
-    ev(&mut app, EventKind::ApprovalRequest { call_id: "c1".into(), tool: "bash".into(), input: json!({ "command": "cargo build" }), reason: None });
+    ev(&mut app, EventKind::ApprovalRequest { call_id: "c1".into(), tool: "bash".into(), input: json!({ "command": "cargo build" }), reason: None, suggested: vec![] });
     assert_eq!(app.window_title(), "● allow bash? · sqwrt");
     assert_eq!(app.notify, None, "nothing is sent to the desktop while the terminal may have the focus");
 
     // Once the terminal says it lost the focus, the desktop is told.
     key(&mut app, KeyCode::Char('y'));
     app.on_terminal(Event::FocusLost);
-    ev(&mut app, EventKind::ApprovalRequest { call_id: "c2".into(), tool: "bash".into(), input: json!({ "command": "cargo test" }), reason: None });
+    ev(&mut app, EventKind::ApprovalRequest { call_id: "c2".into(), tool: "bash".into(), input: json!({ "command": "cargo test" }), reason: None, suggested: vec![] });
     assert_eq!(app.notify.take().as_deref(), Some("allow bash? cargo test"));
     key(&mut app, KeyCode::Char('y'));
     ev(&mut app, EventKind::TurnComplete);
@@ -2425,4 +2425,22 @@ async fn russian_toasts_notices_and_counts() {
     run(&mut app, "/rewind");
     let s = screen(&mut app);
     assert!(s.contains("эта сессия") && s.contains("пока некуда откатываться"), "{s}");
+}
+
+#[tokio::test]
+async fn always_saves_the_suggested_rules_for_the_project() {
+    use serde_json::json;
+    use sqwrt_protocol::{Event as CoreEvent, EventKind};
+
+    let (mut app, main) = app_with_model();
+    let suggested = vec!["bash(cargo build *)".to_owned()];
+    let kind = EventKind::ApprovalRequest { call_id: "c1".into(), tool: "bash".into(), input: json!({ "command": "cargo build" }), reason: None, suggested };
+    app.on_event(CoreEvent { session: main, kind });
+    key(&mut app, KeyCode::Char('a'));
+    assert!(matches!(app.entries.last().unwrap().kind, EntryKind::Tool { state: ToolState::Running, .. }));
+    assert_eq!(app.toast.as_ref().map(|t| t.text.as_str()), Some("always allowed: bash(cargo build *)"));
+    assert_eq!(app.rules.shared().read().unwrap().allow[0].text(), "bash(cargo build *)", "running sessions have it at once");
+    let settings = crate::settings::load(app.store.dir()).unwrap();
+    let root = crate::settings::project_key(app.rules.root());
+    assert_eq!(settings.permissions.projects[&root].allow, ["bash(cargo build *)"]);
 }

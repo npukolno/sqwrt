@@ -1,6 +1,7 @@
 //! Keys and pastes outside the popups, and the commands they run.
 
 use super::*;
+use sqwrt_protocol::ApprovalDecision;
 
 impl App {
     pub fn on_terminal(&mut self, ev: TermEvent) {
@@ -101,9 +102,9 @@ impl App {
                 Some(Action::Left) => return self.approval_choice = (self.approval_choice + n - 1) % n,
                 Some(Action::Right) => return self.approval_choice = (self.approval_choice + 1) % n,
                 Some(Action::Open) => APPROVAL_CHOICES[self.approval_choice.min(n - 1)],
-                Some(Action::Allow) => ApprovalDecision::Approve,
-                Some(Action::AlwaysAllow) => ApprovalDecision::ApproveForSession,
-                Some(Action::Deny) => ApprovalDecision::Deny,
+                Some(Action::Allow) => Choice::Allow,
+                Some(Action::AlwaysAllow) => Choice::Always,
+                Some(Action::Deny) => Choice::Deny,
                 _ => return,
             };
             return self.decide(decision);
@@ -238,17 +239,36 @@ impl App {
         self.toast(said, Level::Info);
     }
 
-    pub(super) fn decide(&mut self, decision: ApprovalDecision) {
+    pub(super) fn decide(&mut self, choice: Choice) {
         let Some(i) = self.awaiting_approval() else { return };
         let entry = &mut self.entries[i];
         if let EntryKind::Tool { call_id, state, .. } = &mut entry.kind {
-            *state = match decision {
-                ApprovalDecision::Deny => ToolState::Done { ok: false },
+            *state = match choice {
+                Choice::Deny => ToolState::Done { ok: false },
                 _ => ToolState::Running,
             };
             entry.rev += 1;
             let call_id = call_id.clone();
+            let suggested = self.approval_rules.remove(&call_id).unwrap_or_default();
+            let decision = match choice {
+                Choice::Allow => ApprovalDecision::Approve,
+                Choice::Always => ApprovalDecision::Always { rules: suggested.clone(), save: true },
+                Choice::Deny => ApprovalDecision::Deny,
+            };
             self.send(Op::Approval { call_id, decision });
+            if choice == Choice::Always {
+                self.save_rules(&suggested);
+            }
+        }
+    }
+
+    /// Keep the rules "always" added in the project's settings, so later
+    /// sessions, and those running now, allow the same calls.
+    fn save_rules(&mut self, rules: &[String]) {
+        match self.rules.allow(rules) {
+            Ok(()) if rules.is_empty() => {}
+            Ok(()) => self.toast(crate::i18n::t!("always allowed: {}", rules.join(", ")), Level::Info),
+            Err(e) => self.toast(crate::i18n::t!("could not save the rules: {}", format!("{e:#}")), Level::Error),
         }
     }
 
