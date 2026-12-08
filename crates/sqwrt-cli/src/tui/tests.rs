@@ -2001,8 +2001,13 @@ async fn an_at_names_a_file_and_a_bang_runs_a_command() {
     let mut app = App::new(store, None, false, tx, bg).unwrap();
     app.cwd = dir.clone();
 
-    // What follows an @ is looked for among the folder's files, by its letters.
+    // What follows an @ is looked for among the folder's files, by its
+    // letters, once they are listed.
     typed(&mut app, "what does @mnrs");
+    assert!(app.suggestions().is_empty(), "nothing until the folder is listed");
+    let listed = tokio::time::timeout(std::time::Duration::from_secs(20), done.recv()).await.unwrap().unwrap();
+    assert!(matches!(listed, Bg::Files(_)));
+    app.on_bg(listed);
     let s = screen(&mut app);
     println!("{s}");
     assert!(s.contains(" files ") && s.contains("› src/main.rs") && !s.contains("README.md"), "{s}");

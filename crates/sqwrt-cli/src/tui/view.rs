@@ -4,6 +4,8 @@
 //! status line. Dialogs are centered popups on top (see `popup`). Every
 //! clickable spot is recorded in `app.hits` for the mouse.
 
+use std::rc::Rc;
+
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Margin, Rect};
 use ratatui::style::Modifier;
@@ -30,9 +32,11 @@ const COMMAND_ROWS: usize = 8;
 
 type Hits = Vec<(Rect, Hit)>;
 
-enum Panel<'a> {
-    Find { query: &'a str, at: usize, count: usize },
-    Approval { tool: &'a str, input: &'a Value, choice: usize, reason: Option<&'a str> },
+/// What drops in above the prompt, as the frame found it: it is made once
+/// and drawn after the transcript, which changes the app.
+enum Panel {
+    Find { query: String, at: usize, count: usize },
+    Approval { tool: String, lines: Rc<[String]>, choice: usize, reason: Option<String> },
     Commands { cmds: Vec<(String, String)>, choice: usize },
 }
 
@@ -54,7 +58,8 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     // Attached pictures show above the text, with their names under them.
     let attach_row = if app.attachments.is_empty() { 0 } else { pictures::ATTACHED.height + 2 };
     let input_rows = app.input.layout(text_width).0.len().clamp(1, 8) as u16 + attach_row;
-    let panel_height = panel(app).map_or(0, |p| panel_height(&p, column.width));
+    let mut panel = panel(app, column.width);
+    let panel_height = panel.as_ref().map_or(0, panel_height);
 
     let [transcript, panel_area, input] = Layout::vertical([
         Constraint::Min(1),
@@ -65,13 +70,16 @@ pub fn draw(f: &mut Frame, app: &mut App) {
 
     let mut hits = Hits::new();
     let header_seen = draw_transcript(f, app, transcript, &mut hits);
+    // The search counts what it finds as the transcript is drawn.
+    if let (Some(Panel::Find { at, count, .. }), Some(find)) = (&mut panel, &app.find) {
+        (*at, *count) = (find.at, find.count);
+    }
     // Once the header is out of view Sqwrtik shows in the side panel, or
     // small in the status line without one.
     if let Some(area) = side_area {
         side::draw(f, app, area, !header_seen, &mut hits);
     }
     let tiny = side_area.is_none() && !header_seen;
-    let panel = panel(app);
     if let Some(p) = &panel {
         draw_panel(f, p, panel_area, &mut hits);
     }
@@ -102,15 +110,19 @@ fn draw_toast(f: &mut Frame, app: &App, area: Rect) {
     f.render_widget(Paragraph::new(lines).block(block.padding(ratatui::widgets::Padding::horizontal(1))), r);
 }
 
-fn panel(app: &App) -> Option<Panel<'_>> {
+fn panel(app: &App, width: u16) -> Option<Panel> {
     if app.overlay.is_some() {
         return None;
     }
     if let Some((tool, input)) = app.approval() {
-        return Some(Panel::Approval { tool, input, choice: app.approval_choice, reason: app.approval_reason.as_deref() });
+        // The call asked about changes only with an event, and the app's
+        // stamp with it.
+        let lines = app.asking.get((app.stamp, width), || command_lines(input, width).into());
+        let reason = app.approval_reason.clone();
+        return Some(Panel::Approval { tool: tool.to_owned(), lines, choice: app.approval_choice, reason });
     }
     if let Some(find) = &app.find {
-        return Some(Panel::Find { query: &find.query, at: find.at, count: find.count });
+        return Some(Panel::Find { query: find.query.clone(), at: find.at, count: find.count });
     }
     let cmds = app.suggestions();
     let choice = app.command_choice.min(cmds.len().saturating_sub(1));
@@ -766,10 +778,10 @@ fn draw_status(f: &mut Frame, app: &App, area: Rect, tiny: bool, hits: &mut Hits
 
 // ── panels ──────────────────────────────────────────────────────────────
 
-fn panel_height(panel: &Panel, width: u16) -> u16 {
+fn panel_height(panel: &Panel) -> u16 {
     let body = match panel {
         Panel::Find { .. } => 1,
-        Panel::Approval { input, reason, .. } => command_lines(input, width).len() + 2 + usize::from(reason.is_some()),
+        Panel::Approval { lines, reason, .. } => lines.len() + 2 + usize::from(reason.is_some()),
         Panel::Commands { cmds, .. } => cmds.len().min(COMMAND_ROWS),
     };
     body as u16 + 2
@@ -803,13 +815,13 @@ fn draw_panel(f: &mut Frame, panel: &Panel, area: Rect, hits: &mut Hits) {
             f.render_widget(Paragraph::new(Line::from(Span::styled(tally, theme::fg(MUTED))).right_aligned()), inner);
             f.set_cursor_position((inner.x + 2 + query.width() as u16, inner.y));
         }
-        Panel::Approval { tool, input, choice, reason } => {
+        Panel::Approval { tool, lines: command, choice, reason } => {
             let title = format!("allow {tool}?");
             let keys = keymap::hint(&[Place::Approval], area.width.saturating_sub(6) as usize);
             let block = frame(&title, true).title_bottom(hint(&keys));
             let inner = block.inner(area).inner(Margin { horizontal: 1, vertical: 0 });
             f.render_widget(block, area);
-            let mut lines: Vec<Line> = command_lines(input, area.width).into_iter().map(Line::raw).collect();
+            let mut lines: Vec<Line> = command.iter().map(|l| Line::raw(l.as_str())).collect();
             if let Some(why) = reason {
                 lines.push(Line::from(Span::styled(format!("⚠ {why}"), theme::fg(ERR))));
             }

@@ -251,24 +251,6 @@ impl App {
         }
     }
 
-    /// Commands matching what is typed, while typing the command word.
-    /// Built-in commands, then skills.
-    pub fn suggestions(&self) -> Vec<(String, String)> {
-        if self.overlay.is_none()
-            && let Some(typed) = self.input.mention()
-        {
-            return self.files_like(typed);
-        }
-        let text = self.input.text();
-        // A command recalled from history is walked past, not completed.
-        if !text.starts_with('/') || text.contains(char::is_whitespace) || self.overlay.is_some() || self.input.browsing() {
-            return Vec::new();
-        }
-        let builtins = COMMANDS.iter().map(|(c, d)| (c.to_string(), d.to_string()));
-        let skills = self.skills.iter().map(|s| (format!("/{}", s.name), s.description.clone()));
-        builtins.chain(skills).filter(|(c, _)| c.starts_with(text)).collect()
-    }
-
     pub(super) fn submit(&mut self) {
         let text = self.input.text().trim().to_owned();
         if text.is_empty() {

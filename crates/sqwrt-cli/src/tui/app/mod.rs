@@ -33,6 +33,7 @@ use sqwrt_providers::{Discovered, ModelInfo, Store};
 use tokio::sync::mpsc::UnboundedSender;
 
 use clipboard::{clipboard_image, copy};
+use mention::Suggesting;
 pub use mouse::Selection;
 pub use sqwrt_tools::builtin::TodoStatus;
 pub use usage::{Answer, Plans};
@@ -41,6 +42,7 @@ use super::dialog::{self, EffortPicker, Palette, PaletteItem, Pick, Picker, Prov
 use super::input::Input;
 use super::keymap::{self, Action, Place};
 use super::mascot::{Clock, Fullness, Look, Mood, POKE_TICKS, Pace};
+use super::memo::Memo;
 use super::pictures::Pictures;
 use super::screen::{Screen, Tab, Target};
 use crate::agent::{self, StoreResolver};
@@ -124,6 +126,8 @@ pub enum Bg {
     Usage { provider: String, answers: Vec<(String, Result<Option<sqwrt_providers::Usage>, String>)> },
     /// What was done in every folder's sessions.
     Counted(crate::sessions::Activity),
+    /// The folder's files, for naming one with `@`.
+    Files(Vec<String>),
 }
 
 /// Something on screen the mouse can click, recorded by the view each frame.
@@ -394,6 +398,8 @@ pub struct App {
     pub approval_reason: Option<String>,
     /// The highlighted button of the approval panel.
     pub approval_choice: usize,
+    /// What the approval panel shows of the call, for a stamp and a width.
+    pub asking: Memo<(u64, u16), std::rc::Rc<[String]>>,
     /// The highlighted row of the command suggestions.
     pub command_choice: usize,
     /// A ChatGPT sign-in in flight and where a pasted address goes.
@@ -447,6 +453,11 @@ pub struct App {
     pub branch: Option<String>,
     /// The folder's files, for naming one with `@`, and when they were listed.
     files: Option<(Instant, Vec<String>)>,
+    /// They are being listed, away from the keys.
+    listing: bool,
+    /// What the panel under the prompt suggests, for the frames and keys
+    /// that ask until the prompt or the app changes.
+    suggested: Memo<Suggesting, Vec<(String, String)>>,
     /// What `!commands` printed since the last prompt, to go with the next.
     asides: Vec<String>,
     /// How many `!commands` were run, to tell their cards apart.
@@ -531,6 +542,7 @@ impl App {
             yolo,
             approval_reason: None,
             approval_choice: 0,
+            asking: Memo::default(),
             command_choice: 0,
             hits: Vec::new(),
             popup: None,
@@ -555,6 +567,8 @@ impl App {
             recent: Vec::new(),
             branch: None,
             files: None,
+            listing: false,
+            suggested: Memo::default(),
             asides: Vec::new(),
             ran: 0,
             focused: None,

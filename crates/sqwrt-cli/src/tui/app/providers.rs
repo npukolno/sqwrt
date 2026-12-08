@@ -21,6 +21,7 @@ impl App {
             Bg::Changed { since, result } => return self.changed(since, result),
             Bg::Usage { provider, answers } => return self.told_usage(provider, answers),
             Bg::Counted(activity) => return self.counted(activity),
+            Bg::Files(files) => return self.listed_files(files),
             bg => bg,
         };
         // Results for a dialog that was closed meanwhile are dropped.
@@ -90,7 +91,8 @@ impl App {
             | Bg::Ran { .. }
             | Bg::Changed { .. }
             | Bg::Usage { .. }
-            | Bg::Counted(_) => {
+            | Bg::Counted(_)
+            | Bg::Files(_) => {
                 unreachable!("handled above")
             }
             Bg::Refreshed { provider, result } => {

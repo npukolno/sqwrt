@@ -20,7 +20,7 @@ impl App {
             return self.toast(text, Level::Error);
         }
         let selected = self.model.as_ref().and_then(|m| items.iter().position(|(id, _)| id == m)).unwrap_or(0);
-        self.overlay = Some(Overlay::Models(Picker { query: String::new(), items, selected }));
+        self.overlay = Some(Overlay::Models(Picker::new(items, selected)));
     }
 
     pub(super) fn pick_model(&mut self) {
@@ -185,7 +185,7 @@ impl App {
             label: s.title,
             pick: Pick::Session(s.id),
         }));
-        self.overlay = Some(Overlay::Palette(Palette { query: String::new(), items, selected: 0 }));
+        self.overlay = Some(Overlay::Palette(Palette::new(items)));
     }
 
     pub(super) fn on_palette_key(&mut self, key: KeyEvent) {
