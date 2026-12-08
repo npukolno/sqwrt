@@ -79,6 +79,9 @@ struct Server {
 
 pub struct Mcp {
     cwd: PathBuf,
+    /// Connections find their server by its index here and its generation:
+    /// a server is never removed or moved, only turned off, so an index
+    /// names the same server for as long as this lives.
     servers: Mutex<Vec<Server>>,
     errors: Vec<String>,
     /// The project's `.mcp.json` as it was read: its path and text.
