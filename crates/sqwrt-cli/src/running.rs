@@ -31,8 +31,19 @@ pub fn mark(store: &Store) -> Option<Mark> {
 /// name a process that has since become something else.
 fn is_sqwrt(pid: &str) -> bool {
     let ours = std::env::current_exe().ok().and_then(|e| e.file_name().map(|n| n.to_owned()));
-    let theirs = std::fs::read_link(format!("/proc/{pid}/exe")).ok().and_then(|e| e.file_name().map(|n| n.to_owned()));
+    let theirs = program_of(pid).and_then(|e| e.file_name().map(|n| n.to_owned()));
     ours.is_some() && ours == theirs
+}
+
+/// The program process `pid` runs: `/proc` on Linux, `ps` where there is
+/// none (macOS, the BSDs).
+fn program_of(pid: &str) -> Option<PathBuf> {
+    if cfg!(target_os = "linux") {
+        return std::fs::read_link(format!("/proc/{pid}/exe")).ok();
+    }
+    let out = std::process::Command::new("ps").args(["-p", pid, "-o", "comm="]).output().ok()?;
+    let comm = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    (out.status.success() && !comm.is_empty()).then(|| PathBuf::from(comm))
 }
 
 /// Interrupt every running sqwrt.
@@ -73,4 +84,14 @@ pub async fn asked_to_interrupt() {
         }
     }
     std::future::pending::<()>().await
+}
+
+#[cfg(test)]
+mod tests {
+    #[cfg(unix)]
+    #[test]
+    fn this_process_is_known_for_what_it_runs() {
+        assert!(super::is_sqwrt(&std::process::id().to_string()));
+        assert!(!super::is_sqwrt("1"), "init is not a sqwrt");
+    }
 }
