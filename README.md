@@ -53,6 +53,23 @@ costs: the new model reads everything so far anew and uncached, the
 earlier model's reasoning is not passed on, and a conversation larger than
 the new window is compacted first.
 
+## Platforms
+
+sqwrt is built and tested on Linux and Windows; macOS should work like
+Linux without the sandbox.
+
+- **Linux** has everything: the Landlock [sandbox](#sandbox), `sqwrt stop`
+  and, under Hyprland, [computer use](#computer-use).
+- **Windows** runs commands, hooks and `!command` with Git Bash when Git for
+  Windows is installed (found beside `git`, never WSL's `bash.exe`), else
+  with PowerShell, and the model is told which. `SQWRT_SHELL` names
+  another. There is no sandbox, so the permission modes are all that stands
+  between the model and the machine, and in auto mode every PowerShell
+  command is asked about: the rules read the shell's language only.
+  `npx`, `uvx` and other `.cmd` launchers of MCP and language servers are
+  found through `PATHEXT`; paths are shown to the model with forward
+  slashes; `sqwrt stop` is not there (no signals), esc in sqwrt is.
+
 ## Usage
 
 `sqwrt` opens the TUI. Add a provider with `/providers` (URL + key), pick a
@@ -194,7 +211,8 @@ The model reads with `read_file`, `glob` and `grep`, changes files with
 Pages and results start with a line telling the model they are untrusted
 data, not instructions. `web_fetch` and `web_search` ask in default mode,
 since a URL or a query can carry data out, and run without asking in auto
-and plan mode. `bash_output`, `kill_shell` and `todo_write` never ask.
+and plan mode until the session has read a secret (see
+[Permission modes](#permission-modes)). `bash_output`, `kill_shell` and `todo_write` never ask.
 
 ### Context
 
@@ -234,7 +252,7 @@ can go back only to prompts typed since the resume.
 ### Images
 
 Paste a screenshot with ctrl+v (sqwrt reads the clipboard through
-`wl-paste` or `xclip`), or drop image files on the terminal: their paths
+`wl-paste` or `xclip`, on Windows through PowerShell), or drop image files on the terminal: their paths
 arrive as a paste and are attached instead of typed. An attached picture's
 name, `[Image #1]`, `[Image #2]` and so on, is typed into the prompt where
 the cursor is, and its thumbnail shows above it. The name is one piece:
@@ -496,8 +514,12 @@ that restricts itself and then becomes the command, so nothing needs
 installing; the welcome line says `sandboxed` when the kernel enforces it.
 When a command needs more, the model can rerun it with `"sandbox": false`,
 which is asked about every time, even for an "always allowed" `bash`,
-unless bypass is on. File tools and hooks are not confined; permission
-modes cover the file tools.
+unless bypass is on, and neither an earlier "always" nor a hook's yes
+lifts that. File tools and hooks are not confined; permission modes cover
+the file tools.
+
+macOS and Windows have no sandbox yet: the welcome line says so, and
+`bash` runs with the user's rights.
 
 MCP servers that are commands (`npx …`, `uvx …`) run in the same sandbox
 and, being other people's code, are also kept from reading where logins
@@ -541,7 +563,23 @@ Auto mode's rules ask about `sudo`, `rm -r`, piping into a shell, `git push`,
 to an interpreter (`python -c`), `curl` sending a local file and anything
 that writes outside the project. They read a command the way a shell does:
 quotes, `$(…)`, here-documents, and the script of `sh -c '…'` like the
-command itself. They are plain rules, not a sandbox.
+command itself, and follow `cd`: `cd ~ && rm .bashrc` is a write outside
+the project. `sed -i` and `perl -i` count as writes to the files they name,
+and putting a command's output into a request (`curl -d "$(cat …)"`) asks
+like sending a file. Running a file the agent itself wrote in this session
+(`python3 gen.py`, `./run.sh`) asks too: its code was never shown for a
+yes. They are plain rules, not a sandbox.
+
+Reading is free and the web is free in auto and plan mode, which is safe
+only while nothing secret has been read. So sqwrt keeps track: once the
+session (or one of its subagents) reads a `.env`, a key or a login file
+(`~/.ssh`, `~/.aws`, `credentials.json`, `*.pem`…), dumps the environment
+(`env`, `printenv`, `echo $API_KEY`) or gets back what looks like a token
+(`ghp_…`, `sk-ant-…`, `AKIA…`, a private key), every call that could send
+it out asks, in every mode but bypass and whatever was always allowed
+before: `web_fetch`, `web_search`, MCP tools, and commands that talk to the
+network, name a URL or hand code to an interpreter. The question says what
+was read; "always" lets such calls go for the rest of the session.
 
 ## Providers
 
@@ -643,11 +681,22 @@ app's OAuth client secret is not shipped with sqwrt: set
 **Coding plans** that hand out keys for third-party tools are in the list
 too: Z.ai GLM Coding Plan, Kimi Code membership and MiniMax M Plan keys.
 
-Not supported, because the vendors do not allow it in other tools or offer
-no sign-in for them: Claude Pro/Max (Anthropic blocks subscription tokens
-outside its own apps), SuperGrok (xAI's sign-in belongs to its own CLI and
-partner tools) and GitHub Copilot (partner tools only). Their API keys work
-as usual.
+**Plans of other vendors' own clients** sign in through those clients'
+OAuth apps and send their headers, because the vendors offer no sign-in for
+other tools: Claude Pro / Max (as Claude Code), GitHub Copilot (as the
+Copilot CLI), Grok Build / SuperGrok and the xAI API (as the Grok CLI),
+Kimi Code, Cline, Kilo Code, MegaBrain, Muse Code (Meta), CodeBuddy and
+CodeBuddy CN, besides Antigravity and Kiro above. Their terms do not allow
+this, and some vendors look for it: Anthropic has refused, limited and
+banned accounts for it, paid plans included, and GitHub has suspended
+Copilot for accounts that used other clients heavily. `/providers` says
+what each one risks before the first sign-in, and asks; going ahead is at
+your own risk, so use an account you can afford to lose. Their API keys
+work as usual and risk nothing of the sort.
+
+A **Devin** account answers through the Devin CLI's own agent (`devin
+acp`), which sqwrt runs as its model; requests count against the
+account's plan.
 
 State lives in `$SQWRT_HOME` (default `~/.config/sqwrt`): `config.toml` and
 `credentials.toml` (mode 0600). Sessions are saved like Claude Code does it:
@@ -718,10 +767,20 @@ to the same bus as their parent.
 - [x] code mode: `script`, Lua that calls the tools
 - [x] `sqwrt skill` and `sqwrt mcp`: find and install skills (git, skills.sh) and servers (the MCP registry)
 - [ ] computer use elsewhere: X11, other Wayland compositors, accessibility tree
+- [x] Windows: Git Bash or PowerShell, `.cmd` launchers, CI
+- [ ] sandbox on macOS (Seatbelt) and Windows
+- [x] auto mode keeps track of secrets read and asks before anything could send them out
 - [x] headless mode: `sqwrt acp`, the Agent Client Protocol on stdio
 
 ## Development
 
 ```sh
-cargo test
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked
 ```
+
+CI runs both on Linux and Windows. The tests start fake MCP and language
+servers with Python 3 and use git, so both need to be on the PATH (Git for
+Windows brings bash for the shell tests). On Windows the TUI snapshots that
+show a fake server's interpreter or a looked-up folder are not compared;
+the rest are. `AGENTS.md` has the rest of what to know when changing sqwrt.
