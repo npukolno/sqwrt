@@ -155,23 +155,23 @@ pub fn tr(en: &str) -> Cow<'_, str> {
     if let Some(ru) = table.whole.get(en) {
         return Cow::Borrowed(ru);
     }
-    let found = FOUND.with(|found| {
+    if let Some(hit) = FOUND.with(|found| found.borrow().get(en).cloned()) {
+        return hit.map_or(Cow::Borrowed(en), Cow::Owned);
+    }
+    // Outside the cache's borrow: the pieces are looked up the same way.
+    let hit = table.templates.iter().find_map(|(parts, ru)| {
+        let args = matches(parts, en)?;
+        let args: Vec<Cow<str>> = args.into_iter().map(tr).collect();
+        Some(fill(ru, &args.iter().map(|a| a as &dyn Display).collect::<Vec<_>>()))
+    });
+    FOUND.with(|found| {
         let mut found = found.borrow_mut();
-        if let Some(hit) = found.get(en) {
-            return hit.clone();
-        }
-        let hit = table.templates.iter().find_map(|(parts, ru)| {
-            let args = matches(parts, en)?;
-            let args: Vec<Cow<str>> = args.into_iter().map(tr).collect();
-            Some(fill(ru, &args.iter().map(|a| a as &dyn Display).collect::<Vec<_>>()))
-        });
         if found.len() > 4096 {
             found.clear();
         }
         found.insert(en.to_owned(), hit.clone());
-        hit
     });
-    found.map_or(Cow::Borrowed(en), Cow::Owned)
+    hit.map_or(Cow::Borrowed(en), Cow::Owned)
 }
 
 /// What stands in each `{}` of a template split at them, if `text` is one
