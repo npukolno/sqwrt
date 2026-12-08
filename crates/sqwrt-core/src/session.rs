@@ -199,6 +199,7 @@ impl Agent {
             nested_calls: 0,
             checkpoints: Vec::new(),
             next_checkpoint: 0,
+            tool_tokens: None,
         };
         let task = tokio::spawn(session.run(ops_rx));
         SessionHandle { id, ops: ops_tx, task }
@@ -263,6 +264,10 @@ struct Session {
     /// The prompts of this session that can be gone back to, oldest first.
     checkpoints: Vec<Checkpoint>,
     next_checkpoint: u32,
+    /// About how many tokens the tools a request offers take, and what
+    /// they were measured for ([`Self::tools_key`]): their schemas are long
+    /// to write out, and asked for several times a request.
+    tool_tokens: Option<(Option<(u64, u64)>, u64)>,
 }
 
 /// How things stood before a prompt.
@@ -535,7 +540,7 @@ impl Session {
 
     /// Tokens the next request will take: the provider's count for the
     /// history it saw, plus an estimate for what came after.
-    fn context_used(&self) -> u64 {
+    fn context_used(&mut self) -> u64 {
         match self.usage {
             Some((tokens, len)) if len <= self.history.len() => tokens + compact::estimate(&self.history[len..]),
             _ => self.overhead() + compact::estimate(&self.history),
@@ -544,9 +549,15 @@ impl Session {
 
     /// About what every request takes before the conversation: the system
     /// prompt and the tools.
-    fn overhead(&self) -> u64 {
-        let tools: usize = self.tools().iter().map(|t| (t.description.len() + t.input_schema.to_string().len()) / 4).sum();
-        (self.agent.system.as_ref().map_or(0, |s| s.len() / 4) + tools) as u64
+    fn overhead(&mut self) -> u64 {
+        let tools = match self.tool_tokens {
+            Some((Some(key), tokens)) if Some(key) == self.tools_key() => tokens,
+            _ => {
+                self.tools();
+                self.tool_tokens.map_or(0, |(_, tokens)| tokens)
+            }
+        };
+        self.agent.system.as_ref().map_or(0, |s| s.len() as u64 / 4) + tools
     }
 
     /// The context size past which to compact.
@@ -557,18 +568,33 @@ impl Session {
     /// Whether a summary can make room: not when the system prompt and the
     /// tools fill most of the context themselves, where summarizing the
     /// conversation would only lose it, again at every request.
-    fn worth_compacting(&self) -> bool {
+    fn worth_compacting(&mut self) -> bool {
         self.history.len() > 1 && self.overhead() < self.limit() / 2
     }
 
     /// The tools a request offers: the MCP servers' held back when they
-    /// would take more than their share of the window.
-    fn tools(&self) -> Vec<sqwrt_llm::ToolSpec> {
-        self.agent.tools.offer((self.window() / 10).min(TOOL_TOKENS) as usize * 4)
+    /// would take more than their share of the window. What they take of
+    /// it is measured again when they changed.
+    fn tools(&mut self) -> Vec<sqwrt_llm::ToolSpec> {
+        // Read before the tools, so that a change in between is caught next time.
+        let key = self.tools_key();
+        let tools = self.agent.tools.offer((self.window() / 10).min(TOOL_TOKENS) as usize * 4);
+        if key.is_none() || self.tool_tokens.map(|(k, _)| k) != Some(key) {
+            let tokens = tools.iter().map(|t| (t.description.len() + t.input_schema.to_string().len()) / 4).sum::<usize>();
+            self.tool_tokens = Some((key, tokens as u64));
+        }
+        tools
     }
 
-    fn report_usage(&self) {
-        self.emit(EventKind::Usage { used: self.context_used(), window: self.window() });
+    /// What the tools a request offers depend on: the registry's revision
+    /// and the window. None when a source of tools cannot tell it changed.
+    fn tools_key(&self) -> Option<(u64, u64)> {
+        Some((self.agent.tools.revision()?, self.window()))
+    }
+
+    fn report_usage(&mut self) {
+        let used = self.context_used();
+        self.emit(EventKind::Usage { used, window: self.window() });
     }
 
     /// Tell the client what a response cost, and write it down.
@@ -750,8 +776,11 @@ impl Session {
         // Tries of the current request that broke off or failed on the server.
         let mut failures = 0;
         loop {
+            let mut tools = self.tools();
             if self.context_used() > self.limit() && self.worth_compacting() {
                 self.compact(None, true, ops).await?;
+                // Servers may have come or gone while it summarized.
+                tools = self.tools();
             }
             let request = Request {
                 model: self.agent.model.clone(),
@@ -764,7 +793,7 @@ impl Session {
                     Some(false) => without_pictures(&self.history),
                     _ => self.history.clone(),
                 },
-                tools: self.tools(),
+                tools,
                 max_tokens: self.max_tokens(),
                 effort: self.agent.effort,
                 cache_key: Some(self.id.to_string()),

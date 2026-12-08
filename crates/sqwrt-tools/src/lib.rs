@@ -186,6 +186,13 @@ pub trait Tool: Send + Sync {
 /// connect after the session started. Asked on every request.
 pub trait ToolSource: Send + Sync {
     fn tools(&self) -> Vec<Arc<dyn Tool>>;
+
+    /// A number that grows whenever [`Self::tools`] would answer
+    /// differently, so what was worked out from them can be kept until
+    /// then. None, the default, for a source that cannot tell.
+    fn revision(&self) -> Option<u64> {
+        None
+    }
 }
 
 #[derive(Clone, Default)]
@@ -197,6 +204,8 @@ pub struct ToolRegistry {
     only: Option<HashSet<String>>,
     /// The tools of the sources that were held back and then loaded.
     loaded: held::Loaded,
+    /// Changes made to the registry itself, for [`Self::revision`].
+    edits: u64,
 }
 
 impl ToolRegistry {
@@ -224,19 +233,31 @@ impl ToolRegistry {
 
     pub fn register(&mut self, tool: Arc<dyn Tool>) {
         self.tools.insert(tool.name().to_owned(), tool);
+        self.edits += 1;
     }
 
     pub fn add_source(&mut self, source: Arc<dyn ToolSource>) {
         self.sources.push(source);
+        self.edits += 1;
     }
 
     pub fn unregister(&mut self, name: &str) {
         self.tools.remove(name);
+        self.edits += 1;
     }
 
     /// Offer only the named tools from now on.
     pub fn restrict(&mut self, names: impl IntoIterator<Item = String>) {
         self.only = Some(names.into_iter().collect());
+        self.edits += 1;
+    }
+
+    /// A number that grows whenever what [`Self::offer`] gives may change:
+    /// the registry, a source's tools, a held-back tool loaded (they are
+    /// never unloaded). None when a source cannot tell.
+    pub fn revision(&self) -> Option<u64> {
+        let own = self.edits + self.loaded.lock().unwrap().len() as u64;
+        self.sources.iter().try_fold(own, |sum, s| Some(sum + s.revision()?))
     }
 
     fn allowed(&self, name: &str) -> bool {
