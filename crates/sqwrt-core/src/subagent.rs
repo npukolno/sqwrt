@@ -188,9 +188,9 @@ impl Tool for TaskTool {
                 .defs
                 .iter()
                 .find(|d| d.name == wanted)
-                .or_else(|| self.defs.first())
             else {
-                return ToolOutput::err("no agents are defined");
+                let names: Vec<&str> = self.defs.iter().map(|d| d.name.as_str()).collect();
+                return ToolOutput::err(format!("no agent `{wanted}`; there are: {}", names.join(", ")));
             };
             // A model asked for by name replaces the definition's own.
             let chosen;
@@ -255,6 +255,10 @@ impl Tool for TaskTool {
                 .send(Op::UserInput { text: prompt, images: vec![] })
                 .is_err()
             {
+                // A worktree made for it would be left behind with its branch.
+                if let Some(w) = worktree {
+                    let _ = w.finish().await;
+                }
                 return ToolOutput::err("the subagent did not start");
             }
 

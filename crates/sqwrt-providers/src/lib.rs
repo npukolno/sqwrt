@@ -124,7 +124,9 @@ fn finish_tool_call(id: String, name: String, args: &str, fallback_index: u64) -
     } else {
         serde_json::from_str(args).unwrap_or_else(|_| Value::String(args.to_owned()))
     };
-    let id = if id.is_empty() { format!("call_{fallback_index}") } else { id };
+    // Unique beyond the response: approvals find their call by its id, and
+    // a subagent's first call would otherwise share its parent's.
+    let id = if id.is_empty() { format!("call_{fallback_index}_{}", &uuid::Uuid::new_v4().simple().to_string()[..8]) } else { id };
     sqwrt_llm::StreamEvent::ToolUse { id, name, input }
 }
 

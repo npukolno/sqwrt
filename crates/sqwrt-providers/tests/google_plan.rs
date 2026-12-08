@@ -186,7 +186,12 @@ async fn google_accounts_renew_find_a_project_and_rotate_past_a_quota() {
 
     // An expired token with no project yet: renew, then find the project.
     let (pool, store) = setup(&base, &[("me", token("me@x", "stale", "old-refresh", 0, ""))]);
-    let events: Vec<StreamEvent> = pool.stream(request()).map(|e| e.unwrap()).collect().await;
+    let mut events: Vec<StreamEvent> = pool.stream(request()).map(|e| e.unwrap()).collect().await;
+    // Gemini names no calls; sqwrt makes the id up.
+    if let StreamEvent::ToolUse { id, .. } = &mut events[3] {
+        assert!(id.starts_with("call_0_") && id.len() == 15, "{id}");
+        *id = "call_0".into();
+    }
     assert_eq!(
         events,
         [

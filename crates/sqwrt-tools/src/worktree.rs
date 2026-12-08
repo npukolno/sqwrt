@@ -94,7 +94,7 @@ impl Worktree {
 
     /// The command that brings its changes into the folder it was made from.
     pub fn apply(&self, from: &Path) -> String {
-        format!("git -C {} diff --cached --binary {} | git apply", self.shown(from), &self.base[..12.min(self.base.len())])
+        format!("git -C \"{}\" diff --cached --binary {} | git apply", self.shown(from), &self.base[..12.min(self.base.len())])
     }
 }
 

@@ -1063,7 +1063,10 @@ impl Session {
     /// the conversation. It cannot make calls of its own.
     async fn nested(&mut self, call: NestedCall, ops: &mut UnboundedReceiver<Op>) -> Result<(), TurnError> {
         self.nested_calls += 1;
-        let asked = ToolCall { id: format!("{NESTED}{}", self.nested_calls), name: call.tool, input: call.input };
+        // Named for the session too: approvals find their call by its id,
+        // and a subagent's scripts count from 1 like the parent's.
+        let id = format!("{NESTED}{}_{}", self.nested_calls, &self.id.to_string()[24..]);
+        let asked = ToolCall { id, name: call.tool, input: call.input };
         let held = self.tool_images.len();
         let block = match self.prepare(asked, ops).await? {
             Prepared::Done(block) => block,
@@ -1157,7 +1160,8 @@ impl Session {
                         self.approved_tools.insert(call.name.clone());
                         // "Always" for a call that could send out a secret
                         // lets such calls go for the rest of the session.
-                        if leaks.is_some() {
+                        // A subagent's "always" ends with it, as its approvals do.
+                        if leaks.is_some() && self.parent.is_none() {
                             self.agent.ctx.footprint.lock().unwrap().accepted = true;
                         }
                     }
