@@ -367,20 +367,14 @@ impl Session {
     /// failing: the session is then known by its first prompt, as before.
     fn name(&self, prompt: &str) {
         let mut stream = self.agent.provider.stream(title::request(&self.agent.model, prompt, self.agent.max_tokens));
-        let (session, events, journal, model) = (self.id, self.events.clone(), self.agent.journal.clone(), self.model_ref());
+        let (session, events, journal, spent) = (self.id, self.events.clone(), self.agent.journal.clone(), self.spender());
         tokio::spawn(async move {
             let mut reply = String::new();
             loop {
                 match stream.next().await {
                     None | Some(Ok(StreamEvent::Done { .. })) => break,
                     Some(Ok(StreamEvent::TextDelta(delta))) => reply.push_str(&delta),
-                    Some(Ok(StreamEvent::Usage(t))) => {
-                        if let Some(j) = &journal {
-                            j.spent(session, &model, t);
-                        }
-                        let kind = EventKind::Tokens { input: t.input, output: t.output, cache_read: t.cache_read, cache_write: t.cache_write };
-                        let _ = events.send(Event { session, kind });
-                    }
+                    Some(Ok(StreamEvent::Usage(t))) => spent(t),
                     Some(Ok(_)) => {}
                     Some(Err(_)) => return,
                 }
@@ -490,20 +484,33 @@ impl Session {
     ) -> Result<HookOutcome, TurnError> {
         let Some(hooks) = self.agent.hooks.clone() else { return Ok(HookOutcome::default()) };
         let name = event.name();
-        let out = {
-            let fut = hooks.run(self.id, event);
-            tokio::pin!(fut);
-            loop {
-                tokio::select! {
-                    out = &mut fut => break out,
-                    op = ops.recv() => self.midturn(op)?,
-                }
-            }
-        };
+        let out = self.watch(hooks.run(self.id, event), ops, None).await?;
         self.notes(name, &out);
         match &out.halt {
             Some(why) => Err(TurnError::Halted(why.clone())),
             None => Ok(out),
+        }
+    }
+
+    /// Wait for `fut` while still answering ops, and the calls a running
+    /// tool makes through `nested`. An interrupt ends the wait.
+    async fn watch<T>(
+        &mut self,
+        fut: impl Future<Output = T>,
+        ops: &mut UnboundedReceiver<Op>,
+        mut nested: Option<&mut UnboundedReceiver<NestedCall>>,
+    ) -> Result<T, TurnError> {
+        tokio::pin!(fut);
+        loop {
+            tokio::select! {
+                out = &mut fut => return Ok(out),
+                op = ops.recv() => self.midturn(op)?,
+                // The tool waits for the answer, so nothing is lost by
+                // not polling it meanwhile.
+                Some(call) = async { nested.as_mut()?.recv().await }, if nested.is_some() => {
+                    Box::pin(self.nested(call, ops)).await?
+                }
+            }
         }
     }
 
@@ -566,10 +573,20 @@ impl Session {
 
     /// Tell the client what a response cost, and write it down.
     fn spent(&self, t: Tokens) {
-        if let Some(j) = &self.agent.journal {
-            j.spent(self.id, &self.model_ref(), t);
+        self.spender()(t)
+    }
+
+    /// What does [`Self::spent`] for a request that runs beside the
+    /// session's own work, or while the session waits on something else.
+    fn spender(&self) -> impl Fn(Tokens) + Send + 'static {
+        let (session, events, journal, model) = (self.id, self.events.clone(), self.agent.journal.clone(), self.model_ref());
+        move |t| {
+            if let Some(j) = &journal {
+                j.spent(session, &model, t);
+            }
+            let kind = EventKind::Tokens { input: t.input, output: t.output, cache_read: t.cache_read, cache_write: t.cache_write };
+            let _ = events.send(Event { session, kind });
         }
-        self.emit(EventKind::Tokens { input: t.input, output: t.output, cache_read: t.cache_read, cache_write: t.cache_write });
     }
 
     /// The model as the user names it: `provider/model`, or a chain's own name.
@@ -583,13 +600,7 @@ impl Session {
     /// Wait out the pause before retry `attempt` (from 1), still taking ops.
     async fn retry_pause(&mut self, attempt: usize, ops: &mut UnboundedReceiver<Op>) -> Result<(), TurnError> {
         let pause = tokio::time::sleep(std::time::Duration::from_secs(RETRY_DELAYS[attempt - 1]));
-        tokio::pin!(pause);
-        loop {
-            tokio::select! {
-                _ = &mut pause => return Ok(()),
-                op = ops.recv() => self.midturn(op)?,
-            }
-        }
+        self.watch(pause, ops, None).await
     }
 
     /// Have the model summarize the conversation and replace the history
@@ -623,19 +634,20 @@ impl Session {
             web_search: false,
         };
         let mut stream = self.agent.provider.stream(request);
-        let mut summary = String::new();
-        loop {
-            tokio::select! {
-                ev = stream.next() => match ev {
-                    None | Some(Ok(StreamEvent::Done { .. })) => break,
+        let spent = self.spender();
+        let summary = async move {
+            let mut summary = String::new();
+            loop {
+                match stream.next().await {
+                    None | Some(Ok(StreamEvent::Done { .. })) => return Ok(summary),
                     Some(Ok(StreamEvent::TextDelta(delta))) => summary.push_str(&delta),
-                    Some(Ok(StreamEvent::Usage(tokens))) => self.spent(tokens),
+                    Some(Ok(StreamEvent::Usage(tokens))) => spent(tokens),
                     Some(Ok(_)) => {}
-                    Some(Err(e)) => return Err(e.into()),
-                },
-                op = ops.recv() => self.midturn(op)?,
+                    Some(Err(e)) => return Err(e),
+                }
             }
-        }
+        };
+        let summary = self.watch(summary, ops, None).await??;
         if summary.trim().is_empty() {
             return Err(TurnError::Llm(LlmError::Decode("the model returned an empty summary".into())));
         }
@@ -976,24 +988,11 @@ impl Session {
         if !interrupted && !ready.is_empty() {
             let (calls, mut nested) = unbounded_channel();
             let ctxs: Vec<ToolContext> = ready.iter().map(|(c, _)| self.tool_ctx(&c.id, Some(calls.clone()))).collect();
-            let outs = {
-                let all = join_all(ready.iter().zip(&ctxs).map(|((c, t), ctx)| t.run(c.input.clone(), ctx)));
-                tokio::pin!(all);
-                loop {
-                    tokio::select! {
-                        outs = &mut all => break Some(outs),
-                        op = ops.recv() => if self.midturn(op).is_err() { break None },
-                        Some(call) = nested.recv() => match self.nested(call, ops).await {
-                            Ok(()) => {}
-                            Err(TurnError::Interrupted) => break None,
-                            Err(e) => return Err(e),
-                        },
-                    }
-                }
-            };
-            match outs {
-                None => interrupted = true,
-                Some(outs) => {
+            let all = join_all(ready.iter().zip(&ctxs).map(|((c, t), ctx)| t.run(c.input.clone(), ctx)));
+            match self.watch(all, ops, Some(&mut nested)).await {
+                Err(TurnError::Interrupted) => interrupted = true,
+                Err(e) => return Err(e),
+                Ok(outs) => {
                     for ((call, _), out) in ready.into_iter().zip(outs) {
                         let id = call.id.clone();
                         match self.finish_run(call, out, ops).await {
@@ -1042,19 +1041,7 @@ impl Session {
         };
         let (calls, mut nested) = unbounded_channel();
         let ctx = self.tool_ctx(&call.id, Some(calls));
-        let out = {
-            let fut = tool.run(call.input.clone(), &ctx);
-            tokio::pin!(fut);
-            loop {
-                tokio::select! {
-                    out = &mut fut => break out,
-                    op = ops.recv() => self.midturn(op)?,
-                    // The tool waits for the answer, so nothing is lost by
-                    // not polling it meanwhile.
-                    Some(call) = nested.recv() => self.nested(call, ops).await?,
-                }
-            }
-        };
+        let out = self.watch(tool.run(call.input.clone(), &ctx), ops, Some(&mut nested)).await?;
         self.finish_run(call, out, ops).await
     }
 
@@ -1072,16 +1059,7 @@ impl Session {
             Prepared::Done(block) => block,
             Prepared::Ready(asked, tool) => {
                 let ctx = self.tool_ctx(&asked.id, None);
-                let out = {
-                    let fut = tool.run(asked.input.clone(), &ctx);
-                    tokio::pin!(fut);
-                    loop {
-                        tokio::select! {
-                            out = &mut fut => break out,
-                            op = ops.recv() => self.midturn(op)?,
-                        }
-                    }
-                };
+                let out = self.watch(tool.run(asked.input.clone(), &ctx), ops, None).await?;
                 self.finish_run(asked, out, ops).await?
             }
         };
