@@ -63,3 +63,26 @@ runs `devin acp` (the summarizer agent, in a home of its own) per request
 and turns `<tool>{…}</tool>` envelopes in its answer into tool calls.
 `tests/devin_acp.rs` stands a shell script in for the CLI
 (`devin::use_binary_for_tests`).
+
+## Platforms
+
+CI runs the checks on Linux and Windows. What differs between systems
+lives in `sqwrt-tools/src/platform.rs`: the shell (`Shell::get()`, Git
+Bash or PowerShell on Windows), `find_program`/`resolve` (PATHEXT, so
+`npx.cmd` starts), `kill_tree`, `home()`, and `shown()`, which every path
+shown to the model or the user goes through (forward slashes, no `\\?\`).
+Run commands through `Shell`, not `Command::new("sh")`; start programs a
+user configured through `resolve`. Tests that need a Python use
+`platform::PYTHON`; tests that need Unix get `#[cfg(unix)]`.
+
+Line ends are LF everywhere (`.gitattributes`); a checkout with CRLF
+breaks the snapshots.
+
+## Auto mode
+
+`sqwrt-core/src/risk.rs` holds the rules. `assess` judges one call;
+`observe` (after a call ran) and `leak` (before one) use the session's
+`Footprint` in `ToolContext`, shared with subagents: secrets read, and
+files the agent wrote. A new tool that can send data out should be
+`Risk::Network`, or be covered in `leak`. Every rule gets a line in the
+tables of the tests at the bottom of risk.rs.
