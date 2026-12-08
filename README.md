@@ -11,6 +11,37 @@ That is the idea of sqwrt: explore wide, reinforce what works, prune the rest.
 The same goes for where it gets its intelligence: any endpoint, any number of
 accounts, routed around rate limits.
 
+## Install
+
+Linux (x86_64, aarch64) and macOS (Intel, Apple silicon):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/npukolno/sqwrt/sqwrt/install.sh | sh
+```
+
+Windows (x64; Windows on Arm runs it too), in PowerShell:
+
+```powershell
+irm https://raw.githubusercontent.com/npukolno/sqwrt/sqwrt/install.ps1 | iex
+```
+
+Each downloads the latest [release](https://github.com/npukolno/sqwrt/releases),
+checks it against its SHA-256 and puts `sqwrt` in `~/.local/bin`, or
+`%LOCALAPPDATA%\Programs\sqwrt` on Windows, which goes on the user's Path.
+Run again, it upgrades in place. `SQWRT_VERSION=v0.1.0` installs that
+release instead, `SQWRT_INSTALL_DIR` another folder. The Linux builds are
+static (musl) and run on any distribution.
+
+The archives can also be downloaded by hand: `sqwrt-<target>.tar.gz`
+(`sqwrt-x86_64-pc-windows-msvc.zip` for Windows) with a `.sha256` beside
+each, under `https://github.com/npukolno/sqwrt/releases/latest/download/`.
+
+From source, with Rust 1.89 or newer and a C compiler:
+
+```sh
+cargo install --locked --git https://github.com/npukolno/sqwrt sqwrt-cli
+```
+
 ## Sqwrtik
 
 Sqwrtik is a pixel-art drop drawn with half blocks: every terminal cell holds
@@ -55,7 +86,7 @@ the new window is compacted first.
 
 ## Platforms
 
-sqwrt is built and tested on Linux and Windows; macOS should work like
+sqwrt is built and tested on Linux, macOS and Windows; macOS works like
 Linux without the sandbox.
 
 - **Linux** has everything: the Landlock [sandbox](#sandbox), `sqwrt stop`
@@ -943,7 +974,8 @@ to the same bus as their parent.
 - [x] line mode for scripts: `--json`, `--resume`/`--continue`, exit codes
 - [x] logs with `--debug`, secrets redacted
 - [x] English and Russian (`/lang`)
-- [ ] releases: prebuilt binaries, install script, package managers
+- [x] releases: prebuilt binaries and install scripts
+- [ ] package managers (Homebrew, Scoop, crates.io)
 
 ## Development
 
@@ -952,8 +984,23 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 ```
 
-CI runs both on Linux and Windows. The tests start fake MCP and language
+CI runs both on Linux, macOS and Windows. The tests start fake MCP and language
 servers with Python 3 and use git, so both need to be on the PATH (Git for
 Windows brings bash for the shell tests). On Windows the TUI snapshots that
 show a fake server's interpreter or a looked-up folder are not compared;
 the rest are. `AGENTS.md` has the rest of what to know when changing sqwrt.
+
+### Releasing
+
+1. Set the new `version` in `[workspace.package]` of `Cargo.toml` and run
+   `cargo check` so that `Cargo.lock` follows.
+2. Say what changed under a `## X.Y.Z` heading in `CHANGELOG.md`; that
+   section becomes the release notes (without one, GitHub writes them from
+   the commits).
+3. Commit, then tag and push the tag: `git tag vX.Y.Z && git push origin vX.Y.Z`.
+
+`.github/workflows/release.yml` checks that the tag is the version in
+`Cargo.toml`, builds the five archives and publishes them as the tag's
+release; a tag with a `-` in it (`v0.2.0-rc.1`) is a pre-release. Run by
+hand from the Actions tab, it only builds, and keeps the archives with
+the run.
