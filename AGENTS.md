@@ -37,6 +37,11 @@ so that the paths on screen are the same on every machine.
   `mouse`, `events`, `session`, `providers`, `screens`, `discover`,
   `overlays`, `mention`, `aside`, `export`). New behaviour gets a file of
   its own rather than growing `mod.rs` or `keys.rs`.
+- `/permissions` and `/sandbox` are the two tabs of one screen: what they
+  list is `tui/permissions.rs`, what their keys change (through
+  `settings.rs`, then `Saved::reload` and the shared `SandboxSlot`, MCP
+  and LSP `reconfine`) is `tui/app/permissions.rs`. The approval panel's
+  answers are `tui/app/approval.rs`.
 - `tui/view.rs`, `tui/popup.rs`: drawing only.
 
 Tests drive the app with real key and mouse events and read the screen; they

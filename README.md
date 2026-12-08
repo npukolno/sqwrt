@@ -126,7 +126,8 @@ Russian layout on: ctrl+л is ctrl+k, `а` in a list is `f`, `н` answers yes.
 | ctrl+b               | side panel                   |
 | drag                 | select transcript text; it goes to the clipboard at once |
 | ctrl+v · drop a file | attach a screenshot or image  |
-| y · a · n            | approve / always / deny a tool |
+| y · a · s · n        | allow / always / this session only / deny a tool; e edits the rules "always" keeps |
+| `/permissions` · `/sandbox` | the saved rules, and the sandbox's settings |
 | shift+tab            | cycle the permission mode    |
 
 `sqwrt "prompt"` runs once with plain output, for scripts and pipes.
@@ -565,6 +566,15 @@ loosen its own sandbox:
 cannot tell localhost apart, so connecting to it fails too: a test suite
 that talks to its own servers needs the network. `"hidden"` adds to what servers may not read.
 
+`/sandbox` (the Sandbox tab of `/permissions`) changes all of this without
+opening the file: space turns `enabled`, `network`, `mcp.enabled` and
+`lsp.enabled` off and on, `a` or the `+` row adds a folder or a server to
+a list, `d` twice takes one out. A change applies at once: the next command
+of every running session runs in the new sandbox, and the model is told
+of it with its next request; MCP servers and language servers whose
+confinement changed start again in it. On macOS and Windows the tab says
+there is no sandbox there, and still keeps the settings for Linux.
+
 ### Permission modes
 
 shift+tab cycles how tool calls get permission; the mode shows at the start
@@ -636,11 +646,28 @@ allow in default and auto, while plan mode still runs nothing that changes
 anything. Leaving the sandbox and a call that could send out a secret ask
 whatever the rules allow.
 
-"Always" on a question saves the rules that cover the call and calls like
-it for the project, and they apply at once to every session:
-`bash(npm test *)` for `npm test --watch`, the exact command for shells,
-interpreters and programs that can do anything (`rm`, `curl`, `python`),
-the file's folder (`edit(src/tui/**)`), the host of a fetch.
+A question offers four answers: **Allow** (y) this call; **Always** (a),
+which saves the rules that cover the call and calls like it for the
+project, and applies them at once to every session: `bash(npm test *)` for
+`npm test --watch`, the exact command for shells, interpreters and programs
+that can do anything (`rm`, `curl`, `python`), the file's folder
+(`edit(src/tui/**)`), the host of a fetch, the tool for one without a
+pattern (`web_search`); **This session** (s), the same rules for this
+session only, or the whole tool when none could be suggested; and
+**Deny** (n). `e` writes the rules before "always" keeps them. "Always" is
+not offered when no rule can cover the call (`$(…)`, a write outside the
+project), and a question no rule lifts (leaving the sandbox, a subagent's
+call that could send out a secret) offers only allow and deny. Line mode
+asks the same (`[y]es / [a]lways: … / [s]ession / [N]o`), and ACP offers
+allow once, always and deny.
+
+`/permissions` lists the saved rules by where they hold (this project, all
+projects) with this session's own, and says what the selected one matches
+in words. `a` adds one (tab picks allow, ask or deny, shift+tab this
+project or all), `m` moves it to the next list, `p` between this project
+and all projects, `d` twice deletes it; every change is written to
+settings.json and reaches running sessions at their next call. A broken
+settings.json is shown there and nothing is changed until it is fixed.
 
 ## Providers
 
