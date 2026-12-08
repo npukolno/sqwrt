@@ -139,6 +139,12 @@ pub enum EventKind {
         /// like it, run without asking. Empty when no rule could.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         suggested: Vec<String>,
+        /// Asked whatever the rules say, and every time: the call leaves
+        /// the sandbox, or a subagent's call could send out a secret the
+        /// session read. "Always" lifts nothing here, so a client offers
+        /// only a yes for this call and a no.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        forced: bool,
     },
     ToolCallBegin {
         call_id: String,
@@ -261,9 +267,9 @@ mod tests {
         let bare: ApprovalDecision = serde_json::from_value(json!({ "always": {} })).unwrap();
         assert_eq!(bare, ApprovalDecision::Always { rules: vec![], save: false }, "the whole tool, for the session");
 
-        let asked = EventKind::ApprovalRequest { call_id: "c".into(), tool: "bash".into(), input: json!({}), reason: None, suggested: vec![] };
+        let asked = EventKind::ApprovalRequest { call_id: "c".into(), tool: "bash".into(), input: json!({}), reason: None, suggested: vec![], forced: false };
         let wire = serde_json::to_value(&asked).unwrap();
-        assert!(wire.get("suggested").is_none(), "{wire}");
+        assert!(wire.get("suggested").is_none() && wire.get("forced").is_none(), "{wire}");
         assert_eq!(serde_json::from_value::<EventKind>(wire).unwrap(), asked);
     }
 }

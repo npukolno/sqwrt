@@ -8,4 +8,57 @@ pub(super) const T: &[(&str, &str)] = &[
     ("always allowed in {}: {}", "теперь всегда разрешено в {}: {}"),
     ("Always allow {}", "Всегда разрешать {}"),
     ("could not save the rules: {}", "не удалось сохранить правила: {}"),
+    // The approval panel's choices and keys.
+    ("Always: {}", "Всегда: {}"),
+    ("This session", "Только в этой сессии"),
+    ("this session only", "только в этой сессии"),
+    ("edit the rules", "изменить правила"),
+    ("save", "сохранить"),
+    ("always:", "всегда:"),
+    ("allowed for this session: {}", "разрешено в этой сессии: {}"),
+    ("write a rule, such as bash(npm test *)", "нужно правило, например bash(npm test *)"),
+    // Line mode's question.
+    ("[y]es", "[y] да"),
+    ("[a]lways: {}", "[a] всегда: {}"),
+    ("[s]ession", "[s] только в этой сессии"),
+    ("[N]o", "[N] нет"),
+    // What is wrong with a rule (sqwrt-core's rules), alone and as a broken
+    // settings.json names it at the start: `{file}: permissions.deny: `rule`: why`.
+    ("`{}`: the pattern must end with `)`", "`{}`: шаблон должен заканчиваться на `)`"),
+    ("`{}`: it names no tool", "`{}`: не указан инструмент"),
+    ("`{}`: a tool's name is letters, digits, `_`, `-`, `.` and `*`", "`{}`: имя инструмента — буквы, цифры, `_`, `-`, `.` и `*`"),
+    ("`{}`: the brackets are empty; leave them out to match every call", "`{}`: скобки пусты; без скобок правило подходит под любой вызов"),
+    ("`{}`: a pattern in brackets needs one tool, not a `*` in its name", "`{}`: шаблону в скобках нужен один инструмент, без `*` в имени"),
+    ("`{}`: `domain:` takes a host, such as `domain:docs.rs`", "`{}`: после `domain:` нужен хост, например `domain:docs.rs`"),
+    ("`{}`: web_fetch takes `domain:host` or a URL, such as `https://docs.rs/*`", "`{}`: web_fetch принимает `domain:хост` или URL, например `https://docs.rs/*`"),
+    ("`{}`: only bash, edit, write_file, read_file and web_fetch take a pattern in brackets", "`{}`: шаблон в скобках бывает только у bash, edit, write_file, read_file и web_fetch"),
+    ("`{}`: there is no home folder for `~`", "`{}`: нет домашней папки для `~`"),
+    ("{}: `{}`: the pattern must end with `)`", "{}: `{}`: шаблон должен заканчиваться на `)`"),
+    ("{}: `{}`: it names no tool", "{}: `{}`: не указан инструмент"),
+    ("{}: `{}`: a tool's name is letters, digits, `_`, `-`, `.` and `*`", "{}: `{}`: имя инструмента — буквы, цифры, `_`, `-`, `.` и `*`"),
+    ("{}: `{}`: the brackets are empty; leave them out to match every call", "{}: `{}`: скобки пусты; без скобок правило подходит под любой вызов"),
+    ("{}: `{}`: a pattern in brackets needs one tool, not a `*` in its name", "{}: `{}`: шаблону в скобках нужен один инструмент, без `*` в имени"),
+    ("{}: `{}`: `domain:` takes a host, such as `domain:docs.rs`", "{}: `{}`: после `domain:` нужен хост, например `domain:docs.rs`"),
+    ("{}: `{}`: web_fetch takes `domain:host` or a URL, such as `https://docs.rs/*`", "{}: `{}`: web_fetch принимает `domain:хост` или URL, например `https://docs.rs/*`"),
+    ("{}: `{}`: only bash, edit, write_file, read_file and web_fetch take a pattern in brackets", "{}: `{}`: шаблон в скобках бывает только у bash, edit, write_file, read_file и web_fetch"),
+    ("{}: `{}`: there is no home folder for `~`", "{}: `{}`: нет домашней папки для `~`"),
+    ("the change would break it: {}", "изменение сломало бы его: {}"),
 ];
+
+#[cfg(test)]
+mod tests {
+    use crate::i18n::{Lang, scoped, tr};
+
+    #[test]
+    fn a_broken_rule_is_told_in_russian_alone_and_from_the_settings() {
+        let _ru = scoped(Lang::Ru);
+        let why = sqwrt_core::Rule::parse("bash(git push").unwrap_err();
+        assert_eq!(tr(&why), "`bash(git push`: шаблон должен заканчиваться на `)`");
+        let home = std::env::temp_dir().join(format!("sqwrt-ru-rules-{}", std::process::id()));
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(crate::settings::path(&home), r#"{ "permissions": { "deny": ["bash(git push"] } }"#).unwrap();
+        let broken = crate::settings::check(&home).unwrap_err().to_string();
+        assert!(tr(&broken).ends_with(": permissions.deny: `bash(git push`: шаблон должен заканчиваться на `)`"), "{}", tr(&broken));
+        let _ = std::fs::remove_dir_all(&home);
+    }
+}

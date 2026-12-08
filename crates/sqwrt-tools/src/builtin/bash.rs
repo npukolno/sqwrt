@@ -91,7 +91,9 @@ impl Tool for Bash {
             };
             let secs = input.timeout_secs.unwrap_or(DEFAULT_TIMEOUT_SECS).min(MAX_TIMEOUT_SECS);
 
-            let mut cmd = match (&ctx.sandbox, input.sandbox) {
+            // As it is when the call starts: the user may change it meanwhile.
+            let sandbox = ctx.sandbox.get();
+            let mut cmd = match (&sandbox, input.sandbox) {
                 (Some(sandbox), true) => sandbox.command(&["bash", "-c", &input.command]),
                 _ => Shell::get().command(&input.command),
             };
@@ -134,7 +136,7 @@ impl Tool for Bash {
                 }
             };
             // Error messages are localized, so any failure gets the note.
-            if let (Some(sandbox), true, false) = (&ctx.sandbox, input.sandbox, status.success()) {
+            if let (Some(sandbox), true, false) = (&sandbox, input.sandbox, status.success()) {
                 text.push_str(&format!(
                     "\n[sandbox: {}. If it failed because of that and really needs more, run it again with \"sandbox\": false; the user will be asked.]",
                     sandbox.describe()

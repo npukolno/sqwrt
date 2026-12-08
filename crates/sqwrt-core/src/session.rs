@@ -1156,7 +1156,7 @@ impl Session {
         // Leaving the sandbox, and a call that could send out a secret the
         // session read, are asked about every time short of bypass: neither
         // an earlier "always" nor a hook's yes lifts that.
-        let escapes = self.agent.ctx.sandbox.is_some()
+        let escapes = self.agent.ctx.sandbox.get().is_some()
             && tool.risk() == Risk::Exec
             && call.input.get("sandbox") == Some(&Value::Bool(false));
         let forced: Vec<String> = escapes.then(|| "runs outside the sandbox".to_owned()).into_iter().chain(leaks.clone()).collect();
@@ -1173,12 +1173,16 @@ impl Session {
             }
             Verdict::Ask => {
                 let suggested = self.agent.policy.suggest(tool.as_ref(), &call.input, &self.agent.ctx.cwd, &self.rules);
+                // Nothing lifts leaving the sandbox, nor a subagent's leak:
+                // the main session's "always" lets leaks go for the session.
+                let forced = self.agent.mode != Mode::Bypass && (escapes || leaks.is_some() && self.parent.is_some());
                 self.emit(EventKind::ApprovalRequest {
                     call_id: call.id.clone(),
                     tool: call.name.clone(),
                     input: call.input.clone(),
                     reason: decision.reason,
                     suggested,
+                    forced,
                 });
                 match self.await_approval(&call.id, ops).await? {
                     ApprovalDecision::Approve => {}

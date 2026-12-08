@@ -439,6 +439,25 @@ pub fn cut(s: &str, width: usize) -> String {
     out
 }
 
+/// The end of `s` that fits in `width`, after a `…` when it is longer: a
+/// line being typed keeps its last characters in view.
+pub fn cut_start(s: &str, width: usize) -> String {
+    if s.width() <= width {
+        return s.to_owned();
+    }
+    let mut out = Vec::new();
+    let mut taken = 1;
+    for c in s.chars().rev() {
+        let w = unicode_width::UnicodeWidthChar::width(c).unwrap_or(0);
+        if taken + w > width {
+            break;
+        }
+        out.push(c);
+        taken += w;
+    }
+    std::iter::once('…').chain(out.into_iter().rev()).collect()
+}
+
 // ── providers ───────────────────────────────────────────────────────────
 
 fn title(d: &Providers) -> Vec<Span<'static>> {

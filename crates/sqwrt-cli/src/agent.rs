@@ -10,7 +10,7 @@ use sqwrt_mcp::Mcp;
 use sqwrt_protocol::{Mode, SessionId};
 use sqwrt_llm::{Message, Provider};
 use sqwrt_providers::{Pool, Store};
-use sqwrt_tools::{Sandbox, ToolContext, ToolRegistry};
+use sqwrt_tools::{Sandbox, SandboxSlot, ToolContext, ToolRegistry};
 
 use crate::checkpoints::Shadow;
 use crate::context::{Context, Remember};
@@ -210,7 +210,9 @@ pub fn sandbox(store: &Store, cwd: &std::path::Path) -> Result<Arc<Sandbox>, Off
 pub struct Shared {
     pub mcp: Arc<Mcp>,
     pub hooks: Arc<HookRunner>,
-    pub sandbox: Option<Arc<Sandbox>>,
+    /// The sandbox commands run in: one put in it reaches the sessions
+    /// running at their next call.
+    pub sandbox: SandboxSlot,
     pub lsp: Option<Arc<sqwrt_tools::lsp::Lsp>>,
     pub rules: Saved,
 }
@@ -219,7 +221,7 @@ impl Shared {
     pub fn new(store: &Store, cwd: &std::path::Path) -> Self {
         let sandbox = sandbox(store, cwd).ok();
         let (mcp, hooks, lsp) = (mcp(store, cwd, sandbox.as_deref()), hooks(store, cwd), lsp(store, sandbox.as_deref()));
-        Self { mcp, hooks, lsp, sandbox, rules: Saved::load(store.dir(), cwd) }
+        Self { mcp, hooks, lsp, sandbox: SandboxSlot::new(sandbox), rules: Saved::load(store.dir(), cwd) }
     }
 
     /// Read the saved permission rules again after the settings changed:
@@ -333,7 +335,7 @@ fn assemble(
         }
         system.push_str(crate::agents::NOTE);
     }
-    if let Some(s) = &shared.sandbox {
+    if let Some(s) = shared.sandbox.get() {
         system.push_str(&format!(
             "\n\nShell commands run in a sandbox: {}. When one fails because of it, retry with \
              `\"sandbox\": false` only if it really needs more; the user is asked.",
@@ -418,7 +420,7 @@ mod tests {
         let shared = Shared {
             mcp: Mcp::with_servers(vec![], vec![], &cwd),
             hooks: Arc::new(HookRunner::load(&dir.join("no-hooks"), &dir.join("no-project"))),
-            sandbox: None,
+            sandbox: SandboxSlot::default(),
             lsp: None,
             rules: Saved::none(),
         };

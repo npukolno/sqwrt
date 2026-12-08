@@ -16,7 +16,7 @@ use unicode_width::UnicodeWidthStr;
 
 use sqwrt_protocol::Mode;
 
-use super::app::{APPROVAL_CHOICES, App, Around, Cached, EntryKind, Hit, Level, Outline, Placed, ToolState};
+use super::app::{App, Around, Cached, Choice, EntryKind, Hit, Level, Outline, Placed, RulesEdit, ToolState};
 use super::keymap::{self, Place};
 use super::mascot::{self, Mood, spinner};
 use super::theme::{self, *};
@@ -37,7 +37,19 @@ type Hits = Vec<(Rect, Hit)>;
 /// and drawn after the transcript, which changes the app.
 enum Panel {
     Find { query: String, at: usize, count: usize },
-    Approval { tool: String, lines: Rc<[String]>, choice: usize, reason: Option<String> },
+    Approval {
+        tool: String,
+        lines: Rc<[String]>,
+        choice: usize,
+        reason: Option<String>,
+        /// The buttons, and the rules "always" keeps.
+        choices: Vec<Choice>,
+        suggested: Vec<String>,
+        /// The rules being written in place of the buttons.
+        editing: Option<RulesEdit>,
+        /// Where its keys are looked up.
+        place: Place,
+    },
     Commands { cmds: Vec<(String, String)>, choice: usize },
 }
 
@@ -120,7 +132,9 @@ fn panel(app: &App, width: u16) -> Option<Panel> {
         // stamp with it.
         let lines = app.asking.get((app.stamp, width), || command_lines(input, width).into());
         let reason = app.approval_reason.clone();
-        return Some(Panel::Approval { tool: tool.to_owned(), lines, choice: app.approval_choice, reason });
+        let suggested = app.asked().map(|a| a.suggested.clone()).unwrap_or_default();
+        let (choices, editing, place) = (app.approval_choices(), app.approval_edit.clone(), app.approval_place());
+        return Some(Panel::Approval { tool: tool.to_owned(), lines, choice: app.approval_choice, reason, choices, suggested, editing, place });
     }
     if let Some(find) = &app.find {
         return Some(Panel::Find { query: find.query.clone(), at: find.at, count: find.count });
@@ -519,7 +533,7 @@ fn entry_lines(
             let (icon, icon_style) = tool_icon(*state, app.sqwrtik.tick);
             let mut header = vec![
                 Span::styled(format!("   {icon} "), icon_style),
-                Span::styled(tool.clone(), if done { theme::fg(MUTED) } else { theme::bold(TEXT) }),
+                Span::styled(card_name(tool), if done { theme::fg(MUTED) } else { theme::bold(TEXT) }),
                 Span::styled(told(input), theme::fg(MUTED)),
             ];
             // Esc stops the turn, and with it whatever is running.
@@ -595,6 +609,16 @@ fn entry_lines(
 }
 
 /// The glyph a card's state wears, and its colour.
+/// A card's name: the tool's, or what the app's own cards stand for, in
+/// the user's language. The app knows its cards by their English names.
+fn card_name(tool: &str) -> String {
+    match tool {
+        "compacting context" => t!("compacting context").to_owned(),
+        "context compacted" => t!("context compacted").to_owned(),
+        tool => tool.to_owned(),
+    }
+}
+
 fn tool_icon(state: ToolState, tick: usize) -> (&'static str, ratatui::style::Style) {
     match state {
         ToolState::AwaitingApproval => ("?", theme::fg(ACCENT)),
@@ -775,7 +799,9 @@ fn draw_status(f: &mut Frame, app: &App, area: Rect, tiny: bool, hits: &mut Hits
 fn panel_height(panel: &Panel) -> u16 {
     let body = match panel {
         Panel::Find { .. } => 1,
-        Panel::Approval { lines, reason, .. } => lines.len() + 2 + usize::from(reason.is_some()),
+        Panel::Approval { lines, reason, editing, .. } => {
+            lines.len() + 2 + usize::from(reason.is_some()) + usize::from(editing.as_ref().is_some_and(|e| e.error.is_some()))
+        }
         Panel::Commands { cmds, .. } => cmds.len().min(COMMAND_ROWS),
     };
     body as u16 + 2
@@ -811,9 +837,10 @@ fn draw_panel(f: &mut Frame, panel: &Panel, area: Rect, hits: &mut Hits) {
             let at = (2 + query.width() as u16).min(inner.width.saturating_sub(1));
             f.set_cursor_position((inner.x + at, inner.y));
         }
-        Panel::Approval { tool, lines: command, choice, reason } => {
+        Panel::Approval { tool, lines: command, choice, reason, choices, suggested, editing, place } => {
             let title = question(tool);
-            let keys = keymap::hint(&[Place::Approval], area.width.saturating_sub(6) as usize);
+            let place = if editing.is_some() { Place::Edit } else { *place };
+            let keys = keymap::hint(&[place], area.width.saturating_sub(6) as usize);
             let block = frame(&title, true).title_bottom(hint(&keys));
             let inner = block.inner(area).inner(Margin { horizontal: 1, vertical: 0 });
             f.render_widget(block, area);
@@ -822,15 +849,38 @@ fn draw_panel(f: &mut Frame, panel: &Panel, area: Rect, hits: &mut Hits) {
                 lines.push(Line::from(Span::styled(format!("⚠ {}", tr(why)), theme::fg(ERR))));
             }
             lines.push(Line::default());
-            // Filled buttons, the highlighted one in the accent; y / a / n still work.
             let y = inner.y + lines.len() as u16;
+            if let Some(edit) = editing {
+                // The rules to keep, written over the buttons.
+                let label = format!("{} ", t!("always:"));
+                let room = (inner.width as usize).saturating_sub(label.width() + 1);
+                let text = popup::cut_start(&edit.text, room);
+                f.set_cursor_position((inner.x + (label.width() + text.width()) as u16, y));
+                lines.push(Line::from(vec![Span::styled(label, theme::fg(ACCENT)), Span::raw(text)]));
+                if let Some(why) = &edit.error {
+                    lines.push(Line::from(Span::styled(popup::cut(why, inner.width as usize), theme::fg(ERR))));
+                }
+                f.render_widget(Paragraph::new(lines), inner);
+                return;
+            }
+            // Filled buttons, the highlighted one in the accent; the keys still work.
+            let label = |c: Choice, rules: &str| match c {
+                Choice::Allow => format!(" {} ", t!("Allow")),
+                Choice::Always => format!(" {} ", t!("Always: {}", rules)),
+                Choice::Session => format!(" {} ", t!("This session")),
+                Choice::Deny => format!(" {} ", t!("Deny")),
+            };
+            // The rules get what room the other buttons leave.
+            let others: usize = choices.iter().filter(|c| **c != Choice::Always).map(|c| label(*c, "").width() + 2).sum();
+            let bare = label(Choice::Always, "").width() + 2;
+            let rules = popup::cut(&suggested.join(", "), (inner.width as usize).saturating_sub(others + bare).max(8));
             let mut spans = Vec::new();
             let mut x = inner.x;
-            let labels = [format!(" {} ", t!("Allow")), format!(" {} ", t!("Always allow {}", tool)), format!(" {} ", t!("Deny"))];
-            for (i, (label, decision)) in labels.iter().zip(APPROVAL_CHOICES).enumerate() {
+            for (i, c) in choices.iter().enumerate() {
+                let label = label(*c, &rules);
                 let w = label.width() as u16;
-                hits.push((Rect { x, y, width: w.min(inner.right().saturating_sub(x)), height: 1 }, Hit::Approve(decision)));
-                spans.extend([Span::styled(label.clone(), theme::button(i == *choice)), Span::raw("  ")]);
+                hits.push((Rect { x, y, width: w.min(inner.right().saturating_sub(x)), height: 1 }, Hit::Approve(*c)));
+                spans.extend([Span::styled(label, theme::button(i == *choice)), Span::raw("  ")]);
                 x += w + 2;
             }
             lines.push(Line::from(spans));

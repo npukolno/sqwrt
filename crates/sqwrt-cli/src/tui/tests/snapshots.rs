@@ -164,9 +164,18 @@ async fn panels() {
     let (mut app, main) = scene("approval");
     command(&mut app, "fix it");
     let input = json!({ "path": "src/main.rs", "old_string": "fn main() {}", "new_string": "fn main() {\n    run();\n}" });
-    let kind = EventKind::ApprovalRequest { call_id: "e1".into(), tool: "edit_file".into(), input, reason: Some("outside the project".into()), suggested: vec![] };
+    let kind = EventKind::ApprovalRequest { call_id: "e1".into(), tool: "edit_file".into(), input, reason: Some("outside the project".into()), suggested: vec!["edit(src/**)".into()], forced: false };
     app.on_event(CoreEvent { session: main, kind });
     check("approval", &mut app);
+    key(&mut app, KeyCode::Char('e'));
+    check("approval-edit", &mut app);
+
+    let (mut app, main) = scene("approval-forced");
+    command(&mut app, "install it");
+    let input = json!({ "command": "make install", "sandbox": false });
+    let kind = EventKind::ApprovalRequest { call_id: "b1".into(), tool: "bash".into(), input, reason: Some("runs outside the sandbox".into()), suggested: vec!["bash(make install)".into()], forced: true };
+    app.on_event(CoreEvent { session: main, kind });
+    check("approval-forced", &mut app);
 
     let (mut app, _) = scene("commands");
     typed(&mut app, "/");
@@ -539,9 +548,11 @@ async fn russian() {
     let (mut app, main) = scene("ru-approval");
     command(&mut app, "fix it");
     let input = json!({ "path": "src/main.rs", "old_string": "fn main() {}", "new_string": "fn main() {\n    run();\n}" });
-    let kind = EventKind::ApprovalRequest { call_id: "e1".into(), tool: "edit_file".into(), input, reason: Some("outside the project".into()), suggested: vec![] };
+    let kind = EventKind::ApprovalRequest { call_id: "e1".into(), tool: "edit_file".into(), input, reason: Some("outside the project".into()), suggested: vec!["edit(src/**)".into()], forced: false };
     app.on_event(CoreEvent { session: main, kind });
     check("ru-approval", &mut app);
+    key(&mut app, KeyCode::Char('e'));
+    check("ru-approval-edit", &mut app);
 
     let (mut app, _) = scene("ru-commands");
     typed(&mut app, "/");

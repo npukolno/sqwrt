@@ -37,6 +37,10 @@ impl App {
         self.turns_pending = 0;
         self.turn_started = None;
         self.scroll = 0;
+        // A new session has its own: nothing waits, nothing is allowed yet.
+        self.approval_rules.clear();
+        self.approval_edit = None;
+        self.session_rules.clear();
         self.asides.clear();
         self.look_around();
         if let Some(model) = self.model.clone() {
@@ -129,6 +133,10 @@ impl App {
         self.turns_pending = 0;
         self.turn_started = None;
         self.scroll = 0;
+        // A new session has its own: nothing waits, nothing is allowed yet.
+        self.approval_rules.clear();
+        self.approval_edit = None;
+        self.session_rules.clear();
         for kind in replay(&history) {
             self.push(kind);
         }

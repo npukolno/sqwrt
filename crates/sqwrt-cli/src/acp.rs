@@ -328,6 +328,17 @@ impl Server {
     }
 }
 
+/// What the editor offers for a call that asks: "always" when a rule
+/// could cover the call, and never for a question no rule lifts.
+fn options(suggested: &[String], forced: bool) -> Vec<Value> {
+    let always = (!suggested.is_empty() && !forced)
+        .then(|| json!({ "optionId": "allow-always", "name": t!("Always allow {}", suggested.join(", ")), "kind": "allow_always" }));
+    std::iter::once(json!({ "optionId": "allow", "name": t!("Allow once"), "kind": "allow_once" }))
+        .chain(always)
+        .chain([json!({ "optionId": "deny", "name": t!("Deny"), "kind": "reject_once" })])
+        .collect()
+}
+
 /// What tells the editor of one session's events.
 struct Pump {
     session: String,
@@ -351,12 +362,9 @@ impl Pump {
             match ev.kind {
                 EventKind::TextDelta { text: t } if !child => self.send(update(session, json!({ "sessionUpdate": "agent_message_chunk", "content": text(&t) }))),
                 EventKind::Thinking { text: t } if !child => self.send(update(session, json!({ "sessionUpdate": "agent_thought_chunk", "content": text(&t) }))),
-                EventKind::ApprovalRequest { call_id, tool, input, reason, suggested } => {
+                EventKind::ApprovalRequest { call_id, tool, input, reason, suggested, forced } => {
                     let call = self.announce(&call_id, &tool, &input, "pending", child);
-                    // "Always" is offered when a rule could cover the call.
-                    let always = (!suggested.is_empty()).then(|| {
-                        json!({ "optionId": "allow-always", "name": t!("Always allow {}", suggested.join(", ")), "kind": "allow_always" })
-                    });
+                    let options = options(&suggested, forced);
                     let mut st = lock(&self.state);
                     st.next += 1;
                     let id = st.next;
@@ -371,10 +379,7 @@ impl Pump {
                         "params": {
                             "sessionId": session,
                             "toolCall": tool_call,
-                            "options": std::iter::once(json!({ "optionId": "allow", "name": t!("Allow once"), "kind": "allow_once" }))
-                                .chain(always)
-                                .chain([json!({ "optionId": "deny", "name": t!("Deny"), "kind": "reject_once" })])
-                                .collect::<Vec<_>>(),
+                            "options": options,
                         },
                     }));
                 }
@@ -626,6 +631,18 @@ mod tests {
         e.send(json!({ "jsonrpc": "2.0", "id": 6, "method": "session/set_mode", "params": { "sessionId": session, "modeId": "bypass" } })).await;
         assert!(e.until(6).await.get("error").is_some(), "not without --yolo");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn always_is_offered_only_where_a_rule_can_lift_the_question() {
+        let kinds = |suggested: &[&str], forced| -> Vec<String> {
+            let suggested: Vec<String> = suggested.iter().map(|s| s.to_string()).collect();
+            options(&suggested, forced).iter().map(|o| o["kind"].as_str().unwrap().to_owned()).collect()
+        };
+        assert_eq!(kinds(&["bash(npm test *)"], false), ["allow_once", "allow_always", "reject_once"]);
+        assert_eq!(kinds(&["bash(npm test *)"], true), ["allow_once", "reject_once"], "leaving the sandbox is asked every time");
+        assert_eq!(kinds(&[], false), ["allow_once", "reject_once"], "nothing to save");
+        assert_eq!(options(&["bash(ls *)".into()], false)[1]["name"], "Always allow bash(ls *)");
     }
 
     fn tempfile_dir(name: &str) -> PathBuf {

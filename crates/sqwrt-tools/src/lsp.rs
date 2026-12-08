@@ -10,7 +10,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -76,7 +76,10 @@ pub const KINDS: &[Kind] = &[
 /// The language servers of a folder's sessions.
 pub struct Lsp {
     kinds: Vec<&'static Kind>,
-    sandbox: Option<Arc<Sandbox>>,
+    /// What the next servers start in; the user may change it meanwhile.
+    sandbox: Mutex<Option<Arc<Sandbox>>>,
+    /// Turned off for now: files go to no server.
+    off: AtomicBool,
     /// By kind and project; None for one that would not start, so it is
     /// not tried again on every edit.
     servers: tokio::sync::Mutex<HashMap<Project, Option<Arc<Server>>>>,
@@ -99,7 +102,31 @@ impl Lsp {
 
     #[doc(hidden)]
     pub fn with(kinds: Vec<&'static Kind>, sandbox: Option<Arc<Sandbox>>) -> Arc<Self> {
-        Arc::new(Self { kinds, sandbox, servers: Default::default() })
+        Arc::new(Self { kinds, sandbox: Mutex::new(sandbox), off: AtomicBool::new(false), servers: Default::default() })
+    }
+
+    /// Stop asking the servers, or ask them again.
+    pub fn set_enabled(&self, on: bool) {
+        self.off.store(!on, Ordering::Relaxed);
+    }
+
+    pub fn enabled(&self) -> bool {
+        !self.off.load(Ordering::Relaxed)
+    }
+
+    /// Start the servers in `sandbox` from now on: those running are
+    /// stopped, and the next file read or written starts its server anew.
+    pub fn reconfine(self: &Arc<Self>, sandbox: Option<Arc<Sandbox>>) {
+        let changed = {
+            let mut now = self.sandbox.lock().unwrap();
+            let changed = *now != sandbox;
+            *now = sandbox;
+            changed
+        };
+        if changed {
+            let lsp = self.clone();
+            tokio::spawn(async move { lsp.servers.lock().await.clear() });
+        }
     }
 
     /// The kind for `path` and the language it is sent as.
@@ -110,14 +137,18 @@ impl Lsp {
 
     /// The server for `path`'s language and project, started when it is not yet.
     async fn server(&self, path: &Path) -> Option<(Arc<Server>, &'static str)> {
+        if !self.enabled() {
+            return None;
+        }
         let (kind, lang) = self.kind(path)?;
         let root = path.ancestors().skip(1).find(|d| kind.markers.iter().any(|m| d.join(m).exists())).or(path.parent())?.to_owned();
         let mut servers = self.servers.lock().await;
         if let Some(known) = servers.get(&(kind.name, root.clone())) {
             return known.clone().map(|s| (s, lang));
         }
+        let sandbox = self.sandbox.lock().unwrap().clone();
         let started = match kind.commands.iter().find(|c| which(c[0])) {
-            Some(argv) => Server::start(kind.name, argv, &root, self.sandbox.as_deref()).await.ok(),
+            Some(argv) => Server::start(kind.name, argv, &root, sandbox.as_deref()).await.ok(),
             None => None,
         };
         servers.insert((kind.name, root), started.clone());
@@ -126,7 +157,7 @@ impl Lsp {
 
     /// Have the server for `path` ready by the time it is written to.
     pub fn warm(self: &Arc<Self>, path: &Path) {
-        if self.kind(path).is_none() {
+        if !self.enabled() || self.kind(path).is_none() {
             return;
         }
         let (lsp, path) = (self.clone(), path.to_owned());

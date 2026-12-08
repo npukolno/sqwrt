@@ -1,5 +1,6 @@
 //! TUI state and everything that changes it. Rendering lives in `view`.
 
+mod approval;
 mod aside;
 mod attach;
 mod clipboard;
@@ -35,6 +36,7 @@ use tokio::sync::mpsc::UnboundedSender;
 
 use clipboard::{clipboard_image, copy};
 use mention::Suggesting;
+pub use approval::{Asked, RulesEdit};
 pub use mouse::Selection;
 pub use sqwrt_tools::builtin::TodoStatus;
 pub use usage::{Answer, Plans};
@@ -60,13 +62,12 @@ use crate::providers::{
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Choice {
     Allow,
-    /// Allow it and calls like it from now on.
+    /// Allow it and calls like it from now on, kept in the settings.
     Always,
+    /// Allow it and calls like it for the rest of this session.
+    Session,
     Deny,
 }
-
-/// The approval panel's buttons, left to right.
-pub const APPROVAL_CHOICES: [Choice; 3] = [Choice::Allow, Choice::Always, Choice::Deny];
 
 /// The commands and what each does, in English: shown through `tr_static`.
 pub const COMMANDS: [(&str, &str); 24] = [
@@ -466,13 +467,20 @@ pub struct App {
     pub hooks: Arc<HookRunner>,
     /// The sandbox commands run in, or why there is none.
     pub sandbox: Result<Arc<sqwrt_tools::Sandbox>, crate::sandbox::Off>,
+    /// The same, as the sessions hold it: one put in it reaches them at
+    /// their next call.
+    confined: sqwrt_tools::SandboxSlot,
     /// Language servers of this folder, shared by every session.
     lsp: Option<Arc<sqwrt_tools::lsp::Lsp>>,
     /// The permission rules saved for this project, shared by every session.
     pub rules: crate::permissions::Saved,
-    /// The rules each call waiting for a yes would be always allowed by,
-    /// by its id.
-    approval_rules: std::collections::HashMap<String, Vec<String>>,
+    /// What the core said of each call waiting for a yes, by its id: the
+    /// rules "always" would keep, and whether any rule could.
+    approval_rules: std::collections::HashMap<String, Asked>,
+    /// The rules of an "always" being written before they are kept.
+    pub approval_edit: Option<RulesEdit>,
+    /// What "this session" allowed, for `/permissions` to show.
+    pub session_rules: Vec<String>,
     /// Failed servers already reported, so each failure is told once.
     mcp_failed: Vec<String>,
     /// How tool calls get permission; shift+tab cycles it.
@@ -603,10 +611,13 @@ impl App {
             agents: Default::default(),
             mcp,
             hooks,
+            confined: sqwrt_tools::SandboxSlot::new(sandbox.clone().ok()),
             sandbox,
             lsp,
             rules,
             approval_rules: Default::default(),
+            approval_edit: None,
+            session_rules: Vec::new(),
             mcp_failed: Vec::new(),
             mode: if yolo { Mode::Bypass } else { Mode::Default },
             yolo,
@@ -668,7 +679,7 @@ impl App {
     }
 
     fn shared(&self) -> agent::Shared {
-        agent::Shared { mcp: self.mcp.clone(), hooks: self.hooks.clone(), sandbox: self.sandbox.clone().ok(), lsp: self.lsp.clone(), rules: self.rules.clone() }
+        agent::Shared { mcp: self.mcp.clone(), hooks: self.hooks.clone(), sandbox: self.confined.clone(), lsp: self.lsp.clone(), rules: self.rules.clone() }
     }
 
     #[cfg(test)]

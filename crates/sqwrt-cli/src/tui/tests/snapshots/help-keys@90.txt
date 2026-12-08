@@ -22,7 +22,7 @@
          │    alt+↑ ↓      from prompt to prompt                                │
          │    ctrl+f       search the transcript                                │
          │    ctrl+g       write the prompt in $EDITOR                          │
-         │    ↓ 15 more                                                         │
+         │    ↓ 17 more                                                         │
          │  f filter · ← → tabs · esc close                                     │
  ╭───────│                                                                      │───────╮
  │ › ask ╰──────────────────────────────────────────────────────────────────────╯       │

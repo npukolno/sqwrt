@@ -132,23 +132,22 @@ async fn drive(
                 print!("{text}");
                 std::io::stdout().flush()?;
             }
-            EventKind::ApprovalRequest { call_id, tool, input, reason, suggested } => {
+            EventKind::ApprovalRequest { call_id, tool, input, reason, suggested, forced } => {
                 let why = reason.map(|r| format!("  ({})", said(&r))).unwrap_or_default();
-                eprint!("\n? {} {}{why}  {}", question(&tool), brief(&input), t!("[y]es / [a]lways / [N]o: "));
+                eprint!("\n? {} {}{why}  {}", question(&tool), brief(&input), offer(&suggested, forced));
                 std::io::stderr().flush()?;
-                let Some(answer) = stdin.next_line().await? else {
+                let Some(line) = stdin.next_line().await? else {
                     // A pipe or a script that closed stdin cannot say yes: say why the call does not run.
                     eprintln!("{}\n{}", t!("no"), t!("[stdin is closed, so nobody can answer: denied. --yolo runs every call without asking]"));
                     session.ops.send(Op::Approval { call_id, decision: ApprovalDecision::Deny })?;
                     continue;
                 };
-                let decision = match answer.trim() {
-                    "y" | "Y" | "yes" | "д" | "Д" | "да" => ApprovalDecision::Approve,
-                    "a" | "A" | "always" | "в" | "В" | "всегда" => {
+                let decision = match answer(&line, &suggested, forced) {
+                    Answer::Once => ApprovalDecision::Approve,
+                    Answer::Always => {
                         // Kept for the project before the call runs, so the
                         // next one like it already finds the rules.
                         match rules.allow(&suggested) {
-                            Ok(()) if suggested.is_empty() => {}
                             Ok(()) => {
                                 let root = sqwrt_tools::platform::shown(rules.root());
                                 eprintln!("{}", t!("always allowed in {}: {}", root, suggested.join(", ")))
@@ -157,7 +156,13 @@ async fn drive(
                         }
                         ApprovalDecision::Always { rules: suggested, save: true }
                     }
-                    _ => ApprovalDecision::Deny,
+                    Answer::Session => {
+                        // None suggested is the whole tool, for the session.
+                        let allowed = if suggested.is_empty() { tool.clone() } else { suggested.join(", ") };
+                        eprintln!("{}", t!("allowed for this session: {}", allowed));
+                        ApprovalDecision::Always { rules: suggested, save: false }
+                    }
+                    Answer::No => ApprovalDecision::Deny,
                 };
                 session.ops.send(Op::Approval { call_id, decision })?;
             }
@@ -219,6 +224,42 @@ async fn drive(
     }
 }
 
+/// What can be answered to a question, as the line under it offers:
+/// "always" when there are rules to save, "session" when a rule can lift
+/// the question at all.
+fn offer(suggested: &[String], forced: bool) -> String {
+    let mut choices = vec![t!("[y]es").to_owned()];
+    if !forced && !suggested.is_empty() {
+        choices.push(t!("[a]lways: {}", suggested.join(", ")));
+    }
+    if !forced {
+        choices.push(t!("[s]ession").to_owned());
+    }
+    choices.push(t!("[N]o").to_owned());
+    format!("{}: ", choices.join(" / "))
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Answer {
+    Once,
+    Always,
+    Session,
+    No,
+}
+
+/// What a line typed under a question says, in English or Russian. An
+/// "always" or a "session" that was not offered is a yes for this call;
+/// anything not understood is a no.
+fn answer(line: &str, suggested: &[String], forced: bool) -> Answer {
+    match line.trim().to_lowercase().as_str() {
+        "y" | "yes" | "д" | "да" => Answer::Once,
+        "a" | "always" | "в" | "всегда" if !forced && !suggested.is_empty() => Answer::Always,
+        "s" | "session" | "с" | "сессия" if !forced => Answer::Session,
+        "a" | "always" | "в" | "всегда" | "s" | "session" | "с" | "сессия" => Answer::Once,
+        _ => Answer::No,
+    }
+}
+
 /// The line that says the mode changed.
 fn mode_line(mode: Mode) -> &'static str {
     match mode {
@@ -264,6 +305,22 @@ mod tests {
         assert_eq!(plural(7, "… {} more lines", "… {} more lines"), "… ещё 7 строк");
         // Text that is no one's to translate goes through as it came.
         assert_eq!(said("the model's own words · and more"), "the model's own words · and more");
+    }
+
+    #[test]
+    fn a_question_offers_what_can_lift_it_and_reads_the_answer() {
+        let _en = scoped(Lang::En);
+        let rules = vec!["bash(npm test *)".to_owned()];
+        assert_eq!(offer(&rules, false), "[y]es / [a]lways: bash(npm test *) / [s]ession / [N]o: ");
+        assert_eq!(offer(&[], false), "[y]es / [s]ession / [N]o: ");
+        assert_eq!(offer(&rules, true), "[y]es / [N]o: ", "leaving the sandbox is asked every time");
+        for (typed, want) in [("y", Answer::Once), ("Да", Answer::Once), ("a", Answer::Always), ("всегда", Answer::Always), ("s", Answer::Session), ("с", Answer::Session), ("", Answer::No), ("nope", Answer::No)] {
+            assert_eq!(answer(typed, &rules, false), want, "{typed:?}");
+        }
+        assert_eq!(answer("a", &[], false), Answer::Once, "nothing to save: a yes for this call");
+        assert_eq!((answer("a", &rules, true), answer("s", &rules, true)), (Answer::Once, Answer::Once));
+        let _ru = scoped(Lang::Ru);
+        assert_eq!(offer(&rules, false), "[y] да / [a] всегда: bash(npm test *) / [s] только в этой сессии / [N] нет: ");
     }
 
     #[test]

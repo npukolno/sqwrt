@@ -777,21 +777,21 @@ async fn leaving_the_sandbox_is_always_asked() {
         ],
         None,
     );
-    // `env -- bash -c …` stands in for the real helper.
-    a.ctx.sandbox = Some(Arc::new(sqwrt_tools::Sandbox {
-        program: "env".into(),
-        prefix: vec![],
-        writable: vec![],
-        network: true,
-    }));
     a.mode = Mode::Auto;
     a.approved = ["bash".to_owned()].into();
+    let slot = a.ctx.sandbox.clone();
     let (tx, mut rx) = unbounded_channel();
     let s = a.spawn(tx, None);
     next(&mut rx).await;
+    // Put in while the session runs, as /permissions does: its next call
+    // finds it. `env -- bash -c …` stands in for the real helper.
+    slot.set(Some(Arc::new(sqwrt_tools::Sandbox { program: "env".into(), prefix: vec![], writable: vec![], network: true })));
     s.ops.send(Op::UserInput { text: "go".into(), images: vec![] }).unwrap();
     match next(&mut rx).await {
-        EventKind::ApprovalRequest { reason, .. } => assert_eq!(reason.as_deref(), Some("runs outside the sandbox")),
+        EventKind::ApprovalRequest { reason, forced, .. } => {
+            assert_eq!(reason.as_deref(), Some("runs outside the sandbox"));
+            assert!(forced, "no \"always\" lifts it");
+        }
         other => panic!("expected a question, got {other:?}"),
     }
     s.ops.send(Op::Approval { call_id: "c1".into(), decision: ApprovalDecision::Approve }).unwrap();
@@ -821,7 +821,10 @@ async fn after_reading_a_secret_the_web_is_asked_about_even_in_auto_mode() {
     s.ops.send(Op::UserInput { text: "go".into(), images: vec![] }).unwrap();
     let reason = loop {
         match next(&mut rx).await {
-            EventKind::ApprovalRequest { call_id, reason, .. } => break (call_id, reason),
+            EventKind::ApprovalRequest { call_id, reason, forced, .. } => {
+                assert!(!forced, "the main session's \"always\" lets it go for the session");
+                break (call_id, reason);
+            }
             EventKind::TurnComplete | EventKind::TurnAborted { .. } => panic!("the fetch was not asked about"),
             _ => {}
         }

@@ -13,6 +13,8 @@ pub enum Place {
     Prompt,
     /// A tool call waits for permission.
     Approval,
+    /// One no rule lifts: a yes for this call, or a no.
+    Forced,
     /// The suggestions under a command being typed.
     Commands,
     /// Any list in a popup.
@@ -47,6 +49,8 @@ pub enum Place {
     Offer,
     /// A limit of a signed-in plan.
     Limit,
+    /// A line being written: a rule, a folder.
+    Edit,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -92,6 +96,10 @@ pub enum Action {
 
     Allow,
     AlwaysAllow,
+    /// Allow it and calls like it for the rest of the session.
+    ThisSession,
+    /// Write what is about to be kept before it is.
+    Edit,
     Deny,
     Reconnect,
     Trust,
@@ -238,7 +246,14 @@ pub const BINDINGS: &[Binding] = &[
     bind(P::Approval, &[key(K::Enter)], A::Open, "enter", "answer"),
     bind(P::Approval, &[ch('y')], A::Allow, "y", "allow"),
     bind(P::Approval, &[ch('a')], A::AlwaysAllow, "a", "always"),
+    bind(P::Approval, &[ch('s')], A::ThisSession, "s", "this session only"),
+    bind(P::Approval, &[ch('e')], A::Edit, "e", "edit the rules"),
     bind(P::Approval, &[ch('n'), key(K::Esc)], A::Deny, "n", "deny"),
+    bind(P::Forced, &[key(K::Left)], A::Left, "← →", "choose"),
+    also(P::Forced, &[key(K::Right), key(K::Tab)], A::Right),
+    bind(P::Forced, &[key(K::Enter)], A::Open, "enter", "answer"),
+    bind(P::Forced, &[ch('y')], A::Allow, "y", "allow"),
+    bind(P::Forced, &[ch('n'), key(K::Esc)], A::Deny, "n", "deny"),
 
     bind(P::Commands, &[key(K::Up)], A::Up, "↑↓", "choose"),
     also(P::Commands, &[key(K::Down)], A::Down),
@@ -329,6 +344,10 @@ pub const BINDINGS: &[Binding] = &[
     bind(P::Limit, &[ch('r')], A::Refresh, "r", "ask again"),
     bind(P::Offer, &[key(K::Enter), ch('y')], A::Open, "enter", "install"),
     bind(P::Offer, &[key(K::Esc), ch('n')], A::Back, "esc", "back"),
+
+    bind(P::Edit, &[key(K::Enter)], A::Open, "enter", "save"),
+    also(P::Edit, &[ctrl('u')], A::ClearFilter),
+    bind(P::Edit, &[key(K::Esc)], A::Back, "esc", "cancel"),
 ];
 
 /// What `key` does in the first of `places` that knows it.

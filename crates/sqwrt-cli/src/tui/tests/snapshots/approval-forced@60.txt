@@ -1,0 +1,24 @@
+
+      ▄██▄   ▄   ▄█▀▀▀▀ ▄█▀▀█▄ ██   ██ ██▀▀█▄ ▀▀██▀▀
+    ▄█▀██▀█▄▀     ▀▀▀█▄ ██  ██ ██ █ ██ ██▀██    ██
+    ▀██████▀     ▄▄▄▄█▀ ▀█▄▀█▄ ▀██▀██▀ ██  ██   ██
+
+  or/claude · /tmp/sqwrt-snapshots/approval-forced/project
+  /help for commands · ctrl+k goes anywhere
+
+  › install it
+
+    ? bash  make install
+
+
+
+ ╭ allow bash? ───────────────────────────────────────────╮
+ │ make install                                           │
+ │ ⚠ runs outside the sandbox                             │
+ │                                                        │
+ │  Allow    Deny                                         │
+ ╰────────── ← → choose · enter answer · y allow · n deny ╯
+ ╭────────────────────────────────────────────────────────╮
+ │ › queue a follow-up                                    │
+ ╰────────────────────────────────────────────────────────╯
+  ● waiting for you                              or/claude

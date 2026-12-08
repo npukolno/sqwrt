@@ -22,8 +22,8 @@
  │ + }                                                                                  │
  │ ⚠ outside the project                                                                │
  │                                                                                      │
- │  Allow    Always allow edit_file    Deny                                             │
- ╰───────────────────────────── ← → choose · enter answer · y allow · a always · n deny ╯
+ │  Allow    Always: edit(src/**)    This session    Deny                               │
+ ╰──────────────── ← → choose · enter answer · y allow · a always · s this session only ╯
  ╭──────────────────────────────────────────────────────────────────────────────────────╮
  │ › queue a follow-up                                                                  │
  ╰──────────────────────────────────────────────────────────────────────────────────────╯

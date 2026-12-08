@@ -51,7 +51,7 @@ impl App {
                     self.command_choice = i;
                 }
                 if let Some(Hit::Approve(d)) = hit {
-                    self.approval_choice = APPROVAL_CHOICES.iter().position(|c| *c == d).unwrap_or(0);
+                    self.approval_choice = self.approval_choices().iter().position(|c| *c == d).unwrap_or(0);
                 }
                 if let Some(Hit::Row(i)) = hit {
                     match &mut self.overlay {

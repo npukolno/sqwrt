@@ -202,23 +202,105 @@ async fn add_provider_form_and_model_popup() {
     assert_eq!(app2.model.as_deref(), Some("openrouter/gpt"));
 }
 
+/// A call the core asks about, with the rules "always" would keep.
+fn asked(app: &mut App, call_id: &str, command: &str, suggested: &[&str], forced: bool) {
+    use sqwrt_protocol::{Event as CoreEvent, EventKind};
+    let session = app.session_id().expect("a session asks");
+    let suggested = suggested.iter().map(|s| s.to_string()).collect();
+    let input = serde_json::json!({ "command": command });
+    let kind = EventKind::ApprovalRequest { call_id: call_id.into(), tool: "bash".into(), input, reason: None, suggested, forced };
+    app.on_event(CoreEvent { session, kind });
+}
+
 #[tokio::test]
 async fn approval_buttons_by_keys_and_mouse() {
-    let mut app = app(store(&[]));
-    asks(&mut app, "pwd && ls -la");
+    let (mut app, _) = app_with_model();
+    asked(&mut app, "c1", "npm test -w", &["bash(npm test *)"], false);
     let s = screen(&mut app);
     println!("{s}");
-    assert!(s.contains(" Allow    Always allow bash    Deny "));
+    assert!(s.contains(" Allow    Always: bash(npm test *)    This session    Deny "), "{s}");
     key(&mut app, KeyCode::Right);
     assert_eq!(app.approval_choice, 1);
     key(&mut app, KeyCode::Left);
     key(&mut app, KeyCode::Left);
-    assert_eq!(app.approval_choice, 2);
+    assert_eq!(app.approval_choice, 3, "around the ends");
 
     screen(&mut app);
     let (x, y) = hit_spot(&app, Hit::Approve(super::app::Choice::Allow));
     click(&mut app, x, y);
     assert!(matches!(app.entries.last().unwrap().kind, EntryKind::Tool { state: ToolState::Running, .. }));
+    assert!(app.asked().is_none(), "what was said of the call is gone with it");
+
+    // This session: the suggested rules, for the session only.
+    asked(&mut app, "c2", "npm test -w", &["bash(npm test *)"], false);
+    screen(&mut app);
+    let (x, y) = hit_spot(&app, Hit::Approve(super::app::Choice::Session));
+    click(&mut app, x, y);
+    assert_eq!(app.session_rules, ["bash(npm test *)"]);
+    assert_eq!(app.toast.as_ref().map(|t| t.text.as_str()), Some("allowed for this session: bash(npm test *)"));
+    assert!(app.rules.shared().read().unwrap().is_empty(), "nothing is saved");
+    // With nothing to keep there is no "always", and "this session" is the whole tool.
+    asked(&mut app, "c3", "echo $(date)", &[], false);
+    let s = screen(&mut app);
+    assert!(s.contains(" Allow    This session    Deny ") && !s.contains("Always"), "{s}");
+    key(&mut app, KeyCode::Char('a'));
+    assert!(app.approval().is_some(), "a key for a button that is not there does nothing");
+    key(&mut app, KeyCode::Char('s'));
+    assert_eq!(app.session_rules, ["bash(npm test *)", "bash"]);
+
+    // Leaving the sandbox is asked every time: only yes or no.
+    asked(&mut app, "c4", "make install", &["bash(make install)"], true);
+    let s = screen(&mut app);
+    assert!(s.contains(" Allow    Deny ") && !s.contains("Always") && !s.contains("This session"), "{s}");
+    key(&mut app, KeyCode::Char('s'));
+    key(&mut app, KeyCode::Char('e'));
+    assert!(app.approval_edit.is_none() && app.approval().is_some());
+    key(&mut app, KeyCode::Char('n'));
+    assert!(matches!(app.entries.last().unwrap().kind, EntryKind::Tool { state: ToolState::Done { ok: false }, .. }));
+}
+
+#[tokio::test]
+async fn the_rules_always_keeps_can_be_written_first() {
+    let (mut app, _) = app_with_model();
+    asked(&mut app, "c1", "cargo test -p x", &["bash(cargo test *)"], false);
+    key(&mut app, KeyCode::Char('e'));
+    let s = screen(&mut app);
+    println!("{s}");
+    assert!(s.contains("always: bash(cargo test *)") && s.contains("enter save"), "{s}");
+    for _ in 0..3 {
+        key(&mut app, KeyCode::Backspace);
+    }
+    key(&mut app, KeyCode::Enter);
+    assert!(screen(&mut app).contains("`bash(cargo test`: the pattern must end with `)`"), "said under it, and nothing sent");
+    typed(&mut app, " *), bash(cargo build *)");
+    key(&mut app, KeyCode::Enter);
+    assert!(matches!(app.entries.last().unwrap().kind, EntryKind::Tool { state: ToolState::Running, .. }));
+    let saved: Vec<String> = app.rules.shared().read().unwrap().allow.iter().map(|r| r.text().to_owned()).collect();
+    assert_eq!(saved, ["bash(cargo test *)", "bash(cargo build *)"]);
+    // Esc puts the buttons back.
+    asked(&mut app, "c2", "ls", &["bash(ls *)"], false);
+    key(&mut app, KeyCode::Char('e'));
+    key(&mut app, KeyCode::Esc);
+    assert!(app.approval_edit.is_none() && app.approval().is_some());
+    app.toast = None;
+    let s = screen(&mut app);
+    assert!(s.contains("Always: bash(ls *)"), "{s}");
+}
+
+#[tokio::test]
+async fn what_is_asked_is_forgotten_when_the_turn_ends() {
+    use sqwrt_protocol::{Event as CoreEvent, EventKind};
+    let (mut app, main) = app_with_model();
+    typed(&mut app, "go");
+    key(&mut app, KeyCode::Enter);
+    asked(&mut app, "c1", "ls", &["bash(ls *)"], false);
+    asked(&mut app, "c2", "pwd", &[], false);
+    assert_eq!(app.asking(), 2);
+    app.on_event(CoreEvent { session: main, kind: EventKind::ToolCallEnd { call_id: "c2".into(), output: String::new(), is_error: false } });
+    assert_eq!(app.asking(), 1, "a call that ended is not asked about");
+    app.on_event(CoreEvent { session: main, kind: EventKind::TurnAborted { reason: "interrupted".into() } });
+    assert_eq!(app.asking(), 0, "nor one that was cut off");
+    assert!(app.approval().is_none());
 }
 
 #[tokio::test]
@@ -900,6 +982,12 @@ async fn compaction_shows_as_a_card_and_context_fills_the_status() {
     let s = screen(&mut app);
     println!("{s}");
     assert!(s.contains("✓ context compacted") && s.contains("2 lines") && s.contains("1.0% context"));
+    {
+        let _ru = crate::i18n::scoped(crate::i18n::Lang::Ru);
+        app.cache.clear();
+        assert!(screen(&mut app).contains("✓ контекст сжат"), "the card is named in the user's language");
+    }
+    app.cache.clear();
     // A million-token window does not read 0% while it fills.
     ev(&mut app, EventKind::Usage { used: 4_000, window: 1_048_576 });
     assert!(screen(&mut app).contains("0.4% context"));
@@ -979,7 +1067,7 @@ async fn subagent_calls_hang_under_their_task_and_fold_when_done() {
     // Child ids may repeat the parent's; they stay apart.
     ev(&mut app, child, EventKind::ToolCallBegin { call_id: "x".into(), tool: "grep".into(), input: json!({ "pattern": "login" }) });
     ev(&mut app, child, EventKind::ToolCallEnd { call_id: "x".into(), output: "src/auth.rs:3".into(), is_error: false });
-    ev(&mut app, child, EventKind::ApprovalRequest { call_id: "c2".into(), tool: "bash".into(), input: json!({ "command": "ls src" }), reason: None, suggested: vec![] });
+    ev(&mut app, child, EventKind::ApprovalRequest { call_id: "c2".into(), tool: "bash".into(), input: json!({ "command": "ls src" }), reason: None, suggested: vec![], forced: false });
     ev(&mut app, child, EventKind::TextDelta { text: "not shown".into() });
 
     let s = screen(&mut app);
@@ -1833,14 +1921,14 @@ async fn the_title_and_the_desktop_are_told_when_sqwrt_needs_the_user() {
     typed(&mut app, "fix the build");
     key(&mut app, KeyCode::Enter);
     assert_eq!(app.window_title(), "◌ fix the build · sqwrt");
-    ev(&mut app, EventKind::ApprovalRequest { call_id: "c1".into(), tool: "bash".into(), input: json!({ "command": "cargo build" }), reason: None, suggested: vec![] });
+    ev(&mut app, EventKind::ApprovalRequest { call_id: "c1".into(), tool: "bash".into(), input: json!({ "command": "cargo build" }), reason: None, suggested: vec![], forced: false });
     assert_eq!(app.window_title(), "● allow bash? · sqwrt");
     assert_eq!(app.notify, None, "nothing is sent to the desktop while the terminal may have the focus");
 
     // Once the terminal says it lost the focus, the desktop is told.
     key(&mut app, KeyCode::Char('y'));
     app.on_terminal(Event::FocusLost);
-    ev(&mut app, EventKind::ApprovalRequest { call_id: "c2".into(), tool: "bash".into(), input: json!({ "command": "cargo test" }), reason: None, suggested: vec![] });
+    ev(&mut app, EventKind::ApprovalRequest { call_id: "c2".into(), tool: "bash".into(), input: json!({ "command": "cargo test" }), reason: None, suggested: vec![], forced: false });
     assert_eq!(app.notify.take().as_deref(), Some("allow bash? cargo test"));
     key(&mut app, KeyCode::Char('y'));
     ev(&mut app, EventKind::TurnComplete);
@@ -2434,7 +2522,7 @@ async fn always_saves_the_suggested_rules_for_the_project() {
 
     let (mut app, main) = app_with_model();
     let suggested = vec!["bash(cargo build *)".to_owned()];
-    let kind = EventKind::ApprovalRequest { call_id: "c1".into(), tool: "bash".into(), input: json!({ "command": "cargo build" }), reason: None, suggested };
+    let kind = EventKind::ApprovalRequest { call_id: "c1".into(), tool: "bash".into(), input: json!({ "command": "cargo build" }), reason: None, suggested, forced: false };
     app.on_event(CoreEvent { session: main, kind });
     key(&mut app, KeyCode::Char('a'));
     assert!(matches!(app.entries.last().unwrap().kind, EntryKind::Tool { state: ToolState::Running, .. }));

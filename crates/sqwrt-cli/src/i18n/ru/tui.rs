@@ -85,6 +85,7 @@ pub(super) const T: &[(&str, &str)] = &[
     ("waiting for you", "ждёт вас"),
     ("tool", "инструмент"),
     ("compacting context", "сжатие контекста"),
+    ("context compacted", "контекст сжат"),
     ("running {}", "выполняется {}"),
     ("esc to stop", "esc — остановить"),
     ("{} queued", "{} в очереди"),

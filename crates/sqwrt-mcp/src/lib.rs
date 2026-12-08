@@ -86,7 +86,8 @@ pub struct Mcp {
     errors: Vec<String>,
     /// The project's `.mcp.json` as it was read: its path and text.
     project: Option<(PathBuf, String)>,
-    confine: Option<Confine>,
+    /// How the next connections start; the user may change it meanwhile.
+    confine: Mutex<Option<Confine>>,
     /// The user trusted the project's file, so its servers may start.
     trusted: AtomicBool,
     /// Bumped after the servers' tools change, for [`ToolSource::revision`].
@@ -150,7 +151,7 @@ impl Mcp {
             })
             .collect();
         let start: Vec<usize> = (0..servers.len()).filter(|i| servers[*i].status == Status::Connecting).collect();
-        let mcp = Arc::new(Self { cwd: cwd.to_owned(), servers: Mutex::new(servers), errors, project, confine, trusted: AtomicBool::new(false), revision: AtomicU64::new(0) });
+        let mcp = Arc::new(Self { cwd: cwd.to_owned(), servers: Mutex::new(servers), errors, project, confine: Mutex::new(confine), trusted: AtomicBool::new(false), revision: AtomicU64::new(0) });
         for i in start {
             Self::connect(&mcp, i, 0);
         }
@@ -215,9 +216,32 @@ impl Mcp {
     /// The sandbox the server starts in, when it is a command and not
     /// left out by name.
     fn sandbox_of(&self, config: &ServerConfig) -> Option<Arc<Sandbox>> {
-        let confine = self.confine.as_ref()?;
+        Self::confined_in(self.confine.lock().unwrap().as_ref(), config)
+    }
+
+    fn confined_in(confine: Option<&Confine>, config: &ServerConfig) -> Option<Arc<Sandbox>> {
+        let confine = confine?;
         let command = matches!(config.transport, Transport::Stdio { .. });
         (command && !confine.except.contains(&config.name)).then(|| confine.sandbox.clone())
+    }
+
+    /// Start servers as `confine` says from now on, and start again those
+    /// running whose confinement it changes; how many that is.
+    pub fn reconfine(self: &Arc<Self>, confine: Option<Confine>) -> usize {
+        let old = std::mem::replace(&mut *self.confine.lock().unwrap(), confine.clone());
+        let changed: Vec<String> = self
+            .servers
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|s| !matches!(s.status, Status::Untrusted | Status::Off))
+            .filter(|s| Self::confined_in(old.as_ref(), &s.config) != Self::confined_in(confine.as_ref(), &s.config))
+            .map(|s| s.config.name.clone())
+            .collect();
+        for name in &changed {
+            self.reconnect(name);
+        }
+        changed.len()
     }
 
     /// Drop the server's connection and connect again.

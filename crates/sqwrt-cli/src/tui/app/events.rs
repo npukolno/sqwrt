@@ -161,8 +161,9 @@ impl App {
     /// None) or a subagent.
     pub(super) fn tool_event(&mut self, owner: Option<String>, kind: EventKind) {
         match kind {
-            EventKind::ApprovalRequest { call_id, tool, input, reason, suggested } => {
-                self.approval_rules.insert(call_id.clone(), suggested);
+            EventKind::ApprovalRequest { call_id, tool, input, reason, suggested, forced } => {
+                self.approval_rules.insert(call_id.clone(), Asked { suggested, forced });
+                self.approval_edit = None;
                 self.tell_desktop(format!("{} {}", crate::front::question(&tool), crate::front::brief(&input)));
                 self.approval_choice = 0;
                 // The rules' reason, said in the user's language.
@@ -183,6 +184,7 @@ impl App {
                 }
             }
             EventKind::ToolCallEnd { call_id, output: out, is_error } => {
+                self.forget_asked(&call_id);
                 match self.owned_entry(owner.as_deref(), &call_id) {
                     Some(Entry { kind: EntryKind::Tool { state, output, .. }, rev }) => {
                         *state = ToolState::Done { ok: !is_error };
@@ -407,6 +409,11 @@ impl App {
     pub(super) fn turn_finished(&mut self) {
         self.turns_pending = self.turns_pending.saturating_sub(1);
         self.turn_started = (self.turns_pending > 0).then(Instant::now);
+        // Nothing waits for a yes once no turn goes on.
+        if self.turns_pending == 0 {
+            self.approval_rules.clear();
+            self.approval_edit = None;
+        }
         // Cards still spinning were cut off by an interrupt or an error.
         for e in &mut self.entries {
             if let EntryKind::Tool { state: state @ (ToolState::Running | ToolState::AwaitingApproval), call_id, .. } = &mut e.kind {

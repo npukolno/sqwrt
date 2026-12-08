@@ -11,7 +11,7 @@ mod web;
 pub mod worktree;
 
 pub use held::{TOOL_SEARCH, ToolSearch};
-pub use sandbox::Sandbox;
+pub use sandbox::{Sandbox, SandboxSlot};
 pub use shells::{Exit, Group, Listed, Shells};
 pub use sqwrt_llm::Image;
 
@@ -48,8 +48,9 @@ pub struct ToolContext {
     /// The session running the call; set by the core, used by tools that
     /// start sessions of their own (subagents).
     pub session: Option<SessionLink>,
-    /// Where shell commands run, when they are confined.
-    pub sandbox: Option<Arc<Sandbox>>,
+    /// Where shell commands run, when they are confined; changed for
+    /// every holder at once.
+    pub sandbox: SandboxSlot,
     /// Commands started with `background: true`; they die with the last
     /// clone, that is with the session.
     pub shells: Arc<Shells>,
@@ -75,7 +76,7 @@ pub struct Footprint {
 
 impl ToolContext {
     pub fn new(cwd: impl Into<PathBuf>) -> Self {
-        Self { cwd: cwd.into(), session: None, sandbox: None, shells: Arc::default(), lsp: None, footprint: Arc::default() }
+        Self { cwd: cwd.into(), session: None, sandbox: SandboxSlot::default(), shells: Arc::default(), lsp: None, footprint: Arc::default() }
     }
 
     /// `path` as the model gave it: relative to the working directory.
