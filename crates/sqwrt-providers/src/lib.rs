@@ -116,6 +116,14 @@ fn authorize(rb: reqwest::RequestBuilder, protocol: Protocol, key: &str) -> reqw
     }
 }
 
+/// What a refusal's body means for the user, when a plan's vendor says it
+/// in words of its own: ChatGPT's error codes, for an account signed in to
+/// a plan, Google's spent quota and Kiro's reasons for any.
+fn explain(body: &str, signed_in: bool) -> Option<String> {
+    let plan = || chatgpt::error_code(body).as_deref().and_then(chatgpt::explain);
+    signed_in.then(plan).flatten().or_else(|| google::explain(body)).or_else(|| kiro::explain(body))
+}
+
 /// Assemble a streamed tool call. Malformed JSON is passed through as a string
 /// so the tool reports a readable input error to the model instead of the
 /// whole turn failing.
@@ -295,7 +303,18 @@ pub(crate) async fn collect(
 mod tests {
     use serde_json::json;
 
-    use super::stream_status;
+    use super::{explain, stream_status};
+
+    #[test]
+    fn a_refusal_is_explained_by_the_vendor_that_knows_it() {
+        let limit = r#"{"error":{"code":"subscription_sharing_usage_limit_exceeded","message":"limit"}}"#;
+        assert!(explain(limit, true).unwrap().contains(crate::chatgpt::USAGE_URL));
+        assert_eq!(explain(limit, false), None, "an API key has no plan");
+        let quota = r#"{"error":{"code":429,"status":"RESOURCE_EXHAUSTED"}}"#;
+        assert!(explain(quota, false).unwrap().contains(crate::google::USAGE_URL));
+        assert!(explain(r#"{"reason":"MONTHLY_REQUEST_COUNT"}"#, true).unwrap().contains(crate::kiro::USAGE_URL));
+        assert_eq!(explain("slow down", true), None);
+    }
 
     #[test]
     fn an_error_inside_a_stream_keeps_the_status_it_stands_for() {

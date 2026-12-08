@@ -407,12 +407,7 @@ impl Inner {
                 key = self.renew(account, true).await.map_err(Next::Rotate)?;
                 continue;
             }
-            let code = chatgpt::error_code(&body);
-            let explained = match code.as_deref().and_then(chatgpt::explain) {
-                Some(e) if signed_in => Some(e),
-                _ => google::explain(&body).or_else(|| kiro::explain(&body)),
-            };
-            let text = match explained {
+            let text = match crate::explain(&body, signed_in) {
                 Some(explained) => format!("[{}] {explained}", account.label),
                 None => format!("[{}] {body}", account.label),
             };
