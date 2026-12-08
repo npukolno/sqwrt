@@ -3273,6 +3273,7 @@ dependencies = [
  "sqwrt-providers",
  "sqwrt-tools",
  "tokio",
+ "unicode-segmentation",
  "unicode-width",
  "windows-sys 0.61.2",
 ]

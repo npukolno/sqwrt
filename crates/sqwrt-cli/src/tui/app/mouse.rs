@@ -1,5 +1,7 @@
 //! The mouse: clicks, hover, the wheel, and selecting text in the transcript.
 
+use unicode_width::UnicodeWidthStr;
+
 use super::*;
 
 impl App {
@@ -251,27 +253,50 @@ impl Selection {
             let to = if y == ey { (ex - area.x) as usize + 1 } else { usize::MAX };
             // The first row counts from its own column, so the indent below
             // is measured against where the text really starts.
-            let lead = " ".repeat(from.min(columns(row, 0, from).len()));
+            let lead = " ".repeat(columns(row, 0, from).width());
             lines.push(format!("{lead}{}", columns(row, from, to)).trim_end().to_owned());
         }
-        let indent = lines.iter().filter(|l| !l.is_empty()).map(|l| l.len() - l.trim_start().len()).min().unwrap_or(0);
+        // Spaces only, so that the indent is as many bytes as columns.
+        let indent = lines.iter().filter(|l| !l.is_empty()).map(|l| l.len() - l.trim_start_matches(' ').len()).min().unwrap_or(0);
         lines.iter().map(|l| l.get(indent..).unwrap_or("")).collect::<Vec<_>>().join("\n")
     }
 }
 
-/// The part of `s` between display columns `from` and `to`.
+/// The part of `s` between display columns `from` and `to`: what is
+/// wholly in them, so a wide character half in the selection is left out,
+/// and an accent goes with its letter.
 fn columns(s: &str, from: usize, to: usize) -> String {
-    use unicode_width::UnicodeWidthChar;
+    use unicode_segmentation::UnicodeSegmentation;
     let mut out = String::new();
     let mut col = 0;
-    for ch in s.chars() {
-        if col >= to {
+    for g in s.graphemes(true) {
+        let w = g.width();
+        if col + w > to {
             break;
         }
         if col >= from {
-            out.push(ch);
+            out.push_str(g);
         }
-        col += ch.width().unwrap_or(0);
+        col += w;
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn text(rows: &[&str], anchor: (u16, u16), head: (u16, u16)) -> String {
+        let rows: Vec<String> = rows.iter().map(|r| r.to_string()).collect();
+        Selection { anchor, head, dragged: true }.text(Rect { x: 0, y: 0, width: 20, height: 5 }, &rows)
+    }
+
+    #[test]
+    fn a_selection_copies_whole_characters_by_their_columns() {
+        // 日 takes columns 3 and 4, 本 5 and 6.
+        assert_eq!(text(&["   日本語テキスト"], (4, 0), (8, 0)), "本語", "half of one at the start is left out");
+        assert_eq!(text(&["   日本語テキスト"], (3, 0), (5, 0)), "日", "and at the end");
+        // The first row's indent is counted in columns, not bytes.
+        assert_eq!(text(&["日本 ab", "   cd"], (3, 0), (4, 1)), "ab\ncd");
+    }
 }
