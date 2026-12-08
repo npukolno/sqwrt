@@ -13,6 +13,7 @@ use tokio::task::JoinHandle;
 use crate::compact;
 use crate::hooks::{HookEvent, HookOutcome, Hooks, Permission};
 use crate::policy::{Policy, Verdict};
+use crate::risk;
 use crate::title;
 
 /// What the id of a call made by a running tool starts with, so that
@@ -1104,20 +1105,14 @@ impl Session {
             return Ok(Prepared::Done(self.finish(call.id, format!("blocked by a PreToolUse hook: {why}"), true)));
         }
 
-        let mut decision = self.agent.policy.decide(tool.as_ref(), &call.input, self.agent.mode, &self.agent.ctx.cwd);
+        let (mut decision, leaks) = {
+            let seen = self.agent.ctx.footprint.lock().unwrap();
+            let decision = self.agent.policy.decide(tool.as_ref(), &call.input, self.agent.mode, &self.agent.ctx.cwd, &seen);
+            (decision, risk::leak(&seen, &call.name, tool.risk(), &call.input))
+        };
         // "Always allow" from earlier holds, except in plan mode.
         if self.approved_tools.contains(&call.name) && self.agent.mode != Mode::Plan {
             decision.verdict = Verdict::Allow;
-        }
-        // Leaving the sandbox is asked about every time, short of bypass.
-        let escapes = self.agent.ctx.sandbox.is_some()
-            && tool.risk() == Risk::Exec
-            && call.input.get("sandbox") == Some(&Value::Bool(false));
-        if escapes && self.agent.mode != Mode::Bypass && decision.verdict == Verdict::Allow {
-            decision.verdict = Verdict::Ask;
-        }
-        if escapes && decision.verdict == Verdict::Ask {
-            decision.reason = Some(decision.reason.map_or("runs outside the sandbox".into(), |r| format!("runs outside the sandbox · {r}")));
         }
         match pre.permission {
             Some(Permission::Deny(why)) => {
@@ -1130,6 +1125,18 @@ impl Session {
                 decision.reason = why.or(decision.reason);
             }
             _ => {}
+        }
+        // Leaving the sandbox, and a call that could send out a secret the
+        // session read, are asked about every time short of bypass: neither
+        // an earlier "always" nor a hook's yes lifts that.
+        let escapes = self.agent.ctx.sandbox.is_some()
+            && tool.risk() == Risk::Exec
+            && call.input.get("sandbox") == Some(&Value::Bool(false));
+        let forced: Vec<String> = escapes.then(|| "runs outside the sandbox".to_owned()).into_iter().chain(leaks.clone()).collect();
+        if !forced.is_empty() && self.agent.mode != Mode::Bypass && decision.verdict != Verdict::Deny {
+            decision.verdict = Verdict::Ask;
+            let why = forced.join(" · ");
+            decision.reason = Some(decision.reason.map_or_else(|| why.clone(), |r| format!("{why} · {r}")));
         }
         match decision.verdict {
             Verdict::Allow => {}
@@ -1148,6 +1155,11 @@ impl Session {
                     ApprovalDecision::Approve => {}
                     ApprovalDecision::ApproveForSession => {
                         self.approved_tools.insert(call.name.clone());
+                        // "Always" for a call that could send out a secret
+                        // lets such calls go for the rest of the session.
+                        if leaks.is_some() {
+                            self.agent.ctx.footprint.lock().unwrap().accepted = true;
+                        }
                     }
                     ApprovalDecision::Deny => {
                         return Ok(Prepared::Done(self.finish(call.id, "denied by user".into(), true)));
@@ -1171,6 +1183,11 @@ impl Session {
         mut out: ToolOutput,
         ops: &mut UnboundedReceiver<Op>,
     ) -> Result<ContentBlock, TurnError> {
+        // What it wrote, and whether it reached a secret, bears on the calls after it.
+        if let Some(tool) = self.agent.tools.get(&call.name) {
+            let mut seen = self.agent.ctx.footprint.lock().unwrap();
+            risk::observe(&mut seen, tool.risk(), &call.input, &out.content, out.is_error, &self.agent.ctx.cwd);
+        }
         let event =
             HookEvent::PostToolUse { tool: &call.name, input: &call.input, output: &out.content, is_error: out.is_error };
         match self.hook_in_turn(event, ops).await {

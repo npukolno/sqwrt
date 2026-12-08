@@ -3,7 +3,7 @@ use std::path::Path;
 
 use serde_json::Value;
 use sqwrt_protocol::Mode;
-use sqwrt_tools::{Risk, Tool};
+use sqwrt_tools::{Footprint, Risk, Tool};
 
 use crate::risk;
 
@@ -55,7 +55,8 @@ impl Policy {
     }
 
     /// The verdict for one call in `mode`, and why when it is not a plain yes.
-    pub fn decide(&self, tool: &dyn Tool, input: &Value, mode: Mode, cwd: &Path) -> Decision {
+    /// `seen` is what the session's calls did so far.
+    pub fn decide(&self, tool: &dyn Tool, input: &Value, mode: Mode, cwd: &Path, seen: &Footprint) -> Decision {
         let allow = Decision { verdict: Verdict::Allow, reason: None };
         let overridden = self.overrides.get(tool.name()).copied();
         match mode {
@@ -74,7 +75,7 @@ impl Policy {
             Mode::Default => Decision { verdict: self.check(tool), reason: None },
             Mode::Auto => match overridden {
                 Some(verdict) => Decision { verdict, reason: None },
-                None => match risk::assess(tool.risk(), input, cwd) {
+                None => match risk::assess(tool.risk(), input, cwd, seen) {
                     Some(reason) => Decision { verdict: Verdict::Ask, reason: Some(reason) },
                     None => allow,
                 },
@@ -146,7 +147,7 @@ mod tests {
     #[test]
     fn the_pointer_and_keyboard_ask_in_every_mode_but_bypass() {
         let (policy, input) = (Policy::default(), serde_json::json!({ "action": "click", "x": 1, "y": 1 }));
-        let decide = |mode| policy.decide(&Hands, &input, mode, Path::new("/work"));
+        let decide = |mode| policy.decide(&Hands, &input, mode, Path::new("/work"), &Footprint::default());
         assert_eq!(decide(Mode::Default).verdict, Verdict::Ask);
         let auto = decide(Mode::Auto);
         assert_eq!((auto.verdict, auto.reason.as_deref()), (Verdict::Ask, Some("uses your pointer and keyboard")));
@@ -157,7 +158,7 @@ mod tests {
     #[test]
     fn the_web_asks_by_default_and_runs_in_auto_and_plan() {
         let (policy, input) = (Policy::default(), serde_json::json!({ "url": "https://example.com" }));
-        let verdict = |mode| policy.decide(&Fetch, &input, mode, Path::new("/work")).verdict;
+        let verdict = |mode| policy.decide(&Fetch, &input, mode, Path::new("/work"), &Footprint::default()).verdict;
         assert_eq!(verdict(Mode::Default), Verdict::Ask);
         assert_eq!(verdict(Mode::Auto), Verdict::Allow);
         assert_eq!(verdict(Mode::Plan), Verdict::Allow);

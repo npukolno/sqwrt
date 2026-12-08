@@ -216,6 +216,9 @@ impl Tool for TaskTool {
                 agent.effort = link.effort;
             }
             agent.approved = link.approved.iter().cloned().collect();
+            // What it reads is in the parent's context once it reports, and
+            // what the parent read may be in its prompt: one footprint for both.
+            agent.ctx.footprint = ctx.footprint.clone();
             // A subagent's conversation is its own and not kept, but what
             // it spends is the session's.
             agent.journal = agent.journal.take().map(|j| Arc::new(Spending { session: link.id, journal: j }) as Arc<dyn Journal>);

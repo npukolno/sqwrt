@@ -55,11 +55,27 @@ pub struct ToolContext {
     pub shells: Arc<Shells>,
     /// The language servers that check what is written; None for none.
     pub lsp: Option<Arc<lsp::Lsp>>,
+    /// What the session's calls have done that bears on later ones; its
+    /// subagents share it.
+    pub footprint: Arc<Mutex<Footprint>>,
+}
+
+/// What a session's calls have done that bears on what later ones may do,
+/// read by the approvals: whether something sensitive was read, so a
+/// request out could carry it, and which files the agent wrote itself.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Footprint {
+    /// What sensitive the session has read, said for the user.
+    pub secret: Option<String>,
+    /// The user let calls that could send it out go for the rest of the session.
+    pub accepted: bool,
+    /// Files the agent's own tools wrote, as absolute paths.
+    pub written: HashSet<PathBuf>,
 }
 
 impl ToolContext {
     pub fn new(cwd: impl Into<PathBuf>) -> Self {
-        Self { cwd: cwd.into(), session: None, sandbox: None, shells: Arc::default(), lsp: None }
+        Self { cwd: cwd.into(), session: None, sandbox: None, shells: Arc::default(), lsp: None, footprint: Arc::default() }
     }
 
     /// What a language server finds wrong in `path` now that it holds
