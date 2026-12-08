@@ -335,13 +335,8 @@ fn assemble(
         }
         system.push_str(crate::agents::NOTE);
     }
-    if let Some(s) = shared.sandbox.get() {
-        system.push_str(&format!(
-            "\n\nShell commands run in a sandbox: {}. When one fails because of it, retry with \
-             `\"sandbox\": false` only if it really needs more; the user is asked.",
-            s.describe()
-        ));
-    }
+    // What the sandbox is goes with every request, from the session's
+    // slot: the user may change it while the session runs.
     let mut ctx = ToolContext::new(cwd);
     ctx.sandbox = shared.sandbox.clone();
     ctx.lsp = shared.lsp.clone();

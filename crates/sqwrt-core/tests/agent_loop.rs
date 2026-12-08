@@ -770,7 +770,7 @@ async fn subagent_approvals_go_through_the_parent() {
 
 #[tokio::test]
 async fn leaving_the_sandbox_is_always_asked() {
-    let (mut a, _) = agent(
+    let (mut a, requests) = agent(
         vec![
             vec![tool_use("c1", "bash", json!({ "command": "true", "sandbox": false })), done(StopReason::ToolUse)],
             vec![text("ok"), done(StopReason::EndTurn)],
@@ -796,6 +796,9 @@ async fn leaving_the_sandbox_is_always_asked() {
     }
     s.ops.send(Op::Approval { call_id: "c1".into(), decision: ApprovalDecision::Approve }).unwrap();
     assert_eq!(until_turn_end(&mut rx).await.last(), Some(&EventKind::TurnComplete));
+    // The model is told of the sandbox as it is at each request.
+    let system = requests.lock().unwrap()[0].system.clone().unwrap_or_default();
+    assert!(system.starts_with("Shell commands run in a sandbox: writes only to ;"), "{system}");
 }
 
 #[tokio::test]

@@ -143,6 +143,16 @@ const PLAN_NOTE: &str = "Plan mode is on. Only read-only tools will run; anythin
 executes is refused. Investigate, then answer with a concrete step-by-step plan and wait for the user \
 to switch modes before changing anything.";
 
+/// Told to the model while commands run confined: what the sandbox lets
+/// them do, as it is at the request.
+fn sandbox_note(sandbox: &sqwrt_tools::Sandbox) -> String {
+    format!(
+        "Shell commands run in a sandbox: {}. When one fails because of it, retry with \
+         `\"sandbox\": false` only if it really needs more; the user is asked.",
+        sandbox.describe()
+    )
+}
+
 pub struct SessionHandle {
     pub id: SessionId,
     pub ops: UnboundedSender<Op>,
@@ -552,6 +562,15 @@ impl Session {
         self.agent.context_window.unwrap_or(compact::DEFAULT_WINDOW)
     }
 
+    /// The system prompt of the next request: the agent's, what the
+    /// sandbox is now, and the plan-mode note while it is on.
+    fn system(&self) -> Option<String> {
+        let sandbox = self.agent.ctx.sandbox.get().map(|s| sandbox_note(&s));
+        let plan = (self.agent.mode == Mode::Plan).then(|| PLAN_NOTE.to_owned());
+        let parts: Vec<String> = self.agent.system.iter().cloned().chain(sandbox).chain(plan).collect();
+        (!parts.is_empty()).then(|| parts.join("\n\n"))
+    }
+
     /// Tokens the next request will take: the provider's count for the
     /// history it saw, plus an estimate for what came after.
     fn context_used(&mut self) -> u64 {
@@ -798,11 +817,7 @@ impl Session {
             }
             let request = Request {
                 model: self.agent.model.clone(),
-                system: match (self.agent.mode, &self.agent.system) {
-                    (Mode::Plan, Some(s)) => Some(format!("{s}\n\n{PLAN_NOTE}")),
-                    (Mode::Plan, None) => Some(PLAN_NOTE.into()),
-                    (_, s) => s.clone(),
-                },
+                system: self.system(),
                 messages: match self.agent.vision {
                     Some(false) => without_pictures(&self.history),
                     _ => Arc::clone(&self.history),
