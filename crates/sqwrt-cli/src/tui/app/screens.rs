@@ -296,7 +296,7 @@ impl App {
             self.touch_owned(&task);
         }
         // Where it is is known once it is laid out again, opened.
-        self.goto = Some(i);
+        self.drawn.goto = Some(i);
     }
 
     /// End a background command and what it started.

@@ -42,7 +42,7 @@ pub fn draw(f: &mut Frame, app: &App, area: Rect, hits: &mut Hits) -> Option<Rec
     let (title, body) = match app.overlay.as_ref()? {
         Overlay::Models(p) => (plain("model"), models(p, app)),
         Overlay::Effort(p) => (plain("effort"), effort(p, inner_w)),
-        Overlay::Providers(d) => (title(d), providers(d, app.tick, inner_w)),
+        Overlay::Providers(d) => (title(d), providers(d, app.sqwrtik.tick, inner_w)),
         Overlay::Picture(_) | Overlay::Pager(_) => unreachable!("drawn above"),
         Overlay::Palette(p) => (plain("go to"), palette(p, inner_w)),
         Overlay::Screen(s) => {

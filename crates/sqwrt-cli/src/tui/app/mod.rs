@@ -339,6 +339,53 @@ pub struct Placed {
     pub size: Size,
 }
 
+/// What a frame writes down of where it put things, for the mouse and the
+/// keys that act on what is on screen, and what it is asked to do next.
+#[derive(Default)]
+pub struct Drawn {
+    /// Clickable areas of the last frame, topmost last.
+    pub hits: Vec<(Rect, Hit)>,
+    /// Where the open popup was drawn.
+    pub popup: Option<Rect>,
+    /// Where the transcript was drawn and what each of its rows is, for
+    /// selecting: an entry and a line of it in `cache`, or a blank between.
+    pub transcript: (Rect, Vec<(usize, usize)>),
+    /// Where the transcript's lines were at the last frame.
+    pub outline: Outline,
+    /// The terminal's width at the last frame.
+    pub width: u16,
+    /// An entry the next frame is to scroll to.
+    pub goto: Option<usize>,
+}
+
+/// Selecting in the transcript with the mouse.
+#[derive(Default)]
+pub struct Pointer {
+    /// Text being selected with the mouse in the transcript.
+    pub selection: Option<Selection>,
+    /// A click in the transcript waits for the release: a drag selects instead.
+    pending_click: Option<Hit>,
+    /// What the last selection (or `/copy`) copied.
+    pub copied: Option<String>,
+}
+
+/// Sqwrtik's clock, and what his moods began with.
+pub struct Sqwrtik {
+    pub tick: usize,
+    /// Happy or sad for a moment after a turn ends.
+    mood_flash: Option<(Mood, Instant)>,
+    /// The mood Sqwrtik is in and the tick it began, for his animations.
+    mood_start: (Mood, usize),
+    /// The tick he was last clicked.
+    poked_at: Option<usize>,
+}
+
+impl Default for Sqwrtik {
+    fn default() -> Self {
+        Self { tick: 0, mood_flash: None, mood_start: (Mood::Idle, 0), poked_at: None }
+    }
+}
+
 pub struct App {
     pub store: Store,
     resolver: Arc<StoreResolver>,
@@ -362,18 +409,13 @@ pub struct App {
 
     pub turns_pending: usize,
     pub turn_started: Option<Instant>,
-    /// Happy or sad for a moment after a turn ends.
-    mood_flash: Option<(Mood, Instant)>,
-    /// The mood Sqwrtik is in and the tick it began, for his animations.
-    mood_start: (Mood, usize),
-    /// The tick he was last clicked.
-    poked_at: Option<usize>,
 
     /// Visual lines scrolled up from the bottom; 0 follows new output.
     pub scroll: usize,
     pub expand_tools: bool,
-    pub tick: usize,
     pub quit: bool,
+    /// Sqwrtik's clock and moods.
+    pub sqwrtik: Sqwrtik,
 
     pub has_providers: bool,
     /// Skills visible from this folder, for `/name` and the skills popup.
@@ -422,19 +464,10 @@ pub struct App {
     /// What `spent` cost in USD, when the models' lists gave prices; each
     /// response is priced at the model it came from.
     pub cost: Option<f64>,
-    /// Clickable areas of the last frame, topmost last.
-    pub hits: Vec<(Rect, Hit)>,
-    /// Where the open popup was drawn.
-    pub popup: Option<Rect>,
-    /// Where the transcript was drawn and what each of its rows is, for
-    /// selecting: an entry and a line of it in `cache`, or a blank between.
-    pub transcript: (Rect, Vec<(usize, usize)>),
-    /// Text being selected with the mouse in the transcript.
-    pub selection: Option<Selection>,
-    /// A click in the transcript waits for the release: a drag selects instead.
-    pending_click: Option<Hit>,
-    /// What the last selection copied.
-    pub copied: Option<String>,
+    /// Where the last frame put things, for the mouse and the keys.
+    pub drawn: Drawn,
+    /// What the mouse is doing in the transcript.
+    pub pointer: Pointer,
     /// The side panel as ctrl+b last set it for this run; None follows the
     /// terminal's width.
     pub side: Option<bool>,
@@ -470,14 +503,8 @@ pub struct App {
     /// ctrl+g asked for the prompt to be written in the editor, which
     /// takes the terminal: the event loop's to do.
     pub wants_editor: bool,
-    /// An entry the next frame is to scroll to.
-    pub goto: Option<usize>,
     /// The search over the transcript, while it is open.
     pub find: Option<Find>,
-    /// Where the transcript's lines were at the last frame.
-    pub outline: Outline,
-    /// The terminal's width at the last frame.
-    pub width: u16,
     /// When the current session began, for its title until the first prompt.
     pub started: SystemTime,
     /// The name the model gave the current session, once it has.
@@ -523,13 +550,10 @@ impl App {
             toast: None,
             turns_pending: 0,
             turn_started: None,
-            mood_flash: None,
-            mood_start: (Mood::Idle, 0),
-            poked_at: None,
             scroll: 0,
             expand_tools: false,
-            tick: 0,
             quit: false,
+            sqwrtik: Sqwrtik::default(),
             has_providers: false,
             skills: Vec::new(),
             agents: Vec::new(),
@@ -544,12 +568,8 @@ impl App {
             approval_choice: 0,
             asking: Memo::default(),
             command_choice: 0,
-            hits: Vec::new(),
-            popup: None,
-            transcript: (Rect::default(), Vec::new()),
-            selection: None,
-            pending_click: None,
-            copied: None,
+            drawn: Drawn::default(),
+            pointer: Pointer::default(),
             context: None,
             spent: Tokens::default(),
             limits: None,
@@ -574,10 +594,7 @@ impl App {
             focused: None,
             notify: None,
             wants_editor: false,
-            goto: None,
             find: None,
-            outline: Outline::default(),
-            width: 0,
             started: SystemTime::now(),
             named: None,
             stamp: 0,
@@ -660,7 +677,7 @@ impl App {
         } else if self.busy() {
             Mood::Thinking
         } else {
-            match self.mood_flash {
+            match self.sqwrtik.mood_flash {
                 Some((mood, at)) if at.elapsed() < MOOD_TTL => mood,
                 _ => Mood::Idle,
             }
@@ -730,9 +747,9 @@ impl App {
 
     /// Show or hide the side panel for the rest of the run.
     fn toggle_side(&mut self) {
-        let show = !super::side::shown(self.side, self.width);
+        let show = !super::side::shown(self.side, self.drawn.width);
         self.side = Some(show);
-        if show && !super::side::shown(self.side, self.width) {
+        if show && !super::side::shown(self.side, self.drawn.width) {
             self.toast("too narrow for the side panel", Level::Info);
         }
     }
@@ -747,16 +764,16 @@ impl App {
     }
 
     fn flash(&mut self, mood: Mood) {
-        self.mood_flash = Some((mood, Instant::now()));
-        self.mood_start = (mood, self.tick);
+        self.sqwrtik.mood_flash = Some((mood, Instant::now()));
+        self.sqwrtik.mood_start = (mood, self.sqwrtik.tick);
     }
 
     /// Where Sqwrtik's animations are.
     pub fn mascot_clock(&self) -> Clock {
-        let (mood, start) = self.mood_start;
-        let since = if mood == self.mood() { self.tick.wrapping_sub(start) } else { 0 };
-        let poked = self.poked_at.map(|p| self.tick.wrapping_sub(p)).filter(|p| *p < POKE_TICKS);
-        Clock { tick: self.tick, since, poked }
+        let (mood, start) = self.sqwrtik.mood_start;
+        let since = if mood == self.mood() { self.sqwrtik.tick.wrapping_sub(start) } else { 0 };
+        let poked = self.sqwrtik.poked_at.map(|p| self.sqwrtik.tick.wrapping_sub(p)).filter(|p| *p < POKE_TICKS);
+        Clock { tick: self.sqwrtik.tick, since, poked }
     }
 
     pub fn toast(&mut self, text: impl Into<String>, level: Level) {
@@ -765,13 +782,13 @@ impl App {
 
     /// Sqwrtik is always alive, so every tick redraws; ratatui only sends the cells that changed.
     pub fn on_tick(&mut self) -> bool {
-        self.tick = self.tick.wrapping_add(1);
-        if self.tick.is_multiple_of(STAMP_TICKS) {
+        self.sqwrtik.tick = self.sqwrtik.tick.wrapping_add(1);
+        if self.sqwrtik.tick.is_multiple_of(STAMP_TICKS) {
             self.stamp += 1;
         }
         let mood = self.mood();
-        if mood != self.mood_start.0 {
-            self.mood_start = (mood, self.tick);
+        if mood != self.sqwrtik.mood_start.0 {
+            self.sqwrtik.mood_start = (mood, self.sqwrtik.tick);
         }
         if self.toast.as_ref().is_some_and(|t| t.at.elapsed() > TOAST_TTL) {
             self.toast = None;

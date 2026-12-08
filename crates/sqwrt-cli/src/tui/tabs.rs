@@ -30,7 +30,7 @@ pub fn page(app: &App, s: &Screen, width: usize) -> Rc<Page> {
         selected: list.selected,
         width,
         stamp: app.stamp,
-        tick: live(s.current()).then_some(app.tick),
+        tick: live(s.current()).then_some(app.sqwrtik.tick),
     };
     s.page.get(key, || Rc::new(build(app, s, width)))
 }
@@ -97,7 +97,7 @@ fn servers(app: &App) -> Page {
         .enumerate()
         .map(|(i, s)| {
             let (glyph, state) = match &s.status {
-                Status::Connecting => (Span::styled(SPINNER[app.tick % SPINNER.len()], theme::fg(ACCENT)), Cell::dim("connecting…")),
+                Status::Connecting => (Span::styled(SPINNER[app.sqwrtik.tick % SPINNER.len()], theme::fg(ACCENT)), Cell::dim("connecting…")),
                 Status::Ready => (
                     Span::styled("●", theme::fg(ACCENT)),
                     Cell::dim(match s.tools.len() {
@@ -341,7 +341,7 @@ fn subagents(app: &App) -> Page {
                 ToolState::Done { ok: true } => (Span::styled("✓", theme::fg(MUTED)), "done"),
                 ToolState::Done { ok: false } => (Span::styled("✗", theme::fg(ERR)), "failed"),
                 ToolState::AwaitingApproval => (Span::styled("?", theme::fg(ACCENT)), "waits for you"),
-                ToolState::Running => (Span::styled(SPINNER[app.tick % SPINNER.len()], theme::fg(ACCENT)), "at work"),
+                ToolState::Running => (Span::styled(SPINNER[app.sqwrtik.tick % SPINNER.len()], theme::fg(ACCENT)), "at work"),
             };
             let uses = if calls == 1 { "1 tool use".to_owned() } else { format!("{calls} tool uses") };
             Row::new(Target::Task(i), vec![Cell::Name(crate::run::brief(input))]).lead(vec![glyph, Span::raw(" ")]).tag(format!("{said} · {uses}"))

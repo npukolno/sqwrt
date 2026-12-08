@@ -403,7 +403,7 @@ impl App {
                     if let Some(Mark { entry: Some(entry), text, .. }) = self.marks.iter().find(|m| m.id == id).cloned() {
                         self.entries.truncate(entry);
                         self.cache.truncate(entry);
-                        self.selection = None;
+                        self.pointer.selection = None;
                         self.scroll = 0;
                         // What was asked there is ready to be asked differently.
                         if self.input.is_empty() {

@@ -132,7 +132,7 @@ pub fn draw(f: &mut Frame, app: &App, area: Rect, with_mascot: bool, hits: &mut 
         let mut rows = mascot::header(app.mood(), app.mascot_clock(), look);
         // His drops sit beside him on the ground.
         if look.drops > 0 {
-            let drops = mascot::droplets(look.drops, app.tick);
+            let drops = mascot::droplets(look.drops, app.sqwrtik.tick);
             rows[2].spans.push(Span::raw(" "));
             rows[2].spans.extend(drops.spans);
         }
@@ -198,7 +198,7 @@ fn mcp(b: &mut Body, app: &App, w: usize) {
         let (dot, state) = match &s.status {
             Status::Ready => (Span::styled("●", theme::fg(OK)), dim("connected")),
             Status::Untrusted | Status::Off => (Span::styled("○", theme::fg(MUTED)), dim("off")),
-            Status::Connecting => (Span::styled(SPINNER[app.tick % SPINNER.len()], theme::fg(ACCENT)), dim("connecting…")),
+            Status::Connecting => (Span::styled(SPINNER[app.sqwrtik.tick % SPINNER.len()], theme::fg(ACCENT)), dim("connecting…")),
             Status::Failed(_) => (Span::styled("●", theme::fg(ERR)), Span::styled("error", theme::fg(ERR))),
         };
         let room = w.saturating_sub(2 + 1 + state.content.width());

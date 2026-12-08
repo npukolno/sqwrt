@@ -4,11 +4,11 @@ use super::*;
 
 impl App {
     pub(super) fn hit_at(&self, x: u16, y: u16) -> Option<Hit> {
-        self.hits.iter().rev().find(|(r, _)| r.contains(Position { x, y })).map(|(_, h)| *h)
+        self.drawn.hits.iter().rev().find(|(r, _)| r.contains(Position { x, y })).map(|(_, h)| *h)
     }
 
     pub(super) fn on_mouse(&mut self, m: MouseEvent) {
-        let in_popup = self.popup.is_some_and(|r| r.contains(Position { x: m.column, y: m.row }));
+        let in_popup = self.drawn.popup.is_some_and(|r| r.contains(Position { x: m.column, y: m.row }));
         let popup_open = self.overlay.is_some();
         // Under a popup only the popup itself is live.
         let hit = self.hit_at(m.column, m.row).filter(|_| in_popup || !popup_open);
@@ -19,7 +19,7 @@ impl App {
         };
         if scroll != 0 {
             // What was selected scrolls away from under the highlight.
-            self.selection = None;
+            self.pointer.selection = None;
             match &mut self.overlay {
                 Some(Overlay::Models(p)) => {
                     let n = p.filtered().len();
@@ -63,17 +63,17 @@ impl App {
                 }
             }
             MouseEventKind::Down(MouseButton::Left) => {
-                self.selection = None;
+                self.pointer.selection = None;
                 if popup_open && !in_popup {
                     self.overlay = None;
                     return;
                 }
                 let at = Position { x: m.column, y: m.row };
-                if !popup_open && self.transcript.0.contains(at) {
+                if !popup_open && self.drawn.transcript.0.contains(at) {
                     // Pressing in the transcript may start a selection; the
                     // click it would be happens on release if nothing moved.
-                    self.selection = Some(Selection { anchor: (m.column, m.row), head: (m.column, m.row), dragged: false });
-                    self.pending_click = hit;
+                    self.pointer.selection = Some(Selection { anchor: (m.column, m.row), head: (m.column, m.row), dragged: false });
+                    self.pointer.pending_click = hit;
                     return;
                 }
                 if let Some(hit) = hit {
@@ -81,29 +81,29 @@ impl App {
                 }
             }
             MouseEventKind::Drag(MouseButton::Left) => {
-                let area = self.transcript.0;
-                if let Some(s) = &mut self.selection {
+                let area = self.drawn.transcript.0;
+                if let Some(s) = &mut self.pointer.selection {
                     let x = m.column.clamp(area.x, area.right().saturating_sub(1));
                     let y = m.row.clamp(area.y, area.bottom().saturating_sub(1));
                     s.head = (x, y);
                     s.dragged |= s.head != s.anchor;
                 }
             }
-            MouseEventKind::Up(MouseButton::Left) => match self.selection {
+            MouseEventKind::Up(MouseButton::Left) => match self.pointer.selection {
                 Some(s) if s.dragged => {
-                    self.pending_click = None;
-                    let text = s.text(self.transcript.0, &self.transcript_rows());
+                    self.pointer.pending_click = None;
+                    let text = s.text(self.drawn.transcript.0, &self.transcript_rows());
                     if !text.trim().is_empty() {
                         if !cfg!(test) {
                             copy(&text);
                         }
                         self.toast("copied selection to clipboard", Level::Info);
-                        self.copied = Some(text);
+                        self.pointer.copied = Some(text);
                     }
                 }
                 Some(_) => {
-                    self.selection = None;
-                    if let Some(hit) = self.pending_click.take() {
+                    self.pointer.selection = None;
+                    if let Some(hit) = self.pointer.pending_click.take() {
                         self.click(hit);
                     }
                 }
@@ -116,7 +116,7 @@ impl App {
     /// The text of the transcript's rows as the last frame showed them.
     fn transcript_rows(&self) -> Vec<String> {
         let line = |&(i, j): &(usize, usize)| self.cache.get(i).and_then(|c| c.lines.get(j));
-        self.transcript.1.iter().map(|at| line(at).map(crate::tui::wrap::text_of).unwrap_or_default()).collect()
+        self.drawn.transcript.1.iter().map(|at| line(at).map(crate::tui::wrap::text_of).unwrap_or_default()).collect()
     }
 
     pub(super) fn click(&mut self, hit: Hit) {
@@ -201,7 +201,7 @@ impl App {
                     *rev += 1;
                 }
             }
-            Hit::Mascot => self.poked_at = Some(self.tick),
+            Hit::Mascot => self.sqwrtik.poked_at = Some(self.sqwrtik.tick),
             Hit::Mode => self.cycle_mode(),
             Hit::McpServer(i) => self.open_screen(Tab::Servers, |t| *t == Target::Server(i)),
             Hit::Fold(section) => self.fold(section),

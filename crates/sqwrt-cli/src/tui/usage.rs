@@ -53,7 +53,7 @@ pub fn limits(app: &App, width: usize) -> Page {
         .enumerate()
         .map(|(i, p)| {
             let (plan, rows, empty) = match &p.answer {
-                Answer::Asking => (p.plan.clone(), Vec::new(), format!("{} asking…", SPINNER[app.tick % SPINNER.len()])),
+                Answer::Asking => (p.plan.clone(), Vec::new(), format!("{} asking…", SPINNER[app.sqwrtik.tick % SPINNER.len()])),
                 Answer::Told(u) => {
                     let rows = u
                         .limits

@@ -105,7 +105,7 @@ fn on_screen(app: &App) -> Option<(Tab, usize)> {
 }
 
 fn hit_spot(app: &App, want: Hit) -> (u16, u16) {
-    let (r, _) = app.hits.iter().rev().find(|(_, h)| *h == want).expect("hit drawn");
+    let (r, _) = app.drawn.hits.iter().rev().find(|(_, h)| *h == want).expect("hit drawn");
     (r.x, r.y)
 }
 
@@ -1318,9 +1318,9 @@ async fn dragging_over_the_transcript_selects_and_copies() {
     mouse(&mut app, MouseEventKind::Down(MouseButton::Left), x, y);
     mouse(&mut app, MouseEventKind::Drag(MouseButton::Left), x + 5, y + 1);
     screen(&mut app);
-    assert!(app.selection.unwrap().covers(x + 3, y), "the drag is highlighted");
+    assert!(app.pointer.selection.unwrap().covers(x + 3, y), "the drag is highlighted");
     mouse(&mut app, MouseEventKind::Up(MouseButton::Left), x + 5, y + 1);
-    assert_eq!(app.copied.as_deref(), Some("first line\nsecond"));
+    assert_eq!(app.pointer.copied.as_deref(), Some("first line\nsecond"));
     let s = screen(&mut app);
     println!("{s}");
     let rows: Vec<&str> = s.lines().collect();
@@ -1329,7 +1329,7 @@ async fn dragging_over_the_transcript_selects_and_copies() {
 
     // A press and release in place is still a click, and clears the selection.
     click(&mut app, x, y);
-    assert!(app.selection.is_none());
+    assert!(app.pointer.selection.is_none());
 }
 
 #[tokio::test]
@@ -1544,10 +1544,10 @@ async fn the_side_panel_shows_on_wide_terminals_and_ctrl_b_toggles_it() {
     mouse(&mut app, MouseEventKind::Down(MouseButton::Left), x, y);
     mouse(&mut app, MouseEventKind::Drag(MouseButton::Left), 139, y + 1);
     mouse(&mut app, MouseEventKind::Up(MouseButton::Left), 139, y + 1);
-    assert_eq!(app.copied.as_deref(), Some("first line\nsecond line"));
+    assert_eq!(app.pointer.copied.as_deref(), Some("first line\nsecond line"));
 
     // The panel's model row opens the model picker like the status line's.
-    let (x, y) = app.hits.iter().find(|(r, h)| *h == Hit::Model && r.x > panel_x as u16).map(|(r, _)| (r.x, r.y)).unwrap();
+    let (x, y) = app.drawn.hits.iter().find(|(r, h)| *h == Hit::Model && r.x > panel_x as u16).map(|(r, _)| (r.x, r.y)).unwrap();
     let ctrl_b = |app: &mut App| app.on_terminal(Event::Key(KeyEvent::new(KeyCode::Char('b'), KeyModifiers::CONTROL)));
     click(&mut app, x, y);
     assert!(app.overlay.is_some());
@@ -1625,8 +1625,8 @@ for line in sys.stdin:
     let s = screen_sized(&mut app, 140, 40);
     assert!(s.contains("sqwrt-no-such-server"), "the popup shows the failed one:\n{s}");
     // Under the popup the panel takes no clicks: this one only closes it.
-    let (x, y) = app.hits.iter().find(|(_, h)| *h == Hit::McpServer(0)).map(|(r, _)| (r.right() - 1, r.y)).unwrap();
-    assert!(!app.popup.unwrap().contains(ratatui::layout::Position { x, y }));
+    let (x, y) = app.drawn.hits.iter().find(|(_, h)| *h == Hit::McpServer(0)).map(|(r, _)| (r.right() - 1, r.y)).unwrap();
+    assert!(!app.drawn.popup.unwrap().contains(ratatui::layout::Position { x, y }));
     click(&mut app, x, y);
     assert!(app.overlay.is_none());
 
@@ -1652,7 +1652,7 @@ async fn sqwrtik_fills_out_with_the_context_and_slims_after_compaction() {
     let (mut app, session) = app_with_model();
     let drawn = |app: &mut App, used| {
         app.on_event(CoreEvent { session, kind: EventKind::Usage { used, window: 100_000 } });
-        app.tick = 10; // between blinks
+        app.sqwrtik.tick = 10; // between blinks
         sqwrtik(&screen(app))
     };
     let stages = [10_000, 50_000, 70_000, 90_000].map(|used| drawn(&mut app, used));
@@ -1701,7 +1701,7 @@ async fn sqwrtik_follows_when_the_header_scrolls_away() {
     for i in 0..40 {
         app.entries.push(Entry { kind: EntryKind::Assistant(format!("line {i}")), rev: 0 });
     }
-    app.tick = 10;
+    app.sqwrtik.tick = 10;
     let s = screen(&mut app);
     println!("{s}");
     let status = s.lines().last().unwrap();
@@ -1710,7 +1710,7 @@ async fn sqwrtik_follows_when_the_header_scrolls_away() {
     click(&mut app, x, y);
     assert!(app.mascot_clock().poked.is_some(), "and still pokeable");
 
-    app.tick += POKE_TICKS;
+    app.sqwrtik.tick += POKE_TICKS;
     let s = screen_sized(&mut app, 140, 40);
     println!("{s}");
     assert!(!s.lines().last().unwrap().contains("▄█▀██▀█▄"), "the panel has him instead");
@@ -1898,7 +1898,7 @@ async fn the_last_reply_is_copied_and_the_conversation_exported() {
 
     typed(&mut app, "/copy");
     key(&mut app, KeyCode::Enter);
-    assert_eq!(app.copied.as_deref(), Some("A **Rust** crate."), "as it was written, not as it is drawn");
+    assert_eq!(app.pointer.copied.as_deref(), Some("A **Rust** crate."), "as it was written, not as it is drawn");
 
     typed(&mut app, "/export talk.md");
     key(&mut app, KeyCode::Enter);

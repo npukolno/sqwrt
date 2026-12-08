@@ -63,7 +63,7 @@ impl App {
     }
 
     pub(super) fn on_key(&mut self, key: KeyEvent) {
-        self.selection = None;
+        self.pointer.selection = None;
         let action = keymap::action(&[Place::Prompt], key);
 
         // The permission mode and the side panel change from anywhere
@@ -188,7 +188,7 @@ impl App {
     /// Scroll to the prompt before the first line in view, or to the one
     /// after it; past the last one, back to the newest output.
     fn jump_prompt(&mut self, forward: bool) {
-        let Outline { total, height, prompts, .. } = &self.outline;
+        let Outline { total, height, prompts, .. } = &self.drawn.outline;
         let top = total.saturating_sub(height + self.scroll);
         let line = if forward { prompts.iter().find(|l| **l > top) } else { prompts.iter().rev().find(|l| **l < top) };
         self.scroll = match line {

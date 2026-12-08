@@ -2,7 +2,7 @@
 //! prompt (approval, commands, help), the prompt box, and one status line.
 //! Wide terminals get the side panel (see `side`) right of all but the
 //! status line. Dialogs are centered popups on top (see `popup`). Every
-//! clickable spot is recorded in `app.hits` for the mouse.
+//! clickable spot is recorded in `app.drawn.hits` for the mouse.
 
 use std::rc::Rc;
 
@@ -41,12 +41,12 @@ enum Panel {
 }
 
 pub fn draw(f: &mut Frame, app: &mut App) {
-    app.width = f.area().width;
+    app.drawn.width = f.area().width;
     let area = f.area().inner(Margin { horizontal: 1, vertical: 0 });
     let [main, status] = Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).areas(area);
     // The side panel stands beside the transcript and the prompt; the
     // status line keeps the full width.
-    let (column, side_area) = if side::shown(app.side, app.width) {
+    let (column, side_area) = if side::shown(app.side, app.drawn.width) {
         let [column, _, side] =
             Layout::horizontal([Constraint::Min(1), Constraint::Length(1), Constraint::Length(side::WIDTH)]).areas(main);
         (column, Some(side))
@@ -89,8 +89,8 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     // Over the transcript whatever goes on in it; a popup stays on top.
     draw_toast(f, app, Rect { height: input.y.saturating_sub(column.y), ..column });
     let popup = popup::draw(f, app, f.area(), &mut hits);
-    app.hits = hits;
-    app.popup = popup;
+    app.drawn.hits = hits;
+    app.drawn.popup = popup;
 }
 
 /// The toast, in a box at the bottom right of `area`, which it ends at.
@@ -178,14 +178,14 @@ fn draw_transcript(f: &mut Frame, app: &mut App, area: Rect, hits: &mut Hits) ->
     // Scrolled up, what is in view stays put while the answer grows below
     // it: the distance from the bottom grows with the lines. Wrapped anew
     // to another width, the old count says nothing.
-    let before = &app.outline;
+    let before = &app.drawn.outline;
     if app.scroll > 0 && before.width == width {
         app.scroll = (app.scroll + total).saturating_sub(before.total);
     }
-    app.outline = Outline { total, height, width, prompts: prompts.iter().map(|(line, _)| *line).collect() };
+    app.drawn.outline = Outline { total, height, width, prompts: prompts.iter().map(|(line, _)| *line).collect() };
     // An entry asked for is brought to the top, under the line that the
     // pinned prompt may take.
-    if let Some(line) = app.goto.take().and_then(|i| starts.get(i)) {
+    if let Some(line) = app.drawn.goto.take().and_then(|i| starts.get(i)) {
         app.scroll = total.saturating_sub(height + line.saturating_sub(1));
     }
 
@@ -251,7 +251,7 @@ fn draw_transcript(f: &mut Frame, app: &mut App, area: Rect, hits: &mut Hits) ->
         })
         .collect();
     f.render_widget(Paragraph::new(visible.iter().map(|(_, _, l)| borrowed(l)).collect::<Vec<_>>()), area);
-    app.transcript = (area, visible.iter().map(|(i, j, _)| (*i, *j)).collect());
+    app.drawn.transcript = (area, visible.iter().map(|(i, j, _)| (*i, *j)).collect());
     for (at, entry, image) in shown {
         if let Some(EntryKind::Tool { images, .. }) = app.entries.get(entry).map(|e| &e.kind)
             && let Some(picture) = images.get(image)
@@ -284,7 +284,7 @@ fn draw_transcript(f: &mut Frame, app: &mut App, area: Rect, hits: &mut Hits) ->
         f.render_widget(Paragraph::new(Span::styled(pinned, theme::button(false))), Rect { height: 1, ..area });
     }
     // The selection is drawn reversed over whatever is there.
-    if let Some(s) = app.selection.filter(|s| s.dragged) {
+    if let Some(s) = app.pointer.selection.filter(|s| s.dragged) {
         let buf = f.buffer_mut();
         for y in area.top()..area.bottom() {
             for x in area.left()..area.right() {
@@ -382,7 +382,7 @@ fn entry_lines(
             let mark_width = 1 + mascot::WIDTH + mascot::GAP + mascot::wordmark_width();
             let show_mark = width >= mark_width;
             let show_version = width >= mark_width + 2 + version.len();
-            let marks = mascot::wordmark(app.tick);
+            let marks = mascot::wordmark(app.sqwrtik.tick);
             let look = app.look();
             let rows = mascot::header(app.mood(), app.mascot_clock(), look);
             let last = rows.len() - 1;
@@ -402,7 +402,7 @@ fn entry_lines(
             if look.drops > 0 {
                 let pad = 1 + mascot::WIDTH.saturating_sub(mascot::droplets_width(look.drops)) / 2;
                 let mut spans = vec![Span::raw(" ".repeat(pad))];
-                spans.extend(mascot::droplets(look.drops, app.tick).spans);
+                spans.extend(mascot::droplets(look.drops, app.sqwrtik.tick).spans);
                 add(Line::from(spans), 0);
             } else {
                 add(Line::default(), 0);
@@ -467,7 +467,7 @@ fn entry_lines(
             // long it took. What was thought shows when it is opened.
             let head = match (since, took) {
                 (Some(at), _) => vec![
-                    Span::styled(format!("   {} ", SPINNER[app.tick % SPINNER.len()]), theme::fg(ACCENT)),
+                    Span::styled(format!("   {} ", SPINNER[app.sqwrtik.tick % SPINNER.len()]), theme::fg(ACCENT)),
                     Span::styled("Thinking", theme::bold(TEXT)),
                     Span::styled(format!("  {}s", at.elapsed().as_secs()), theme::fg(MUTED)),
                 ],
@@ -493,7 +493,7 @@ fn entry_lines(
             }
             let (icon, icon_style) = match state {
                 ToolState::AwaitingApproval => ("?", theme::fg(ACCENT)),
-                ToolState::Running => (SPINNER[app.tick % SPINNER.len()], theme::fg(ACCENT)),
+                ToolState::Running => (SPINNER[app.sqwrtik.tick % SPINNER.len()], theme::fg(ACCENT)),
                 ToolState::Done { ok: true } => ("✓", theme::fg(MUTED)),
                 ToolState::Done { ok: false } => ("✗", theme::fg(ERR)),
             };
@@ -522,7 +522,7 @@ fn entry_lines(
             let done = matches!(state, ToolState::Done { .. });
             let (icon, icon_style) = match state {
                 ToolState::AwaitingApproval => ("?", theme::fg(ACCENT)),
-                ToolState::Running => (SPINNER[app.tick % SPINNER.len()], theme::fg(ACCENT)),
+                ToolState::Running => (SPINNER[app.sqwrtik.tick % SPINNER.len()], theme::fg(ACCENT)),
                 ToolState::Done { ok: true } => ("✓", theme::fg(MUTED)),
                 ToolState::Done { ok: false } => ("✗", theme::fg(ERR)),
             };
@@ -694,7 +694,7 @@ fn draw_input(f: &mut Frame, app: &App, area: Rect, show_cursor: bool, hits: &mu
 fn draw_status(f: &mut Frame, app: &App, area: Rect, tiny: bool, hits: &mut Hits) {
     let area = area.inner(Margin { horizontal: 1, vertical: 0 });
     let elapsed = app.turn_started.map(|t| t.elapsed().as_secs()).unwrap_or(0);
-    let spin = Span::styled(format!("{} ", SPINNER[app.tick % SPINNER.len()]), theme::fg(ACCENT));
+    let spin = Span::styled(format!("{} ", SPINNER[app.sqwrtik.tick % SPINNER.len()]), theme::fg(ACCENT));
     let dim = |s: String| Span::styled(s, theme::fg(MUTED));
 
     let left: Vec<Span> = match app.mood() {
