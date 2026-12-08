@@ -15,7 +15,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use sqwrt_providers::Store;
 
-use super::{base, brief, confirm, get};
+use super::{base, brief, get};
 use crate::skills::{frontmatter, split};
 
 /// Searched at `/api/search`, as the `skills` CLI of skills.sh does; its
@@ -288,11 +288,7 @@ fn install(skill: &Found, fetched: &Fetched, reference: Option<&str>, base: &Pat
 
 /// Where skills are installed: the user's folder, or the project's.
 fn folder(store: &Store, project: bool) -> Result<PathBuf> {
-    if !project {
-        return Ok(store.dir().join("skills"));
-    }
-    let cwd = std::env::current_dir()?;
-    Ok(crate::trust::project_root(&cwd).join(".sqwrt/skills"))
+    super::target(store, project, "skills", ".sqwrt/skills")
 }
 
 /// What a skill brings, in a few words: `12 files, 2 scripts`.
@@ -353,12 +349,7 @@ fn place(skills: &[Found], fetched: &Fetched, reference: Option<&str>, base: &Pa
 
 /// Show what is about to be installed and ask.
 fn agreed(about: &[String], count: usize, yes: bool) -> Result<()> {
-    about.iter().for_each(|l| eprintln!("{l}"));
-    eprintln!("\n{CAUTION}");
-    if !confirm(if count == 1 { "install it?" } else { "install them?" }, yes)? {
-        bail!("nothing installed");
-    }
-    Ok(())
+    super::agreed(about, &[CAUTION], if count == 1 { "install it?" } else { "install them?" }, yes, "nothing installed")
 }
 
 /// Skills fetched and about to be installed, to be shown before they are.

@@ -9,7 +9,7 @@ use anyhow::{Context, Result, bail};
 use serde_json::{Map, Value, json};
 use sqwrt_providers::Store;
 
-use super::{base, brief, confirm, get, write};
+use super::{agreed, base, brief, get, write};
 
 const REGISTRY: &str = "https://registry.modelcontextprotocol.io";
 /// Where the registry keeps what it knows of an entry itself.
@@ -261,11 +261,7 @@ fn day_of(time: &str) -> Option<i64> {
 
 /// The file servers are added to: the user's, or the project's.
 fn file(store: &Store, project: bool) -> Result<PathBuf> {
-    if !project {
-        return Ok(store.dir().join("mcp.json"));
-    }
-    let cwd = std::env::current_dir()?;
-    Ok(crate::trust::project_root(&cwd).join(".mcp.json"))
+    super::target(store, project, "mcp.json", ".mcp.json")
 }
 
 /// The file's JSON and its `mcpServers`; a file that is not there is empty.
@@ -375,12 +371,7 @@ pub async fn add(
     extra: &[String],
 ) -> Result<()> {
     let offer = offer(store, name, alias, project, remote, extra).await?;
-    offer.about.iter().for_each(|l| eprintln!("{l}"));
-    eprintln!();
-    offer.warnings.iter().for_each(|l| eprintln!("{l}"));
-    if !confirm(&format!("add `{}`?", offer.key), yes)? {
-        bail!("not added");
-    }
+    agreed(&offer.about, &offer.warnings, &format!("add `{}`?", offer.key), yes, "not added")?;
     offer.accept()?;
     eprintln!("{}", offer.added());
     Ok(())
