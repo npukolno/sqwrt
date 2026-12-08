@@ -12,7 +12,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use anyhow::Result;
 use base64::Engine;
@@ -89,6 +89,12 @@ struct Server {
     yolo: bool,
     out: UnboundedSender<Value>,
     state: Arc<Mutex<State>>,
+}
+
+/// The state, also after a panic while it was held: what it holds is
+/// whole between changes, and one failed update must not end every session.
+fn lock(state: &Mutex<State>) -> MutexGuard<'_, State> {
+    state.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 fn reply(id: &Value, result: Value) -> Value {
@@ -179,7 +185,7 @@ impl Server {
                 });
             }
             (None, Some(method)) if method == "session/cancel" => {
-                let mut state = self.state.lock().unwrap();
+                let mut state = lock(&self.state);
                 if let Some(live) = params["sessionId"].as_str().and_then(|s| state.sessions.get_mut(s)) {
                     live.cancelled = true;
                     let _ = live.handle.ops.send(Op::Interrupt);
@@ -195,7 +201,7 @@ impl Server {
         let config = self.store.load_config().map_err(|e| e.to_string())?;
         let model = self.model.clone().or(config.default_model).ok_or("no model: set one with `sqwrt use provider/model`")?;
         let shared = {
-            let mut state = self.state.lock().unwrap();
+            let mut state = lock(&self.state);
             state.folders.entry(cwd.clone()).or_insert_with(|| Shared::new(&self.store, &cwd)).clone()
         };
         let mut built = agent::build(Arc::new(StoreResolver::new(self.store.clone())), &shared, &model, cwd.clone()).map_err(|e| format!("{e:#}"))?;
@@ -227,8 +233,8 @@ impl Server {
         };
         let session = handle.id.to_string();
         let live = Live { handle, cwd, prompt: None, cancelled: false, told: HashSet::new() };
-        self.state.lock().unwrap().sessions.insert(session.clone(), live);
-        tokio::spawn(pump(session.clone(), events, self.out.clone(), self.state.clone()));
+        lock(&self.state).sessions.insert(session.clone(), live);
+        tokio::spawn(Pump { session: session.clone(), out: self.out.clone(), state: self.state.clone() }.run(events));
         let mut result = json!({ "modes": modes(self.yolo, mode) });
         if resume.is_none() {
             result["sessionId"] = session.into();
@@ -244,7 +250,7 @@ impl Server {
             Some("bypass") if self.yolo => Mode::Bypass,
             other => return Err(format!("no mode {other:?}")),
         };
-        let state = self.state.lock().unwrap();
+        let state = lock(&self.state);
         let live = params["sessionId"].as_str().and_then(|s| state.sessions.get(s)).ok_or("no such session")?;
         live.handle.ops.send(Op::SetMode { mode }).map_err(|_| "the session has ended")?;
         Ok(json!({}))
@@ -277,7 +283,7 @@ impl Server {
                 _ => {}
             }
         }
-        let mut state = self.state.lock().unwrap();
+        let mut state = lock(&self.state);
         let Some(live) = params["sessionId"].as_str().and_then(|s| state.sessions.get_mut(s)) else {
             return self.send(failure(&id, "no such session"));
         };
@@ -293,7 +299,7 @@ impl Server {
 
     /// The editor answered a permission request.
     fn answered(&self, id: &Value, msg: &Value) {
-        let mut state = self.state.lock().unwrap();
+        let mut state = lock(&self.state);
         let Some((session, call_id)) = id.as_i64().and_then(|id| state.asking.remove(&id)) else { return };
         let outcome = &msg["result"]["outcome"];
         // Anything not understood is a no.
@@ -308,132 +314,138 @@ impl Server {
     }
 }
 
-/// Tell the editor what a session does, until it ends.
-async fn pump(
+/// What tells the editor of one session's events.
+struct Pump {
     session: String,
-    mut events: tokio::sync::mpsc::UnboundedReceiver<sqwrt_protocol::Event>,
     out: UnboundedSender<Value>,
     state: Arc<Mutex<State>>,
-) {
-    let main: Option<SessionId> = state.lock().unwrap().sessions.get(&session).map(|l| l.handle.id);
-    let send = |v: Value| {
-        let _ = out.send(v);
-    };
-    while let Some(ev) = events.recv().await {
-        // A subagent's calls show among the session's; its words are its report.
-        let child = Some(ev.session) != main;
-        match ev.kind {
-            EventKind::TextDelta { text: t } if !child => send(update(&session, json!({ "sessionUpdate": "agent_message_chunk", "content": text(&t) }))),
-            EventKind::Thinking { text: t } if !child => send(update(&session, json!({ "sessionUpdate": "agent_thought_chunk", "content": text(&t) }))),
-            EventKind::ApprovalRequest { call_id, tool, input, reason } => {
-                let call = announce(&session, &call_id, &tool, &input, "pending", child, &state, &out);
-                let mut st = state.lock().unwrap();
-                st.next += 1;
-                let id = st.next;
-                st.asking.insert(id, (session.clone(), call_id.clone()));
-                drop(st);
-                let mut tool_call = json!({ "toolCallId": call_id });
-                if let Some(r) = reason {
-                    tool_call["title"] = format!("{} — {r}", call["title"].as_str().unwrap_or(&tool)).into();
-                }
-                send(json!({
-                    "jsonrpc": "2.0", "id": id, "method": "session/request_permission",
-                    "params": {
-                        "sessionId": session,
-                        "toolCall": tool_call,
-                        "options": [
-                            { "optionId": "allow", "name": "Allow once", "kind": "allow_once" },
-                            { "optionId": "allow-always", "name": format!("Always allow {tool} in this session"), "kind": "allow_always" },
-                            { "optionId": "deny", "name": "Deny", "kind": "reject_once" },
-                        ],
-                    },
-                }));
-            }
-            EventKind::ToolCallBegin { call_id, tool, input } => {
-                let known = state.lock().unwrap().sessions.get(&session).is_some_and(|l| l.told.contains(&call_id));
-                if known {
-                    send(update(&session, json!({ "sessionUpdate": "tool_call_update", "toolCallId": call_id, "status": "in_progress" })));
-                } else {
-                    announce(&session, &call_id, &tool, &input, "in_progress", child, &state, &out);
-                }
-                // The todo list is the session's plan.
-                if let Some(todos) = sqwrt_tools::builtin::todos(&input).filter(|_| !child) {
-                    let entries: Vec<Value> = todos
-                        .iter()
-                        .map(|t| {
-                            let status = match t.status {
-                                sqwrt_tools::builtin::TodoStatus::Pending => "pending",
-                                sqwrt_tools::builtin::TodoStatus::InProgress => "in_progress",
-                                sqwrt_tools::builtin::TodoStatus::Completed => "completed",
-                            };
-                            json!({ "content": t.content, "priority": "medium", "status": status })
-                        })
-                        .collect();
-                    send(update(&session, json!({ "sessionUpdate": "plan", "entries": entries })));
-                }
-            }
-            EventKind::ToolCallEnd { call_id, output, is_error } => {
-                let shown: String = output.chars().take(OUTPUT_MAX).collect();
-                let status = if is_error { "failed" } else { "completed" };
-                let content = json!([{ "type": "content", "content": text(&shown) }]);
-                send(update(&session, json!({ "sessionUpdate": "tool_call_update", "toolCallId": call_id, "status": status, "content": content })));
-            }
-            EventKind::ModeChanged { mode } if !child => send(update(&session, json!({ "sessionUpdate": "current_mode_update", "currentModeId": mode_id(mode) }))),
-            EventKind::Error { message } if !child => {
-                send(update(&session, json!({ "sessionUpdate": "agent_message_chunk", "content": text(&format!("\n[error: {message}]")) })))
-            }
-            EventKind::TurnComplete | EventKind::TurnAborted { .. } if !child => {
-                let mut st = state.lock().unwrap();
-                let Some(live) = st.sessions.get_mut(&session) else { continue };
-                let Some(id) = live.prompt.take() else { continue };
-                let answer = match ev.kind {
-                    EventKind::TurnComplete => reply(&id, json!({ "stopReason": "end_turn" })),
-                    _ if live.cancelled => reply(&id, json!({ "stopReason": "cancelled" })),
-                    EventKind::TurnAborted { reason } => failure(&id, reason),
-                    _ => unreachable!("matched above"),
-                };
-                live.told.clear();
-                send(answer);
-            }
-            _ => {}
-        }
-    }
-    state.lock().unwrap().sessions.remove(&session);
 }
 
-/// Tell the editor of a tool call; what it was told, for a title to reuse.
-#[allow(clippy::too_many_arguments)]
-fn announce(session: &str, call_id: &str, tool: &str, input: &Value, status: &str, child: bool, state: &Arc<Mutex<State>>, out: &UnboundedSender<Value>) -> Value {
-    let brief = crate::run::brief(input);
-    let title = match (child, brief.is_empty()) {
-        (true, _) => format!("↳ {tool} {brief}"),
-        (false, true) => tool.to_owned(),
-        (false, false) => format!("{tool} {brief}"),
-    };
-    let mut call = json!({
-        "sessionUpdate": "tool_call",
-        "toolCallId": call_id,
-        "title": title,
-        "name": tool,
-        "kind": kind(tool),
-        "status": status,
-        "rawInput": input,
-    });
-    let cwd = state.lock().unwrap().sessions.get(session).map(|l| l.cwd.clone()).unwrap_or_default();
-    if let Some(path) = input["path"].as_str().map(|p| cwd.join(p).display().to_string()) {
-        call["locations"] = json!([{ "path": path }]);
-        // An edit is shown as what it replaces and with what.
-        match tool {
-            "edit_file" => call["content"] = json!([{ "type": "diff", "path": path, "oldText": input["old_string"], "newText": input["new_string"] }]),
-            "write_file" => call["content"] = json!([{ "type": "diff", "path": path, "oldText": null, "newText": input["content"] }]),
-            _ => {}
+impl Pump {
+    fn send(&self, v: Value) {
+        let _ = self.out.send(v);
+    }
+
+    /// Tell the editor what the session does, until it ends.
+    async fn run(self, mut events: tokio::sync::mpsc::UnboundedReceiver<sqwrt_protocol::Event>) {
+        let session = &self.session;
+        let main: Option<SessionId> = lock(&self.state).sessions.get(session).map(|l| l.handle.id);
+        while let Some(ev) = events.recv().await {
+            // A subagent's calls show among the session's; its words are its report.
+            let child = Some(ev.session) != main;
+            match ev.kind {
+                EventKind::TextDelta { text: t } if !child => self.send(update(session, json!({ "sessionUpdate": "agent_message_chunk", "content": text(&t) }))),
+                EventKind::Thinking { text: t } if !child => self.send(update(session, json!({ "sessionUpdate": "agent_thought_chunk", "content": text(&t) }))),
+                EventKind::ApprovalRequest { call_id, tool, input, reason } => {
+                    let call = self.announce(&call_id, &tool, &input, "pending", child);
+                    let mut st = lock(&self.state);
+                    st.next += 1;
+                    let id = st.next;
+                    st.asking.insert(id, (session.clone(), call_id.clone()));
+                    drop(st);
+                    let mut tool_call = json!({ "toolCallId": call_id });
+                    if let Some(r) = reason {
+                        tool_call["title"] = format!("{} — {r}", call["title"].as_str().unwrap_or(&tool)).into();
+                    }
+                    self.send(json!({
+                        "jsonrpc": "2.0", "id": id, "method": "session/request_permission",
+                        "params": {
+                            "sessionId": session,
+                            "toolCall": tool_call,
+                            "options": [
+                                { "optionId": "allow", "name": "Allow once", "kind": "allow_once" },
+                                { "optionId": "allow-always", "name": format!("Always allow {tool} in this session"), "kind": "allow_always" },
+                                { "optionId": "deny", "name": "Deny", "kind": "reject_once" },
+                            ],
+                        },
+                    }));
+                }
+                EventKind::ToolCallBegin { call_id, tool, input } => {
+                    let known = lock(&self.state).sessions.get(session).is_some_and(|l| l.told.contains(&call_id));
+                    if known {
+                        self.send(update(session, json!({ "sessionUpdate": "tool_call_update", "toolCallId": call_id, "status": "in_progress" })));
+                    } else {
+                        self.announce(&call_id, &tool, &input, "in_progress", child);
+                    }
+                    // The todo list is the session's plan.
+                    if let Some(todos) = sqwrt_tools::builtin::todos(&input).filter(|_| !child) {
+                        let entries: Vec<Value> = todos
+                            .iter()
+                            .map(|t| {
+                                let status = match t.status {
+                                    sqwrt_tools::builtin::TodoStatus::Pending => "pending",
+                                    sqwrt_tools::builtin::TodoStatus::InProgress => "in_progress",
+                                    sqwrt_tools::builtin::TodoStatus::Completed => "completed",
+                                };
+                                json!({ "content": t.content, "priority": "medium", "status": status })
+                            })
+                            .collect();
+                        self.send(update(session, json!({ "sessionUpdate": "plan", "entries": entries })));
+                    }
+                }
+                EventKind::ToolCallEnd { call_id, output, is_error } => {
+                    let shown: String = output.chars().take(OUTPUT_MAX).collect();
+                    let status = if is_error { "failed" } else { "completed" };
+                    let content = json!([{ "type": "content", "content": text(&shown) }]);
+                    self.send(update(session, json!({ "sessionUpdate": "tool_call_update", "toolCallId": call_id, "status": status, "content": content })));
+                }
+                EventKind::ModeChanged { mode } if !child => self.send(update(session, json!({ "sessionUpdate": "current_mode_update", "currentModeId": mode_id(mode) }))),
+                EventKind::Error { message } if !child => {
+                    self.send(update(session, json!({ "sessionUpdate": "agent_message_chunk", "content": text(&format!("\n[error: {message}]")) })))
+                }
+                EventKind::TurnComplete | EventKind::TurnAborted { .. } if !child => {
+                    let mut st = lock(&self.state);
+                    let Some(live) = st.sessions.get_mut(session) else { continue };
+                    let Some(id) = live.prompt.take() else { continue };
+                    let answer = match ev.kind {
+                        EventKind::TurnComplete => reply(&id, json!({ "stopReason": "end_turn" })),
+                        _ if live.cancelled => reply(&id, json!({ "stopReason": "cancelled" })),
+                        EventKind::TurnAborted { reason } => failure(&id, reason),
+                        _ => unreachable!("matched above"),
+                    };
+                    live.told.clear();
+                    self.send(answer);
+                }
+                _ => {}
+            }
         }
+        lock(&self.state).sessions.remove(session);
     }
-    if let Some(live) = state.lock().unwrap().sessions.get_mut(session) {
-        live.told.insert(call_id.to_owned());
+
+    /// Tell the editor of a tool call; what it was told, for a title to reuse.
+    fn announce(&self, call_id: &str, tool: &str, input: &Value, status: &str, child: bool) -> Value {
+        let session = &self.session;
+        let brief = crate::run::brief(input);
+        let title = match (child, brief.is_empty()) {
+            (true, _) => format!("↳ {tool} {brief}"),
+            (false, true) => tool.to_owned(),
+            (false, false) => format!("{tool} {brief}"),
+        };
+        let mut call = json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": call_id,
+            "title": title,
+            "name": tool,
+            "kind": kind(tool),
+            "status": status,
+            "rawInput": input,
+        });
+        let cwd = lock(&self.state).sessions.get(session).map(|l| l.cwd.clone()).unwrap_or_default();
+        if let Some(path) = input["path"].as_str().map(|p| cwd.join(p).display().to_string()) {
+            call["locations"] = json!([{ "path": path }]);
+            // An edit is shown as what it replaces and with what.
+            match tool {
+                "edit_file" => call["content"] = json!([{ "type": "diff", "path": path, "oldText": input["old_string"], "newText": input["new_string"] }]),
+                "write_file" => call["content"] = json!([{ "type": "diff", "path": path, "oldText": null, "newText": input["content"] }]),
+                _ => {}
+            }
+        }
+        if let Some(live) = lock(&self.state).sessions.get_mut(session) {
+            live.told.insert(call_id.to_owned());
+        }
+        self.send(update(session, call.clone()));
+        call
     }
-    let _ = out.send(update(session, call.clone()));
-    call
 }
 
 #[cfg(test)]
