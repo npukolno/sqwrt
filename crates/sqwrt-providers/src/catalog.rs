@@ -9,7 +9,7 @@
 //! third-party tools.
 
 use crate::Protocol;
-use crate::oauth::{SERVICES, Service};
+use crate::oauth::SERVICES;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Preset {
@@ -34,8 +34,34 @@ const fn cloud(id: &'static str, name: &'static str, url: &'static str, key_url:
     Preset { id, name, url, protocol: Protocol::OpenAi, key_url: Some(key_url), sign_in: false }
 }
 
-const fn signed_in(s: &'static Service) -> Preset {
-    Preset { id: s.id, name: s.title, url: s.base, protocol: s.protocol, key_url: None, sign_in: true }
+/// The line of the subscription `id` in [`SERVICES`]. An id that is not
+/// there does not build.
+const fn signed_in(id: &str) -> Preset {
+    let mut i = 0;
+    while i < SERVICES.len() {
+        let s = &SERVICES[i];
+        if same(s.id, id) {
+            return Preset { id: s.id, name: s.title, url: s.base, protocol: s.protocol, key_url: None, sign_in: true };
+        }
+        i += 1;
+    }
+    panic!("a sign-in in the catalog is not in oauth::SERVICES");
+}
+
+/// `a == b`, which a `const fn` cannot say of strings.
+const fn same(a: &str, b: &str) -> bool {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i < a.len() {
+        if a[i] != b[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
 }
 
 /// Most used first.
@@ -68,9 +94,9 @@ pub const CATALOG: &[Preset] = &[
         key_url: None,
         sign_in: true,
     },
-    signed_in(&SERVICES[0]),
-    signed_in(&SERVICES[1]),
-    signed_in(&SERVICES[11]),
+    signed_in("claude"),
+    signed_in("copilot"),
+    signed_in("devin"),
     cloud("openai", "OpenAI", "https://api.openai.com/v1", "https://platform.openai.com/api-keys"),
     Preset {
         id: "anthropic",
@@ -100,15 +126,15 @@ pub const CATALOG: &[Preset] = &[
     // Coding plans: a subscription whose keys are meant for coding tools.
     cloud("zai-coding", "Z.ai GLM Coding Plan", "https://api.z.ai/api/coding/paas/v4", "https://z.ai/manage-apikey/apikey-list"),
     // Subscriptions signed in the way their vendors' own CLIs sign in.
-    signed_in(&SERVICES[2]),
-    signed_in(&SERVICES[3]),
-    signed_in(&SERVICES[4]),
-    signed_in(&SERVICES[5]),
-    signed_in(&SERVICES[6]),
-    signed_in(&SERVICES[7]),
-    signed_in(&SERVICES[8]),
-    signed_in(&SERVICES[9]),
-    signed_in(&SERVICES[10]),
+    signed_in("kimi"),
+    signed_in("grok"),
+    signed_in("xai-plan"),
+    signed_in("cline"),
+    signed_in("kilo"),
+    signed_in("megabrain"),
+    signed_in("muse"),
+    signed_in("codebuddy"),
+    signed_in("codebuddy-cn"),
     cloud("kimi-code", "Kimi Code membership", "https://api.kimi.ai/coding/v1", "the Kimi Code console, see https://www.kimi.com/code/docs/en/"),
     cloud(
         "qwen",
