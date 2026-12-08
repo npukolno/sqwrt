@@ -1,6 +1,7 @@
 //! What the user agreed to run from a repository. A project's hooks and MCP
-//! servers are code that came with the clone, so they stay off until the user
-//! says yes, and changing them asks again: `$SQWRT_HOME/trust.json` keeps,
+//! servers are code that came with the clone, and its subagents are
+//! instructions that pick their own tools and model, so they stay off until
+//! the user says yes, and changing them asks again: `$SQWRT_HOME/trust.json` keeps,
 //! per project root, a fingerprint of what was trusted.
 
 use std::collections::BTreeMap;
@@ -14,6 +15,7 @@ use sha2::{Digest, Sha256};
 pub enum Kind {
     Hooks,
     Mcp,
+    Agents,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -24,6 +26,9 @@ struct File {
     /// Project root → fingerprint of the `.mcp.json` that was trusted.
     #[serde(default)]
     mcp: BTreeMap<String, String>,
+    /// Project root → fingerprint of the subagent files that were trusted.
+    #[serde(default)]
+    agents: BTreeMap<String, String>,
 }
 
 impl File {
@@ -31,6 +36,7 @@ impl File {
         match kind {
             Kind::Hooks => &mut self.hooks,
             Kind::Mcp => &mut self.mcp,
+            Kind::Agents => &mut self.agents,
         }
     }
 }
@@ -93,6 +99,7 @@ mod tests {
         trust.grant(Kind::Hooks, "hooks").unwrap();
         assert!(trust.holds(Kind::Mcp, "servers") && trust.holds(Kind::Hooks, "hooks"), "one does not erase the other");
         assert!(!trust.holds(Kind::Mcp, "servers, changed") && !trust.holds(Kind::Hooks, "servers"));
+        assert!(!trust.holds(Kind::Agents, "hooks"), "agents are trusted apart");
         assert!(!Trust::new(&dir.join("home"), Path::new("/work/other")).holds(Kind::Mcp, "servers"));
 
         // A file from before MCP servers needed trust still reads.

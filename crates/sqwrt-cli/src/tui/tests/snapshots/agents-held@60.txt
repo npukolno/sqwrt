@@ -1,0 +1,24 @@
+
+  ╭ extensions ───────────────────────────────────── esc ╮
+  │                                                      │
+  │  Servers 2  Skills 2  Agents 3  Hooks 2  Discover    │
+  │                                                      │
+  │                                                      │
+  │    explore  Read-only search through the…  built-in  │
+  │    general  Anything the main agent can …  built-in  │
+  │  › deploy   Ships the build to prod…  project · off  │
+  │                                                      │
+  │                                                      │
+  │                                                      │
+  │                                                      │
+  │                                                      │
+  │                                                      │
+  │  bash · the current model                            │
+  │  not offered to the model: it comes with the repos…  │
+  │  project agents come with the repo, so they are off  │
+  │                                                      │
+  │  the model starts them with its task tool · .sqwrt…  │
+ ╭│  f filter · ← → tabs · esc close                     │╮
+ ││                                                      ││
+ ╰╰──────────────────────────────────────────────────────╯╯
+  /help · shift+tab mode                         or/claude

@@ -1,13 +1,12 @@
 
   ╭ extensions ───────────────────────────────────── esc ╮
   │                                                      │
-  │  Servers 2  Skills 2  Agents 2  Hooks 2  Discover    │
+  │  Servers 2  Skills 2  Agents 3  Hooks 2  Discover    │
   │                                                      │
   │                                                      │
   │  › explore  Read-only search through the…  built-in  │
   │    general  Anything the main agent can …  built-in  │
-  │                                                      │
-  │                                                      │
+  │    deploy   Ships the build to prod…  project · off  │
   │                                                      │
   │                                                      │
   │                                                      │
@@ -16,6 +15,7 @@
   │                                                      │
   │                                                      │
   │  read_file, grep, glob · the current model           │
+  │  project agents come with the repo, so they are off  │
   │                                                      │
   │  the model starts them with its task tool · .sqwrt…  │
  ╭│  f filter · ← → tabs · esc close                     │╮

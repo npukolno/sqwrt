@@ -31,6 +31,7 @@ pub enum Place {
     /// A row of a list, by what it stands for.
     Server,
     Skill,
+    Agent,
     Hook,
     Session,
     Mark,
@@ -310,6 +311,7 @@ pub const BINDINGS: &[Binding] = &[
     // Told by the line that says the project's are held back.
     also(P::Server, &[ch('t')], A::Trust),
     bind(P::Skill, &[key(K::Enter)], A::Open, "enter", "put /name in the prompt"),
+    also(P::Agent, &[ch('t')], A::Trust),
     also(P::Hook, &[ch('t')], A::Trust),
     bind(P::Session, &[key(K::Enter)], A::Open, "enter", "resume"),
     bind(P::Mark, &[key(K::Enter)], A::Open, "enter", "go back"),

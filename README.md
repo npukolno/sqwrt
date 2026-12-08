@@ -400,6 +400,12 @@ Code's `.claude/agents/` work too): frontmatter `name`, `description`,
 optional `tools` (sqwrt's or Claude's names) and `model`
 (`provider/model`), then the instructions. `/agents` lists them.
 
+The project's definitions come with the repository and could replace a
+built-in, pick a model or use what you always allowed, so like its hooks
+the model is not offered them until you press `t` in `/agents`; changing
+them asks again. A session keeps the agents it started with, so trusted
+ones join from the next (`/new`).
+
 A subagent runs on the session's model unless its definition names
 another. Say which model you want for a piece of work ("search with
 `or/small`") and the model passes that on with the task; it does not pick

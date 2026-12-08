@@ -106,7 +106,7 @@ pub enum Target {
     Server(usize),
     /// By index in `App::skills`.
     Skill(usize),
-    /// By index in `App::agents`.
+    /// By index in `Agents::listed()`.
     Agent(usize),
     /// By index in `HookRunner::hooks()`.
     Hook(usize),
@@ -142,6 +142,7 @@ impl Target {
         Some(match self {
             Target::Server(_) => Place::Server,
             Target::Skill(_) => Place::Skill,
+            Target::Agent(_) => Place::Agent,
             Target::Hook(_) => Place::Hook,
             Target::Mark(_) => Place::Mark,
             Target::Session(_) => Place::Session,
@@ -152,7 +153,7 @@ impl Target {
             Target::Task(_) => Place::Task,
             Target::Shell(_) => Place::Shell,
             Target::Limit(..) => Place::Limit,
-            Target::Agent(_) | Target::Instructions | Target::Key | Target::Folder(_) | Target::Spend(_) => return None,
+            Target::Instructions | Target::Key | Target::Folder(_) | Target::Spend(_) => return None,
         })
     }
 }

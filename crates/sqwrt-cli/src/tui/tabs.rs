@@ -75,7 +75,7 @@ pub fn counts(app: &App, s: &Screen) -> Vec<Option<usize>> {
         .map(|tab| match tab {
             Tab::Servers => Some(app.mcp.servers().len()),
             Tab::Skills => Some(app.skills.len()),
-            Tab::Agents => Some(app.agents.len()),
+            Tab::Agents => Some(app.agents.listed().count()),
             Tab::Hooks => Some(app.hooks.hooks().len()),
             Tab::Subagents => Some(tasks(app).count()),
             Tab::Shells => Some(app.shells().len()),
@@ -139,12 +139,17 @@ fn skills(app: &App) -> Page {
 fn agents(app: &App) -> Page {
     let rows = app
         .agents
-        .iter()
+        .listed()
         .enumerate()
-        .map(|(i, d)| Row::new(Target::Agent(i), vec![Cell::Name(d.name.clone()), Cell::dim(d.description.clone())]).tag(d.source))
+        .map(|(i, (d, on))| {
+            let name = if on { Cell::Name(d.name.clone()) } else { Cell::dim(d.name.clone()) };
+            let tag = if on { d.source.to_owned() } else { format!("{} · off", d.source) };
+            Row::new(Target::Agent(i), vec![name, Cell::dim(d.description.clone())]).tag(tag)
+        })
         .collect();
     Page {
         sections: one(rows, "no subagents — add them as .sqwrt/agents/*.md"),
+        held: app.agents.untrusted().then_some("project agents come with the repo, so they are off"),
         about: "the model starts them with its task tool · .sqwrt/agents/*.md",
         ..Default::default()
     }
@@ -429,10 +434,14 @@ fn detail(app: &App, s: &Screen, target: &Target, width: usize) -> Vec<Line<'sta
             lines
         }
         Target::Skill(i) => app.skills.get(*i).map_or(Vec::new(), |s| wrapped(s.description.clone(), theme::fg(MUTED), DETAIL_LINES)),
-        Target::Agent(i) => app.agents.get(*i).map_or(Vec::new(), |d| {
+        Target::Agent(i) => app.agents.listed().nth(*i).map_or(Vec::new(), |(d, on)| {
             let tools = d.tools.as_ref().map_or("all tools".to_owned(), |t| t.join(", "));
             let model = d.model.clone().unwrap_or_else(|| "the current model".into());
-            vec![plain(format!("{tools} · {model}"))]
+            let mut lines = vec![plain(format!("{tools} · {model}"))];
+            if !on {
+                lines.push(plain("not offered to the model: it comes with the repository".to_owned()));
+            }
+            lines
         }),
         Target::Hook(i) => app.hooks.hooks().get(*i).map_or(Vec::new(), |h| {
             let mut lines = wrapped(h.command.clone(), theme::fg(TEXT), DETAIL_LINES - 1);

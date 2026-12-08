@@ -330,7 +330,14 @@ async fn extensions() {
         model: None,
         source,
     };
-    app.agents = vec![
+    // The repository brings one of its own, which waits for trust.
+    let dir = fixture("agents");
+    let (home, repo) = (dir.join("home"), dir.join("repo"));
+    std::fs::create_dir_all(repo.join(".git")).unwrap();
+    std::fs::create_dir_all(repo.join(".sqwrt/agents")).unwrap();
+    std::fs::write(repo.join(".sqwrt/agents/deploy.md"), "---\ndescription: Ships the build to production\ntools: Bash\n---\nDeploy.\n").unwrap();
+    app.agents = crate::agents::Agents::load(&home, &repo);
+    app.agents.offered = vec![
         agent("explore", "Read-only search through the code", Some(&["read_file", "grep", "glob"]), "built-in"),
         agent("general", "Anything the main agent can do", None, "built-in"),
     ];
@@ -389,6 +396,9 @@ for line in sys.stdin:
     check("skills", &mut app);
     key(&mut app, KeyCode::Right);
     check("agents", &mut app);
+    key(&mut app, KeyCode::Down);
+    key(&mut app, KeyCode::Down);
+    check("agents-held", &mut app);
     key(&mut app, KeyCode::Right);
     check("hooks", &mut app);
     key(&mut app, KeyCode::Right);
