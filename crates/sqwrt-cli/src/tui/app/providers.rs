@@ -4,6 +4,12 @@ use super::*;
 
 impl App {
     pub fn on_bg(&mut self, bg: Bg) {
+        self.stamp += 1;
+        self.take_bg(bg);
+        self.stamp += 1;
+    }
+
+    fn take_bg(&mut self, bg: Bg) {
         // These change the store whether or not the dialog is still open.
         let bg = match bg {
             Bg::SignedIn { result } => return self.signed_in(result),

@@ -1,6 +1,8 @@
 //! What each tab of a [`Screen`] lists, and what it says about the
 //! selected row.
 
+use std::rc::Rc;
+
 use ratatui::text::{Line, Span};
 use sqwrt_mcp::Status;
 use unicode_width::UnicodeWidthStr;
@@ -9,15 +11,37 @@ use super::app::{App, COMMANDS, EntryKind, ToolState};
 use super::keymap::{self, Place};
 use super::mascot::SPINNER;
 use super::popup::{cut, dim};
-use super::screen::{Cell, DETAIL_LINES, Found, Looking, Offer, Page, Row, Screen, Section, Tab, Target};
+use super::screen::{Cell, DETAIL_LINES, Found, Looking, Offer, Page, PageKey, Row, Screen, Section, Tab, Target};
 use super::theme::{self, *};
 use super::usage;
 use super::wrap::wrap;
 use crate::hooks::Scope as HookScope;
 use crate::trail::{age, uses};
 
-/// The current tab's page: its rows, filtered, and the selected one's details.
-pub fn page(app: &App, s: &Screen, width: usize) -> Page {
+/// The current tab's page: its rows, filtered, and the selected one's
+/// details. It is built again only when something it is made from changed:
+/// the tab, the filter, the selection, the width, or the app (its stamp);
+/// some tabs every frame.
+pub fn page(app: &App, s: &Screen, width: usize) -> Rc<Page> {
+    let list = s.list();
+    let key = PageKey {
+        tab: s.tab,
+        query: list.query.clone(),
+        selected: list.selected,
+        width,
+        stamp: app.stamp,
+        tick: live(s.current()).then_some(app.tick),
+    };
+    s.page.get(key, || Rc::new(build(app, s, width)))
+}
+
+/// Whether a tab shows what changes without the app hearing of it, or a
+/// spinner: its page is built anew every frame. Its rows are in memory.
+fn live(tab: Tab) -> bool {
+    matches!(tab, Tab::Servers | Tab::Subagents | Tab::Shells | Tab::Limits)
+}
+
+fn build(app: &App, s: &Screen, width: usize) -> Page {
     let mut page = match s.current() {
         Tab::Servers => servers(app),
         Tab::Skills => skills(app),

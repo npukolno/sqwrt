@@ -4,6 +4,14 @@ use super::*;
 
 impl App {
     pub fn on_terminal(&mut self, ev: TermEvent) {
+        // Before, for what was changed outside any handler, and after, for
+        // what this one built from the app before it changed it.
+        self.stamp += 1;
+        self.take_terminal(ev);
+        self.stamp += 1;
+    }
+
+    fn take_terminal(&mut self, ev: TermEvent) {
         match ev {
             TermEvent::Key(key) if key.kind != KeyEventKind::Release => self.on_key(keymap::held(key)),
             TermEvent::Paste(text) => match &mut self.overlay {

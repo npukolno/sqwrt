@@ -245,6 +245,12 @@ impl App {
     }
 
     pub fn on_event(&mut self, ev: Event) {
+        self.stamp += 1;
+        self.take_event(ev);
+        self.stamp += 1;
+    }
+
+    fn take_event(&mut self, ev: Event) {
         if self.session.as_ref().map(|s| s.id) != Some(ev.session) {
             if let EventKind::SessionStarted { parent: Some(p), call_id: Some(task) } = &ev.kind
                 && self.session.as_ref().is_some_and(|s| s.id == *p)

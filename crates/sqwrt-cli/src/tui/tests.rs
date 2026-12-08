@@ -474,6 +474,33 @@ async fn hash_remembers_and_memory_popup_forgets() {
     assert!(on_screen(&app).is_some(), "the screen stays open");
     let left: Vec<String> = app.memories().into_iter().map(|(_, m)| m).collect();
     assert_eq!(left, ["run tests with DOCKER=1"]);
+    assert!(!screen(&mut app).contains("answer in Russian"), "the page forgot it too");
+}
+
+#[tokio::test]
+async fn a_page_is_built_once_until_something_changes() {
+    let mut app = app(store(&[]));
+    typed(&mut app, "/memory");
+    key(&mut app, KeyCode::Enter);
+    let page = |app: &App| match &app.overlay {
+        Some(Overlay::Screen(s)) => super::tabs::page(app, s, s.width.get()),
+        _ => panic!("the screen is open"),
+    };
+    screen(&mut app);
+    let first = page(&app);
+    screen(&mut app);
+    assert!(std::rc::Rc::ptr_eq(&first, &page(&app)), "a frame with nothing new reads no files");
+
+    // What changes on disk behind the app's back shows within a second.
+    app.context().remember(crate::context::Scope::Project, "written elsewhere").unwrap();
+    (0..12).for_each(|_| {
+        app.on_tick();
+    });
+    assert!(screen(&mut app).contains("written elsewhere"));
+    // And whatever a key does at once.
+    let before = page(&app);
+    key(&mut app, KeyCode::Down);
+    assert!(!std::rc::Rc::ptr_eq(&before, &page(&app)));
 }
 
 #[tokio::test]

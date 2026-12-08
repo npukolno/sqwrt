@@ -49,6 +49,7 @@ pub fn draw(f: &mut Frame, app: &App, area: Rect, hits: &mut Hits) -> Option<Rec
             // Border and padding, top and bottom.
             let tall = if s.kind == screen::Kind::Usage { USAGE_HEIGHT } else { SCREEN_HEIGHT };
             let height = tall.min(area.height.saturating_sub(2)).saturating_sub(4) as usize;
+            s.width.set(inner_w);
             let page = tabs::page(app, s, inner_w);
             (plain(s.kind.title()), screen::body(s, &page, &tabs::counts(app, s), inner_w, height))
         }

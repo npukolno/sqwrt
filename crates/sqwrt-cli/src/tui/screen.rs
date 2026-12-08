@@ -5,6 +5,7 @@
 //! moves, filters and scrolls the same way.
 
 use std::cell::Cell as Scroll;
+use std::rc::Rc;
 
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
@@ -13,6 +14,7 @@ use unicode_width::UnicodeWidthStr;
 
 use super::app::Hit;
 use super::keymap::{self, Place};
+use super::memo::Memo;
 use super::popup::{Body, cut, dim, item, marker};
 use super::theme::{self, *};
 use crate::context::Scope;
@@ -328,6 +330,26 @@ pub struct Screen {
     pub discover: Discover,
     /// What was done in every folder; None while it is counted.
     pub activity: Option<Activity>,
+    /// The current tab's page as last built, for the frames and keys that
+    /// ask for it until something it is made from changes.
+    pub page: Memo<PageKey, Rc<Page>>,
+    /// The width the popup last drew the page at, so that keys ask for the
+    /// page that is on screen.
+    pub width: Scroll<usize>,
+}
+
+/// All that a page is made from beside what the app holds, which
+/// [`App::stamp`](super::app::App) stands for.
+#[derive(PartialEq)]
+pub struct PageKey {
+    pub tab: usize,
+    pub query: String,
+    pub selected: usize,
+    pub width: usize,
+    pub stamp: u64,
+    /// For a tab that shows what goes on without the app hearing of it
+    /// (servers connecting, commands ending) and spinners: the frame.
+    pub tick: Option<usize>,
 }
 
 /// Something a catalog has.
@@ -374,6 +396,8 @@ impl Screen {
             sessions: Vec::new(),
             discover: Discover::default(),
             activity: None,
+            page: Memo::default(),
+            width: Scroll::default(),
         }
         .arrived()
     }

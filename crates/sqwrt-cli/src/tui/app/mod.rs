@@ -89,6 +89,9 @@ const UNATTENDED: Duration = Duration::from_secs(60);
 const MODELS_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 /// How long Sqwrtik stays happy or sad after a turn ends.
 const MOOD_TTL: Duration = Duration::from_millis(2500);
+/// Ticks between the stamps that catch what changes by themselves: a
+/// second's worth.
+const STAMP_TICKS: usize = 12;
 
 /// Results of background work started by the UI.
 pub enum Bg {
@@ -455,6 +458,11 @@ pub struct App {
     pub started: SystemTime,
     /// The name the model gave the current session, once it has.
     named: Option<String>,
+    /// Bumped by whatever may change what the app shows: every terminal
+    /// event, core event and background result, and about once a second
+    /// for what changes by itself (files, the clock). What is built from
+    /// the app is kept as long as the stamp stays.
+    pub stamp: u64,
 }
 
 impl App {
@@ -545,6 +553,7 @@ impl App {
             width: 0,
             started: SystemTime::now(),
             named: None,
+            stamp: 0,
         };
 
         app.look_around();
@@ -730,6 +739,9 @@ impl App {
     /// Sqwrtik is always alive, so every tick redraws; ratatui only sends the cells that changed.
     pub fn on_tick(&mut self) -> bool {
         self.tick = self.tick.wrapping_add(1);
+        if self.tick.is_multiple_of(STAMP_TICKS) {
+            self.stamp += 1;
+        }
         let mood = self.mood();
         if mood != self.mood_start.0 {
             self.mood_start = (mood, self.tick);
