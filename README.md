@@ -28,7 +28,7 @@ irm https://raw.githubusercontent.com/npukolno/sqwrt/sqwrt/install.ps1 | iex
 Each downloads the latest [release](https://github.com/npukolno/sqwrt/releases),
 checks it against its SHA-256 and puts `sqwrt` in `~/.local/bin`, or
 `%LOCALAPPDATA%\Programs\sqwrt` on Windows, which goes on the user's Path.
-Run again, it upgrades in place. `SQWRT_VERSION=v0.1.0` installs that
+Run again, it upgrades in place. `SQWRT_VERSION=v0.8.0` installs that
 release instead, `SQWRT_INSTALL_DIR` another folder. The Linux builds are
 static (musl) and run on any distribution.
 
@@ -282,7 +282,7 @@ where it came from. It runs when `settings.json` is broken too: that is one
 of the things it tells.
 
 ```
-✓ version           sqwrt 0.1.0 · linux x86_64
+✓ version           sqwrt 0.8.0 · linux x86_64
 ✓ shell             commands run in /usr/bin/bash
 ✓ settings.json     reads
 ✗ providers         none configured
