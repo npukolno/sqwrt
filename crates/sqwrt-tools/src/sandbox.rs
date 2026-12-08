@@ -27,7 +27,7 @@ impl Sandbox {
     /// One line for the model and the user.
     pub fn describe(&self) -> String {
         let dirs: Vec<String> = self.writable.iter().map(|d| d.display().to_string()).collect();
-        let net = if self.network { "network allowed" } else { "no network" };
+        let net = if self.network { "network allowed" } else { "no outgoing connections, localhost included" };
         format!("writes only to {}; {net}", dirs.join(", "))
     }
 }

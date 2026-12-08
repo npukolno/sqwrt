@@ -126,3 +126,33 @@ fn mcp_servers_are_kept_from_credentials() {
     assert_eq!(read("free.got"), "keytoken", "one the user left out of the sandbox reads them");
     let _ = std::fs::remove_dir_all(&base);
 }
+
+#[test]
+fn kept_paths_stay_read_only_inside_written_folders() {
+    let base = std::env::temp_dir().join(format!("sqwrt-sandbox-keep-{}", std::process::id()));
+    let base = { std::fs::create_dir_all(&base).unwrap(); base.canonicalize().unwrap() };
+    for d in [".config/autostart", ".config/tool"] {
+        std::fs::create_dir_all(base.join(d)).unwrap();
+    }
+    std::fs::write(base.join(".config/autostart/a.desktop"), "x").unwrap();
+    let run = |script: &str| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_sqwrt"));
+        cmd.env("LC_ALL", "C").current_dir(&base);
+        cmd.args(["__sandbox", "--require", "--write"]).arg(base.join(".config")).arg("--write").arg("/dev");
+        cmd.arg("--keep").arg(base.join(".config/autostart")).arg("--keep").arg(base.join(".config/systemd"));
+        cmd.args(["--", "bash", "-c", script]).output().unwrap().status.success()
+    };
+    assert!(run("echo y > .config/tool/conf && cat .config/autostart/a.desktop"), "the rest is written, the kept read");
+    assert!(!run("echo y > .config/autostart/b.desktop"), "nothing is added to what is kept");
+    assert!(!run("echo y >> .config/autostart/a.desktop"), "nor changed");
+    assert!(!run("mkdir -p .config/systemd/user"), "a kept folder that is not there cannot be made");
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn without_the_network_a_server_still_starts() {
+    let dir = std::env::temp_dir();
+    let bind = "python3 -c 'import socket; s = socket.socket(); s.bind((\"127.0.0.1\", 0)); s.listen()'";
+    let out = sandboxed(&dir, false, bind);
+    assert!(out.status.success(), "binding is not connecting: {}", String::from_utf8_lossy(&out.stderr));
+}

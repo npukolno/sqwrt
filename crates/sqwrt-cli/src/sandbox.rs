@@ -1,8 +1,11 @@
 //! Substrate: shell commands run confined by Landlock. sqwrt re-runs itself
-//! as `sqwrt __sandbox --write DIR… [--no-net] -- cmd…`, which restricts
-//! itself before any thread starts and then becomes the command. Reading
-//! stays free; writing is limited to the project, temp folders and package
-//! caches; TCP can be cut off on kernels that support it (Landlock ABI 4).
+//! as `sqwrt __sandbox --write DIR… [--keep PATH…] [--no-net] -- cmd…`,
+//! which restricts itself before any thread starts and then becomes the
+//! command. Reading stays free; writing is limited to the project (and its
+//! git folder, wherever that is), temp folders and what the user's tools
+//! keep under the home folder, short of the places a write there would run
+//! something later (`--keep`); outgoing TCP can be cut off on kernels that
+//! support it (Landlock ABI 4).
 //!
 //! MCP servers started as commands run the same way and are also kept from
 //! reading where credentials live (`--hide PATH…`): other people's code
@@ -140,8 +143,8 @@ fn settings(home: &Path) -> Settings {
 
 /// `~/x` under the user's home folder.
 fn tilde(path: &str) -> PathBuf {
-    match (path.strip_prefix("~/"), std::env::var_os("HOME")) {
-        (Some(rest), Some(home)) => PathBuf::from(home).join(rest),
+    match (path.strip_prefix("~/"), sqwrt_tools::platform::home()) {
+        (Some(rest), Some(home)) => home.join(rest),
         _ => PathBuf::from(path),
     }
 }
@@ -179,11 +182,20 @@ pub fn setup(home: &Path, cwd: &Path) -> Result<Sandbox, Off> {
     }
     let program = std::env::current_exe().map_err(|e| Off::Unsupported(e.to_string()))?;
     let root = cwd.ancestors().find(|d| d.join(".git").exists()).unwrap_or(cwd);
-    let writable = writable(root, &settings.writable);
+    let mut writable = writable(root, &settings.writable);
+    // A linked worktree or a submodule keeps its git folder elsewhere:
+    // without it `git commit` cannot take its lock.
+    if let Some(git) = git_dir(root).filter(|g| !g.starts_with(root) && !writable.contains(g)) {
+        writable.push(git);
+    }
     let mut prefix: Vec<OsString> = vec![ARG.into()];
     for d in &writable {
         prefix.push("--write".into());
         prefix.push(d.into());
+    }
+    for k in kept(home) {
+        prefix.push("--keep".into());
+        prefix.push(k.into());
     }
     if !settings.network {
         prefix.push("--no-net".into());
@@ -193,22 +205,124 @@ pub fn setup(home: &Path, cwd: &Path) -> Result<Sandbox, Off> {
     Ok(sandbox)
 }
 
+/// What the user's tools keep under the home folder, and which programs
+/// use each: a folder is made when one of them is installed, so that a
+/// first run (the first `npm install`) can write there. One that names no
+/// program counts when it is there.
+const TOOL_DIRS: &[(&str, &[&str])] = &[
+    (".cache", &[]),
+    (".config", &[]),
+    (".local/share", &[]),
+    (".local/state", &[]),
+    (".local/lib", &[]),
+    (".cargo", &["cargo"]),
+    (".rustup", &["rustup"]),
+    (".npm", &["npm"]),
+    (".config/configstore", &["npm"]),
+    (".bun", &["bun"]),
+    (".yarn", &["yarn"]),
+    (".pnpm-store", &["pnpm"]),
+    (".local/share/pnpm", &["pnpm"]),
+    (".deno", &["deno"]),
+    (".local/share/uv", &["uv"]),
+    (".local/share/pipx", &["pipx"]),
+    (".local/share/pypoetry", &["poetry"]),
+    (".local/share/virtualenvs", &["pipenv"]),
+    (".local/share/mise", &["mise"]),
+    (".local/share/fnm", &["fnm"]),
+    (".nvm", &[]),
+    (".volta", &["volta"]),
+    (".pyenv", &["pyenv"]),
+    (".rbenv", &["rbenv"]),
+    (".gem", &["gem"]),
+    (".bundle", &["bundle"]),
+    (".config/composer", &["composer"]),
+    ("go", &["go"]),
+    (".gradle", &["gradle", "java"]),
+    (".m2", &["mvn"]),
+    (".sbt", &["sbt"]),
+    (".ivy2", &["sbt"]),
+    (".nuget", &["dotnet"]),
+    (".dotnet", &["dotnet"]),
+    (".cabal", &["cabal"]),
+    (".stack", &["stack"]),
+    (".ghcup", &["ghcup"]),
+    (".julia", &["julia"]),
+    (".mix", &["mix"]),
+    (".hex", &["mix"]),
+    (".terraform.d", &["terraform"]),
+    (".docker", &["docker"]),
+    (".android", &[]),
+    (".ssh/known_hosts", &[]),
+];
+
+/// Under the folders opened for tools, what stays as it is: where a write
+/// would run something later (autostart, user services, the environment,
+/// git's and fish's config), where logins are kept, and sqwrt's own folder,
+/// whose settings could loosen this very sandbox.
+const KEPT: &[&str] = &[
+    ".config/autostart",
+    ".config/systemd",
+    ".config/environment.d",
+    ".config/git",
+    ".config/fish",
+    ".config/gh",
+    ".config/hub",
+    ".config/op",
+    ".config/gcloud",
+    ".local/share/systemd",
+    ".local/share/applications",
+    ".local/share/keyrings",
+    ".local/share/fish",
+    ".local/share/opencode/auth.json",
+    ".docker/config.json",
+];
+
+/// The paths [`KEPT`] names, and sqwrt's folder, `home`.
+fn kept(home: &Path) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = KEPT.iter().map(|k| tilde(&format!("~/{k}"))).collect();
+    out.push(home.canonicalize().unwrap_or_else(|_| home.to_owned()));
+    out
+}
+
+/// The git folder of the repository at `root`, also when `.git` there is
+/// only a file that points elsewhere.
+fn git_dir(root: &Path) -> Option<PathBuf> {
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["rev-parse", "--git-common-dir"])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()
+        .filter(|o| o.status.success())?;
+    let dir = root.join(String::from_utf8_lossy(&out.stdout).trim());
+    dir.canonicalize().ok()
+}
+
 /// Folders commands may write to: the project, temp folders, `/dev` for
-/// `/dev/null` and terminals, the usual package caches, and the user's own.
+/// `/dev/null` and terminals, the user's runtime folder, what the user's
+/// tools keep at home ([`TOOL_DIRS`]), and the user's own.
 fn writable(root: &Path, extra: &[String]) -> Vec<PathBuf> {
-    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let home = sqwrt_tools::platform::home();
     let mut dirs = vec![root.to_owned(), PathBuf::from("/tmp"), PathBuf::from("/var/tmp"), PathBuf::from("/dev")];
-    if let Some(t) = std::env::var_os("TMPDIR") {
-        dirs.push(t.into());
+    for var in ["TMPDIR", "XDG_RUNTIME_DIR"] {
+        dirs.extend(std::env::var_os(var).map(PathBuf::from));
     }
     if let Some(h) = &home {
-        for d in [".cache", ".cargo", ".rustup", ".npm", ".bun", ".yarn", ".pnpm-store", "go", ".gradle", ".m2"] {
-            dirs.push(h.join(d));
+        for (d, programs) in TOOL_DIRS {
+            let dir = h.join(d);
+            if !dir.exists() && programs.iter().any(|p| sqwrt_tools::platform::find_program(p).is_some()) {
+                let _ = std::fs::create_dir_all(&dir);
+            }
+            dirs.push(dir);
         }
     }
     dirs.extend(extra.iter().map(|e| tilde(e)));
     let mut out: Vec<PathBuf> = Vec::new();
-    for d in dirs.into_iter().filter(|d| d.is_dir()) {
+    // A file (known_hosts) can be opened for writing as well as a folder.
+    for d in dirs.into_iter().filter(|d| d.exists()) {
         let d = d.canonicalize().unwrap_or(d);
         if !out.contains(&d) {
             out.push(d);
@@ -239,6 +353,7 @@ fn probe(sandbox: &Sandbox) -> Result<(), Off> {
 pub fn enter(args: Vec<OsString>) -> ! {
     let mut write = Vec::new();
     let mut hide = Vec::new();
+    let mut keep = Vec::new();
     let mut network = true;
     let mut require = false;
     let mut it = args.into_iter();
@@ -247,6 +362,7 @@ pub fn enter(args: Vec<OsString>) -> ! {
         match a.to_str() {
             Some("--write") => write.extend(it.next().map(PathBuf::from)),
             Some("--hide") => hide.extend(it.next().map(PathBuf::from)),
+            Some("--keep") => keep.extend(it.next().map(PathBuf::from)),
             Some("--no-net") => network = false,
             Some("--require") => require = true,
             Some("--") => {
@@ -257,7 +373,7 @@ pub fn enter(args: Vec<OsString>) -> ! {
         }
     }
     let Some(program) = argv.first().cloned() else { fail("no command") };
-    match restrict(&write, &hide, network) {
+    match restrict(&write, &hide, &keep, network) {
         Ok(true) => {}
         // Best effort: an old kernel runs the command unconfined, unless
         // the caller is checking whether confinement works.
@@ -320,20 +436,24 @@ fn real(path: &Path) -> Option<PathBuf> {
     }
 }
 
-/// Whether the restriction is in force.
+/// Whether the restriction is in force. What is kept can be read, not
+/// written, also when it lies in a folder that is written.
 #[cfg(target_os = "linux")]
-fn restrict(write: &[PathBuf], hide: &[PathBuf], network: bool) -> Result<bool, String> {
+fn restrict(write: &[PathBuf], hide: &[PathBuf], keep: &[PathBuf], network: bool) -> Result<bool, String> {
     use landlock::{
         ABI, Access, AccessFs, AccessNet, Ruleset, RulesetAttr, RulesetCreatedAttr, RulesetStatus, path_beneath_rules,
     };
     let abi = ABI::V5;
     let hide: Vec<PathBuf> = hide.iter().filter_map(|h| real(h)).collect();
+    let untouched: Vec<PathBuf> = hide.iter().cloned().chain(keep.iter().filter_map(|k| real(k))).collect();
     let (mut read, mut written) = (Vec::new(), Vec::new());
     around(Path::new("/"), &hide, &mut read);
-    write.iter().filter_map(|w| w.canonicalize().ok()).for_each(|w| around(&w, &hide, &mut written));
+    write.iter().filter_map(|w| w.canonicalize().ok()).for_each(|w| around(&w, &untouched, &mut written));
     let mut ruleset = Ruleset::default().handle_access(AccessFs::from_all(abi)).map_err(|e| e.to_string())?;
+    // Only connecting out is cut: a test may still start a server, but
+    // Landlock cannot tell localhost apart, so talking to it fails too.
     if !network {
-        ruleset = ruleset.handle_access(AccessNet::from_all(abi)).map_err(|e| e.to_string())?;
+        ruleset = ruleset.handle_access(AccessNet::ConnectTcp).map_err(|e| e.to_string())?;
     }
     let status = ruleset
         .create()
@@ -345,13 +465,42 @@ fn restrict(write: &[PathBuf], hide: &[PathBuf], network: bool) -> Result<bool, 
 }
 
 #[cfg(not(target_os = "linux"))]
-fn restrict(_write: &[PathBuf], _hide: &[PathBuf], _network: bool) -> Result<bool, String> {
+fn restrict(_write: &[PathBuf], _hide: &[PathBuf], _keep: &[PathBuf], _network: bool) -> Result<bool, String> {
     Ok(false)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_linked_worktree_brings_the_git_folder_it_writes_to() {
+        let base = std::env::temp_dir().join(format!("sqwrt-sandbox-git-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let (repo, linked) = (base.join("repo"), base.join("linked"));
+        std::fs::create_dir_all(&repo).unwrap();
+        let git = |dir: &Path, args: &[&str]| assert!(std::process::Command::new("git").arg("-C").arg(dir).args(args).output().unwrap().status.success());
+        git(&repo, &["init", "-q"]);
+        git(&repo, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "a"]);
+        git(&repo, &["worktree", "add", "-q", linked.to_str().unwrap()]);
+        let common = repo.join(".git").canonicalize().unwrap();
+        assert_eq!(git_dir(&linked), Some(common.clone()), "the linked worktree commits into the first one's folder");
+        assert_eq!(git_dir(&repo), Some(common));
+        assert_eq!(git_dir(&base), None, "not a repository");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn what_could_run_later_and_sqwrts_own_folder_are_kept() {
+        let home = std::env::temp_dir();
+        let kept = kept(&home);
+        assert!(kept.contains(&home.canonicalize().unwrap()), "settings that loosen the sandbox");
+        for k in [".config/autostart", ".config/systemd", ".config/git", ".local/share/systemd", ".docker/config.json"] {
+            assert!(kept.iter().any(|p| p.ends_with(k)), "{k}");
+        }
+        // Every kept place lies in a folder opened for tools, or it would need no keeping.
+        assert!(KEPT.iter().all(|k| TOOL_DIRS.iter().any(|(d, _)| k.starts_with(d))));
+    }
 
     #[test]
     fn writable_dirs_exist_and_are_unique() {
